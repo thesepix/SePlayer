@@ -271,6 +271,12 @@ class SePlayerApp:
             theme.style_tk_widget(w)
         for m in self._menus:
             theme.style_menu(m)
+        for lbl in getattr(self, "star_labels", []):
+            try:
+                lbl.configure(bg=theme.palette()["bg"])
+            except Exception:
+                pass
+        self._refresh_stars()
 
     # ---------- Aufbau ----------
 
@@ -318,6 +324,23 @@ class SePlayerApp:
         toolbar = ttk.Frame(self.root)
         toolbar.pack(side=tk.TOP, fill=tk.X, padx=4, pady=(2, 0))
         ttk.Button(toolbar, text="Ordner öffnen …", command=self._ask_folder).pack(side=tk.LEFT)
+        # Sterne-Bewertung als immer sichtbares Feld (1 Klick statt Rechtsklick-Menü)
+        ttk.Label(toolbar, text="Bewertung:").pack(side=tk.LEFT, padx=(14, 2))
+        self.star_frame = ttk.Frame(toolbar)
+        self.star_frame.pack(side=tk.LEFT)
+        try:
+            star_font = tkfont.nametofont("TkDefaultFont").copy()
+            star_font.configure(size=13)
+        except Exception:
+            star_font = ("TkDefaultFont", 13)
+        self.star_labels = []
+        for i in range(1, 6):
+            lbl = tk.Label(self.star_frame, text="☆", font=star_font, cursor="hand2")
+            lbl.pack(side=tk.LEFT)
+            lbl.bind("<Button-1>", lambda _e, s=i: self._on_star_click(s))
+            lbl.bind("<Enter>", lambda _e, s=i: self._highlight_stars(s))
+            lbl.bind("<Leave>", lambda _e: self._refresh_stars())
+            self.star_labels.append(lbl)
         ttk.Button(toolbar, text="Erweitert …", command=self._open_search).pack(side=tk.RIGHT, padx=(0, 4))
         self.search_var = tk.StringVar()
         self.search_entry = ttk.Entry(toolbar, textvariable=self.search_var, width=28)
@@ -366,9 +389,13 @@ class SePlayerApp:
         except Exception:
             pass
         tree_scroll = ttk.Scrollbar(tree_frame, orient=tk.VERTICAL, command=self.tree.yview)
-        self.tree.configure(yscrollcommand=tree_scroll.set)
-        self.tree.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
-        tree_scroll.pack(side=tk.RIGHT, fill=tk.Y)
+        tree_hscroll = ttk.Scrollbar(tree_frame, orient=tk.HORIZONTAL, command=self.tree.xview)
+        self.tree.configure(yscrollcommand=tree_scroll.set, xscrollcommand=tree_hscroll.set)
+        self.tree.grid(row=0, column=0, sticky="nsew")
+        tree_scroll.grid(row=0, column=1, sticky="ns")
+        tree_hscroll.grid(row=1, column=0, sticky="ew")
+        tree_frame.rowconfigure(0, weight=1)
+        tree_frame.columnconfigure(0, weight=1)
         self.left_pane.add(tree_frame, weight=3)
 
         # Cover-Bereich fixiert (feste Höhe, nicht per Sash verschiebbar)
@@ -390,9 +417,13 @@ class SePlayerApp:
         self.list_frame = list_frame = ttk.LabelFrame(self.right_frame, text="Dateien im Ordner")
         self.listbox = ttk.Treeview(list_frame, show="headings", selectmode="extended")
         list_scroll = ttk.Scrollbar(list_frame, orient=tk.VERTICAL, command=self.listbox.yview)
-        self.listbox.configure(yscrollcommand=list_scroll.set)
-        self.listbox.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
-        list_scroll.pack(side=tk.RIGHT, fill=tk.Y)
+        self.list_hscroll = ttk.Scrollbar(list_frame, orient=tk.HORIZONTAL, command=self.listbox.xview)
+        self.listbox.configure(yscrollcommand=list_scroll.set, xscrollcommand=self.list_hscroll.set)
+        self.listbox.grid(row=0, column=0, sticky="nsew")
+        list_scroll.grid(row=0, column=1, sticky="ns")
+        self.list_hscroll.grid(row=1, column=0, sticky="ew")
+        list_frame.rowconfigure(0, weight=1)
+        list_frame.columnconfigure(0, weight=1)
         list_frame.pack(fill=tk.BOTH, expand=True, padx=4, pady=(4, 2))
         self._apply_columns()
         self.listbox.tag_configure("playing", foreground="#e08600",
@@ -451,7 +482,7 @@ class SePlayerApp:
         for col in visible:
             fid = col["id"]
             anchor = tk.CENTER if fid in CENTER_ANCHOR else tk.W
-            self.listbox.column(fid, width=col["width"], stretch=True, anchor=anchor)
+            self.listbox.column(fid, width=col["width"], stretch=False, anchor=anchor)  # kein stretch -> h-Scrollbar nutzbar
         self._update_headings()
         self._fill_list()
 
@@ -567,6 +598,7 @@ class SePlayerApp:
     def _on_list_select(self, _event):
         self._last_panel = "list"
         self._update_cover()
+        self._refresh_stars()
 
     def _on_list_press(self, event):
         self._press_region = self.listbox.identify_region(event.x, event.y)
@@ -878,11 +910,11 @@ class SePlayerApp:
         self._debug_log(f"typeahead buf={needle!r} start={_txt(start)!r} target={_txt(target)!r} "
                         f"folder={getattr(self, 'folder', None)!r}")
         if target:
+            # nur springen (auswaehlen + fokussieren + sichtbar machen) — NICHT aufklappen:
+            # sonst oeffnet sich beim Tippen (f -> fu -> fun) jedes Zwischenziel von selbst
             self.tree.selection_set(target)
             self.tree.focus(target)
             self.tree.see(target)
-            if not self.tree.item(target, "open"):
-                self.tree.item(target, open=True)
         if target is None:
             # Fallback: direkt im Dateisystem des aktuellen Ordners suchen
             base = getattr(self, "folder", None)
@@ -1330,6 +1362,7 @@ class SePlayerApp:
             self.listbox.insert("", "end", iid=str(i), values=self._row_values(i))
         self._mark_playing()
         self._update_list_label()
+        self._refresh_stars()
 
     def _on_select_all(self, _event):
         """Strg+A: alle Titel im aktuellen Ordner markieren."""
@@ -1716,8 +1749,46 @@ class SePlayerApp:
                 break
         self._update_cover()
 
-    def _set_rating(self, stars):
+    def _on_star_click(self, stars):
+        """Sterne in der Toolbar (1 Klick): Bewertung fuer die Auswahl setzen;
+        ohne Auswahl fuer den spielenden bzw. ersten Titel."""
         indices = self._selected_indices()
+        if not indices:
+            playing_path = None
+            if 0 <= self.current_index < len(self.queue) and self.engine.current_path:
+                playing_path = self.queue[self.current_index]["path"]
+            for i, t in enumerate(self.tracks):
+                if playing_path and t["path"] == playing_path:
+                    indices = [i]
+                    break
+            if not indices and self.tracks:
+                indices = [0]
+        if indices:
+            self._set_rating(stars, indices=indices)
+
+    def _refresh_stars(self):
+        """Toolbar-Sterne an Auswahl bzw. spielenden Titel anpassen."""
+        rating = 0
+        indices = self._selected_indices()
+        if indices and 0 <= indices[0] < len(self.tracks):
+            rating = self.tracks[indices[0]].get("rating") or 0
+        elif 0 <= self.current_index < len(self.queue) and self.engine.current_path:
+            rating = self.queue[self.current_index].get("rating") or 0
+        for i, lbl in enumerate(getattr(self, "star_labels", []), start=1):
+            active = i <= rating
+            lbl.config(text="★" if active else "☆",
+                       fg="#e08600" if active else theme.palette()["disabled"])
+
+    def _highlight_stars(self, n):
+        """Hover-Vorschau in den Toolbar-Sternen (1..n gelb)."""
+        for i, lbl in enumerate(getattr(self, "star_labels", []), start=1):
+            active = i <= n
+            lbl.config(text="★" if active else "☆",
+                       fg="#e08600" if active else theme.palette()["disabled"])
+
+    def _set_rating(self, stars, indices=None):
+        if indices is None:
+            indices = self._selected_indices()
         if not indices:
             return
         failed = []
@@ -1733,6 +1804,7 @@ class SePlayerApp:
         if failed:
             messagebox.showerror("Fehler", "Bewertung konnte nicht geschrieben werden bei:\n"
                                            + "\n".join(failed[:10]))
+        self._refresh_stars()
 
     def _open_preferences(self):
         PreferencesDialog(self.root, self._state, self._on_prefs_saved)

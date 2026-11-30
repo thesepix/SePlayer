@@ -17,9 +17,12 @@ Desktop-Musikplayer für **Windows, macOS und Linux** — geschrieben in Python 
   (unter Windows werden alle Laufwerke als Wurzeln angezeigt, sonst `/` und das Home-Verzeichnis).
   Jeder Ordner hat einen fetten **„Alle"**-Eintrag (rekursiv alle Tracks darunter auf einen Schlag),
   ganz oben ein globaler **„Alle"**-Knoten (alle Favoriten bzw. der zuletzt geöffnete Ordner)
+- **Sterne-Bewertung per 1-Klick-Feld in der Toolbar oben** („Bewertung: ★★★★★“): Klick auf einen Stern
+  setzt die Bewertung für alle markierten Titel (Hover-Vorschau); alternativ weiter Rechtsklick-Menü oder
+  Klick direkt in die Bewertungs-Spalte der Liste
 - **Toolbar oben & Statusleiste unten** (MediaMonkey-Vorbild): Suchfeld rechts oben filtert die Liste live
   (Treffer-Anzeige, Esc leert, „Erweitert …“ = Volltextsuche Strg+F); Statusleiste zeigt Playing/Auswahl
-  (Anzahl + Gesamtdauer) und die Zeit pos/gesamt; Sortier-Pfeil im aktiven Spaltenkopf
+  (Anzahl + Gesamtdauer) und die Zeit pos/gesamt; Sortier-Pfeil im aktiven Spaltenkopf, horizontale Scrollleisten für Liste und Baum (lange Spalten wie „Pfad“ komplett lesbar)
 - **Dateiliste:** alle Audiodateien des gewählten Ordners in der Mitte, inkl. Tags
   (Titel, Interpret, Album, Sternebewertung, Dauer, Format/Bitrate), sortierbar per Klick auf die Spaltenköpfe
 - **Album-Cover:** links unten wird das Cover des ausgewählten Albums angezeigt

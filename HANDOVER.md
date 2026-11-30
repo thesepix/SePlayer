@@ -45,10 +45,11 @@
 
 ## 3a. Aktueller Arbeitsstand (vor jeder Aufgabe ausfüllen, nach jedem Teilschritt aktualisieren)
 
-**Aktuelle Aufgabe:** v1.3.35 — Type-Ahead-Root-Cause aus Nutzer-Log gefixt (erledigt, siehe CHANGELOG).
-- **Root Cause (Nutzer-Log `%APPDATA%\SePlayer\typeahead.log`):** jeder Buchstabe kam mit `state=0x8` (Mod1/Alt) an;
-  das Alt-Bit war in Tk dauerhaft gesetzt -> alter Filter `state & 0x8` verwarf ALLES (`key='t' state=0x8 ignoriert`).
-- **Fix v1.3.35:** nur noch Strg (0x4) + Win (0x40000) abfangen; Alt zählt nicht mehr. Regressionstest mit `state=0x8` grün (9/9).
+**Aktuelle Aufgabe:** v1.3.36 — Type-Ahead ohne Auto-Öffnen, h-Scrollleisten, Sterne-Toolbar (erledigt, siehe CHANGELOG).
+- Type-Ahead springt nur noch (kein `open=True` am Ziel mehr); Nutzer klappt Ordner selbst auf.
+- Titelliste + Baum haben horizontale Scrollleisten; Listenspalten `stretch=False` (Pfad-Spalte voll lesbar).
+- Toolbar oben: „Bewertung: ★★★★★“ — 1 Klick setzt Sterne für Auswahl/Playing (schreibt alle Rating-Felder).
+- 12/12 Tests headless grün. Nächster Schritt: Nutzer testet v1.3.36 (Titel prüfen!).
 - „Alle" + Live-Suchfeld funktionieren laut Nutzer bereits (Log: `Alle geladen: 248 Titel`).
 
 ## 3b. Versucht und gescheitert (nicht wiederholen)
@@ -64,7 +65,7 @@
 
 ## 3c. Letzter bekannt guter Stand
 
-- **v1.3.35** (Tag + Release, CI prüfen); vorher: v1.3.34 (`b6c61dc`). Zurückgehen: `git checkout v1.3.35`.
+- **v1.3.36** (Tag + Release, CI prüfen); vorher: v1.3.35 (`2320d08`). Zurückgehen: `git checkout v1.3.36`.
 
 ## 4. Prozess-Regeln (allgemeingültig — funktionieren mit jedem Werkzeug)
 

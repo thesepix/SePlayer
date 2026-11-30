@@ -226,5 +226,95 @@ class TestAlleAndFilter(unittest.TestCase):
         self.assertEqual(done.get("reset"), 2, done)
 
 
+@unittest.skipUnless(_tk_available(), "braucht DISPLAY + tkinter (Xvfb siehe tests/README.md)")
+class TestV136Features(unittest.TestCase):
+    def _make_app(self):
+        import tkinter as tk
+        from seplayer.gui import SePlayerApp
+        root = tk.Tk()
+        app = SePlayerApp(root)
+        root.update()
+        return root, app
+
+    def test_hscrollbar_and_no_stretch(self):
+        """Liste hat horizontale Scrollleiste; Spalten stretchen nicht mehr (sonst gaebe es keinen h-Scroll)."""
+        root, app = self._make_app()
+        try:
+            root.update()
+            self.assertTrue(app.list_hscroll.winfo_exists())
+            self.assertFalse(app.listbox.column("title", "stretch"))
+        finally:
+            root.destroy()
+
+    def test_typeahead_does_not_open_target(self):
+        """Type-Ahead springt nur, klappt das Ziel NICHT auf (Nutzerwunsch)."""
+        import tkinter as tk
+        base = tempfile.mkdtemp(prefix="seplayer_noopen_")
+        for n in ["Alpha", "Funckarma - Solid State", "RJELEVEN - Remixes"]:
+            os.makedirs(os.path.join(base, n))
+        root, app = self._make_app()
+        done = {}
+        try:
+            def step():
+                try:
+                    app._select_path_in_tree(base)
+                    root.update()
+                    node = app.tree.selection()[0]
+                    kids = {app.tree.item(c, "text"): c for c in app.tree.get_children(node)}
+                    fk = [c for t, c in kids.items() if t.lower().startswith("funckarma")][0]
+                    app.tree.selection_set(fk)
+                    app.tree.focus(fk)
+                    app._mark_panel_tree(None)
+                    root.update()
+                    app.tree.event_generate("<KeyPress>", keysym="r")
+                    root.update()
+                    sel = app.tree.selection()
+                    done["sel"] = [app.tree.item(x, "text") for x in sel]
+                    done["open"] = [app.tree.item(x, "open") for x in sel]
+                finally:
+                    root.destroy()
+            root.after(700, step)
+            root.mainloop()
+        finally:
+            shutil.rmtree(base, ignore_errors=True)
+        sel = done.get("sel") or []
+        self.assertTrue(sel and sel[0].lower().startswith("rjeleven"), done)
+        self.assertFalse(done.get("open", [True])[0], f"Ziel wurde aufgeklappt: {done}")
+
+    def test_star_toolbar_one_click(self):
+        """Sterne in der Toolbar: 1 Klick setzt die Bewertung der Auswahl (Tag wird geschrieben)."""
+        from seplayer import tags as taglib
+        base = tempfile.mkdtemp(prefix="seplayer_stars_")
+        wav = os.path.join(base, "Track One.wav")
+        _make_wav(wav)
+        root, app = self._make_app()
+        done = {}
+        try:
+            def step():
+                try:
+                    app.load_folder(base)
+                    root.update()
+                    app.listbox.selection_set("0")
+                    root.update()
+                    app._on_star_click(4)
+                    root.update()
+                    done["track_rating"] = app.tracks[0].get("rating")
+                    done["file_rating"] = taglib.read_rating(wav)
+                    done["star3"] = app.star_labels[3].cget("text")
+                    done["star5"] = app.star_labels[4].cget("text")
+                    done["n_stars"] = len(app.star_labels)
+                finally:
+                    root.destroy()
+            root.after(700, step)
+            root.mainloop()
+        finally:
+            shutil.rmtree(base, ignore_errors=True)
+        self.assertEqual(done.get("n_stars"), 5, done)
+        self.assertEqual(done.get("track_rating"), 4, done)
+        self.assertEqual(done.get("file_rating"), 4, done)
+        self.assertEqual(done.get("star3"), "★", done)
+        self.assertEqual(done.get("star5"), "☆", done)
+
+
 if __name__ == "__main__":
     unittest.main()

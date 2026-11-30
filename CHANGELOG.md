@@ -4,6 +4,18 @@ Format: pro Version ein Abschnitt; neueste oben. Release-Regel: Version in `sepl
 Commit `vX.Y.Z: …`, push `main`, dann `git tag vX.Y.Z && git push origin vX.Y.Z` (CI baut + released;
 Tags nie löschen/re-pushen). Nie unfertiges auf `main` — WIP auf Branch `wip/<thema>`.
 
+## v1.3.36
+- **Type-Ahead klappt nicht mehr automatisch auf:** Springen im Baum nur noch Auswahl+Fokus+Scroll,
+  Ordner selbst aufklappen (vorher öffnete sich beim Tippen jedes Zwischenziel f → fu → fun …).
+- **Horizontale Scrollleisten** für Titelliste UND Ordnerbaum; Listenspalten stretchen nicht mehr
+  (`stretch=False`), damit lange Spalten wie „Pfad“ per Scrollbalken komplett lesbar sind.
+- **Sterne-Bewertung als immer sichtbares Feld in der Toolbar oben** („Bewertung: ★★★★★“): **1 Klick**
+  setzt die Sterne für die Auswahl (ohne Auswahl: spielender/erster Titel), Hover zeigt Vorschau,
+  Anzeige spiegelt Auswahl/Playing. Wirkt auf alle markierten Dateien; Tag wird wie bisher in alle
+  Rating-Felder geschrieben. Rechtsklick-Menü und Klick-in-die-Bewertungsspalte bleiben erhalten.
+- Tests: 12/12 headless grün (u. a. h-Scrollbar vorhanden, Type-Ahead klappt nicht auf, 1-Klick-Sterne
+  schreibt Tag + aktualisiert Anzeige).
+
 ## v1.3.35
 - **Type-Ahead-Fix (Windows, Root Cause aus Nutzer-`typeahead.log`):** Auf dem PC des Nutzers kam JEDER
   Buchstabe mit `state=0x8` (Mod1/Alt) an — das Alt-Bit war in Tk dauerhaft gesetzt (Alt gedrückt,
