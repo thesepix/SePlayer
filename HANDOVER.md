@@ -45,13 +45,11 @@
 
 ## 3a. Aktueller Arbeitsstand (vor jeder Aufgabe ausfüllen, nach jedem Teilschritt aktualisieren)
 
-**Aktuelle Aufgabe:** v1.3.34 — MediaMonkey-Annäherung + "Alle"-Knoten + Type-Ahead weiter gehärtet (erledigt, siehe CHANGELOG).
-- Neu: "Alle"-Knoten pro Ordner (rekursiv, Hintergrund-Thread) + globaler "Alle" oben (Favoriten/letzter Ordner);
-  Toolbar mit Live-Suchfeld oben rechts; Statusleiste unten; Sortier-Pfeile; Menü "Bearbeiten".
-- Type-Ahead v1.3.34: Dedupe per Serial + Zeichen/Keysym/150 ms, Routing über `_last_panel`, Prefix-Fallback,
-  Fokus-Set beim Baum-Select. Headless verifiziert (Xvfb, 8/8 Tests inkl. Alle + Live-Filter).
-- **Noch offen:** Type-Ahead auf dem Windows-PC des Nutzers (siehe §5) — bitte v1.3.34 testen und ggf.
-  `typeahead.log` schicken. Betroffene Dateien: `seplayer/gui.py`, `tests/test_gui_typeahead.py`.
+**Aktuelle Aufgabe:** v1.3.35 — Type-Ahead-Root-Cause aus Nutzer-Log gefixt (erledigt, siehe CHANGELOG).
+- **Root Cause (Nutzer-Log `%APPDATA%\SePlayer\typeahead.log`):** jeder Buchstabe kam mit `state=0x8` (Mod1/Alt) an;
+  das Alt-Bit war in Tk dauerhaft gesetzt -> alter Filter `state & 0x8` verwarf ALLES (`key='t' state=0x8 ignoriert`).
+- **Fix v1.3.35:** nur noch Strg (0x4) + Win (0x40000) abfangen; Alt zählt nicht mehr. Regressionstest mit `state=0x8` grün (9/9).
+- „Alle" + Live-Suchfeld funktionieren laut Nutzer bereits (Log: `Alle geladen: 248 Titel`).
 
 ## 3b. Versucht und gescheitert (nicht wiederholen)
 
@@ -66,7 +64,7 @@
 
 ## 3c. Letzter bekannt guter Stand
 
-- **v1.3.34** (Tag + Release, CI grün; Commit siehe `git log`); vorher: v1.3.33 (`7977d57`). Zurückgehen: `git checkout v1.3.34`.
+- **v1.3.35** (Tag + Release, CI prüfen); vorher: v1.3.34 (`b6c61dc`). Zurückgehen: `git checkout v1.3.35`.
 
 ## 4. Prozess-Regeln (allgemeingültig — funktionieren mit jedem Werkzeug)
 
@@ -83,13 +81,12 @@
 - Diese Sandbox wischt `/workspace` zwischen Nachrichten → immer zuerst `git fetch -q origin && git reset -q --hard origin/main`; Patch + `tools/check.py` + Commit + Push in **einem** bash-Kommando.
 - Push aus dieser Sandbox nur mit lokal hinterlegten Git-Credentials; das Umgebungs-Token erlaubt **keine mutierenden REST-Aufrufe** (Issues/PRs/Visibility/Merges gehen darüber nicht) und curl ist blockiert.
 
-## 5. OFFEN: Type-Ahead funktioniert auf dem Windows-PC des Nutzers nicht
+## 5. GELÖST in v1.3.35: Type-Ahead auf Windows (Root Cause: dauerhaft gesetztes Alt/Mod1-Bit 0x8 in event.state)
 
 - **Erwartung (abgesprochen):** Ordner im Baum markiert (z. B. „Funckarma - Solid State (Fall version)"), Taste „r" tippen → Sprung zum nächsten Geschwister-Ordner mit „r" („RJELEVEN - The Remixes Vol.5 - in dispute"). Puffer erscheint im linken Rahmen-Titel als „Ordner „r“" (900 ms). Case-insensitiv.
 - **Stand:** In headless Xvfb-Simulation (echte App, echte tkinter 8.6, `event_generate`) mit exakt diesen Ordnernamen verifiziert: Klick Funckarma → „r" → landet auf RJELEVEN. Log: `key='r' focus=Tk state=0x0 -> typeahead buf` / `typeahead buf='r' start='Funckarma...' target='RJELEVEN...'`. Nutzer testete zuletzt **v1.3.31** (Screenshot-Titel) und sah „nichts passiert".
-- **Nächster Schritt:** v1.3.34 laden (Titelleiste prüfen: "SePlayer 1.3.34"), im Baum Funckarma anklicken, "r" tippen.
-  Sollte es weiter nicht gehen: Log `%APPDATA%\SePlayer\typeahead.log` (Win+R → Pfad → Enter) — letzte ~15 Zeilen schicken.
-  Neu in v1.3.34 im Log: `key='r' focus=Button ... -> last_panel=tree` (Fokus außer Panel → Routing über letztes Panel),
+- **Erledigt in v1.3.35** (Root Cause oben). Falls auf einem anderen PC erneut kaputt: Log `%APPDATA%\SePlayer\typeahead.log` schicken;
+  `state=0x8`-Zeilen = Alt-Bit gesetzt (jetzt harmlos), `ignoriert: Textfeld` = Suchfeld/Inline-Editor aktiv (korrekt).
   `key='r' panel=tree -> typeahead buf`, `typeahead buf='r' start=... target=...`.
 - **Log interpretieren:** `key='r' ... -> typeahead buf` + `target=...` = Taste kommt an und Sprung wird berechnet; **keine `key=`-Zeilen** = Tastendruck erreicht die App nicht (Fokus/Stale-Exe); `ignoriert: ...` = Grund steht dabei (Dialog offen / Textfeld / Strg+Alt); `FEHLER in _on_global_key:` + Traceback = echter Fehler auf seinem System.
 - Bekannte Tk-Fallen (bereits adressiert): root-Binding wird von Treeview-Klassen-Binding gebrochen → deshalb bind_all + root + Widget-Bindings mit Serial-Dedupe; programmatisches `open=True` feuert kein `<<TreeviewOpen>>` → `_ensure_populated` lädt Kinder beim Auswählen/Öffnen nach.

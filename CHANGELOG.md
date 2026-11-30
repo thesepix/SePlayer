@@ -4,6 +4,15 @@ Format: pro Version ein Abschnitt; neueste oben. Release-Regel: Version in `sepl
 Commit `vX.Y.Z: …`, push `main`, dann `git tag vX.Y.Z && git push origin vX.Y.Z` (CI baut + released;
 Tags nie löschen/re-pushen). Nie unfertiges auf `main` — WIP auf Branch `wip/<thema>`.
 
+## v1.3.35
+- **Type-Ahead-Fix (Windows, Root Cause aus Nutzer-`typeahead.log`):** Auf dem PC des Nutzers kam JEDER
+  Buchstabe mit `state=0x8` (Mod1/Alt) an — das Alt-Bit war in Tk dauerhaft gesetzt (Alt gedrückt,
+  außerhalb des Fensters losgelassen) und der alte Filter `state & 0x8` hat deshalb jeden Tastendruck
+  als „Strg/Alt" verworfen (`key='t' state=0x8 ignoriert`). Jetzt werden nur noch **Strg (0x4)** und
+  **Win (0x40000)** abgefangen; Alt zählt nicht mehr (unsere Menüs haben keine Alt-Accelerators).
+  Regressionstest: KeyPress mit `state=0x8` muss springen. „Alle" + Suchfeld funktionierten laut Nutzer
+  bereits (Log: `Alle geladen: 248 Titel`, `Textfeld Entry hat Fokus` wird korrekt ignoriert).
+
 ## v1.3.34
 - **"Alle"-Knoten im Ordnerbaum (MediaMonkey-Vorbild):** jeder Ordner-Knoten hat einen fetten "Alle"-Eintrag
   (rekursiv alle Tracks darunter, Laden im Hintergrund-Thread mit Token gegen Rennaennen, Cap 50.000 Dateien),

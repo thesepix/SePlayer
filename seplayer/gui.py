@@ -799,8 +799,14 @@ class SePlayerApp:
             return
         if ch == " ":
             return
-        if event.state & 0x4 or event.state & 0x8:  # Strg/Alt nicht abfangen
-            self._debug_log(f"key={ch!r} state={event.state:#x} ignoriert (Strg/Alt)")
+        # Nur Strg (0x4) und Win (0x40000) abfangen. Alt/Mod1 (0x8) NICHT mehr werten:
+        # auf manchen Windows-Systemen bleibt das Mod1-Bit in Tk dauerhaft gesetzt
+        # (z. B. Alt gedrueckt und ausserhalb des Fensters losgelassen) -> dann hat JEDER
+        # Buchstabe state&0x8 und der Type-Ahead waere dauerhaft tot
+        # (Nutzer-Log: key='t' state=0x8 ignoriert). Unsere Menues haben keine
+        # Alt-Accelerators, daher ist Alt+<Buchstabe> harmlos.
+        if event.state & 0x4 or event.state & 0x40000:  # Strg/Win nicht abfangen
+            self._debug_log(f"key={ch!r} state={event.state:#x} ignoriert (Strg/Win)")
             return
         if not (ch and len(ch) == 1 and ch.isprintable()):
             return

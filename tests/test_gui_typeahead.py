@@ -74,6 +74,59 @@ class TestTreeTypeahead(unittest.TestCase):
                         f"erwartet RJELEVEN, bekommen: {sel}")
 
 
+    def test_typeahead_works_despite_stuck_alt_mod1(self):
+        """Regression: auf manchen Windows-PCs bleibt Mod1/Alt (state 0x8) in Tk dauerhaft
+        gesetzt — Buchstaben kommen dann mit state=0x8 an und duerfen NICHT ignoriert werden
+        (Nutzer-Log: key='t' state=0x8 ignoriert)."""
+        import tkinter as tk
+        from seplayer.gui import SePlayerApp
+
+        base = tempfile.mkdtemp(prefix="seplayer_alt_")
+        for n in ["Alpha", "Funckarma - Solid State", "RJELEVEN - Remixes"]:
+            os.makedirs(os.path.join(base, n))
+        root = tk.Tk()
+        done = {}
+        try:
+            app = SePlayerApp(root)
+            root.update()
+
+            def step():
+                try:
+                    app._select_path_in_tree(base)
+                    root.update()
+                    node = app.tree.selection()[0]
+                    kids = {app.tree.item(c, "text"): c for c in app.tree.get_children(node)}
+                    fk = [c for t, c in kids.items() if t.lower().startswith("funckarma")][0]
+                    app.tree.selection_set(fk)
+                    app.tree.focus(fk)
+                    app._mark_panel_tree(None)
+                    root.update()
+                    # state=0x8 = Mod1/Alt-Bit (auf manchen Windows-Systemen dauerhaft gesetzt).
+                    # (event_generate mit state=0x8 feuert unter X11 synthetisch nicht zuverlaessig,
+                    # daher Handler direkt mit Fake-Event — auf echtem Windows kommen die Events
+                    # mit state=0x8 an, siehe Nutzer-Log.)
+                    class FakeKeyEvent:
+                        serial = 424242
+                        char = "r"
+                        keysym = "r"
+                        state = 0x8
+                    app._on_global_key(FakeKeyEvent())
+                    root.update()
+                    done["buf"] = getattr(app, "_type_buf", "")
+                    done["sel"] = [app.tree.item(s, "text") for s in app.tree.selection()]
+                finally:
+                    root.destroy()
+
+            root.after(700, step)
+            root.mainloop()
+        finally:
+            shutil.rmtree(base, ignore_errors=True)
+        sel = done.get("sel") or []
+        self.assertEqual(done.get("buf"), "r", done)
+        self.assertTrue(sel and sel[0].lower().startswith("rjeleven"),
+                        f"erwartet RJELEVEN trotz state=0x8, bekommen: {sel}")
+
+
 @unittest.skipUnless(_tk_available(), "braucht DISPLAY + tkinter (Xvfb siehe tests/README.md)")
 class TestAlleAndFilter(unittest.TestCase):
     def test_alle_node_exists_and_loads_recursively(self):
