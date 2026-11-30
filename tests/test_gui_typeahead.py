@@ -474,34 +474,6 @@ class TestV137Features(unittest.TestCase):
             root.destroy()
 
 
-class TestEqMath(unittest.TestCase):
-    """EQ-Goertzel ohne GUI: Sinus-Signal muss im richtigen Band landen."""
-
-    def test_band_peak(self):
-        import array
-        import math
-        from seplayer.eq import EqAnalyzer
-        sr, window = 8000, 512
-        # 1050 Hz liegt NICHT exakt auf einem DFT-Bin (k=67.2) — sonst wären alle Bänder exakt 0
-        f = 1050.0
-        buf = array.array("h", (int(12000 * math.sin(2 * math.pi * f * i / sr)) for i in range(4096)))
-        eq = EqAnalyzer()
-        eq.sr = sr
-        eq._buf = buf
-        bands = eq.bands(2048 / sr, n_bands=12, window=window)
-        self.assertEqual(len(bands), 12)
-        peak = max(range(12), key=lambda i: bands[i])
-        lo, hi = 40.0, sr / 2 * 0.9
-        f_peak = lo * (hi / lo) ** (peak / 11)
-        self.assertAlmostEqual(f_peak, f, delta=f * 0.35)
-        self.assertGreater(bands[peak], 0.5)
-
-    def test_bands_empty(self):
-        from seplayer.eq import EqAnalyzer
-        eq = EqAnalyzer()
-        self.assertEqual(eq.bands(0.0), [0.0] * 12)
-
-
 @unittest.skipUnless(_tk_available(), "braucht DISPLAY + tkinter (Xvfb siehe tests/README.md)")
 class TestV140Features(unittest.TestCase):
     def _make_app(self):
@@ -521,7 +493,6 @@ class TestV140Features(unittest.TestCase):
             self.assertEqual(app.listbox.cget("style"), "Tracklist.Treeview")
             self.assertGreaterEqual(app._list_font.actual("size"), 11)
             self.assertGreaterEqual(int(app.listbox.column("rating", "width")), 110)
-            self.assertTrue(app.eq_canvas.winfo_exists())
         finally:
             root.destroy()
 
@@ -542,31 +513,64 @@ class TestV140Features(unittest.TestCase):
         finally:
             root.destroy()
 
-    def test_eq_decodes_wav(self):
-        """EQ-Analyzer dekodiert eine WAV per ffmpeg und liefert 12 Bänder."""
-        import time as _time
-        from seplayer.eq import EqAnalyzer
-        base = tempfile.mkdtemp(prefix="seplayer_eq_")
-        wav = os.path.join(base, "sine.wav")
-        # 1 s Sinus 440 Hz
-        import math, struct, wave
-        with wave.open(wav, "wb") as w:
-            w.setnchannels(1); w.setsampwidth(2); w.setframerate(22050)
-            w.writeframes(b"".join(struct.pack("<h", int(10000 * math.sin(2 * math.pi * 440 * i / 22050)))
-                                   for i in range(22050)))
-        eq = EqAnalyzer()
+@unittest.skipUnless(_tk_available(), "braucht DISPLAY + tkinter (Xvfb siehe tests/README.md)")
+class TestV141Resume(unittest.TestCase):
+    def _make_app(self):
+        import tkinter as tk
+        from seplayer.gui import SePlayerApp
+        os.environ["XDG_CONFIG_HOME"] = tempfile.mkdtemp(prefix="seplayer_cfg_")
+        root = tk.Tk()
+        app = SePlayerApp(root)
+        root.update()
+        return root, app
+
+    def test_resume_last_track_and_position(self):
+        """_resume_last stellt Track + Position aus state.json wieder her (Auswahl + Engine)."""
+        base = tempfile.mkdtemp(prefix="seplayer_resume_")
+        wav = os.path.join(base, "Resume Song.wav")
+        _make_wav(wav)
+        root, app = self._make_app()
         try:
-            eq.start(wav)
-            for _ in range(50):  # bis zu 5 s warten, bis Daten da sind
-                if len(eq._buf) > 4096:
-                    break
-                _time.sleep(0.1)
-            bands = eq.bands(0.5)
-            self.assertEqual(len(bands), 12)
-            self.assertTrue(any(v > 0.1 for v in bands), bands)
+            app._state["last_track"] = wav
+            app._state["last_position"] = 0.5
+            app._state["last_playing"] = False
+            app.load_folder(base)
+            root.update()
+            app._resume_last()
+            root.update()
+            self.assertEqual(app.current_index, 0)
+            self.assertEqual(app.queue[0]["path"], wav)
+            self.assertEqual([str(x) for x in app.listbox.selection()], ["0"])
+            if app.engine.available:
+                self.assertEqual(app.engine.current_path, wav)
         finally:
-            eq.stop()
+            root.destroy()
             shutil.rmtree(base, ignore_errors=True)
+
+    def test_sort_persisted(self):
+        """Sortierspalte/-richtung landen in state.json und werden beim Start geladen."""
+        root, app = self._make_app()
+        try:
+            app._sort_by("title")
+            root.update()
+            self.assertEqual(app._state.get("sort_column"), "title")
+            self.assertFalse(app._state.get("sort_reverse"))
+            app._sort_by("title")  # nochmal -> umgedreht
+            self.assertTrue(app._state.get("sort_reverse"))
+        finally:
+            root.destroy()
+
+    def test_no_eq_widgets(self):
+        """EQ wurde ausgebaut: kein eq_canvas, kein EqAnalyzer."""
+        root, app = self._make_app()
+        try:
+            root.update()
+            self.assertFalse(hasattr(app, "eq_canvas"))
+            self.assertFalse(hasattr(app, "eq"))
+            import seplayer.gui as g
+            self.assertNotIn("EqAnalyzer", open(g.__file__, encoding="utf-8").read())
+        finally:
+            root.destroy()
 
 
 if __name__ == "__main__":

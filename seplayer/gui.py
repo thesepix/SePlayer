@@ -31,7 +31,6 @@ from . import tags as taglib
 from . import theme
 from .audio import PlaybackEngine
 from .convert import ConvertDialog
-from .eq import EqAnalyzer
 from .organize import AutoOrganizeDialog
 from .preferences import PreferencesDialog
 from .properties import PropertiesDialog
@@ -174,15 +173,16 @@ class SePlayerApp:
 
         volume = int(self._state.get("volume", 70)) / 100.0
         self.engine = PlaybackEngine(volume=volume)
-        self.eq = EqAnalyzer()
         self.folder = None
         self.tracks = []
         self.queue = []  # Wiedergabe-Queue (unabhängig vom angezeigten Ordner)
         self.current_index = -1
         self.loop_mode = self._state.get("loop_mode", "off")  # off | all | one
         self.seeking = False
-        self._sort_column = "nr"
-        self._sort_reverse = False
+        self._sort_column = self._state.get("sort_column", "nr")
+        if self._sort_column not in SORT_KEYS:
+            self._sort_column = "nr"
+        self._sort_reverse = bool(self._state.get("sort_reverse", False))
         self._cover_cache = {}
         self._cover_photo = None
         self._press_region = ""
@@ -213,6 +213,7 @@ class SePlayerApp:
         last = self._state.get("last_folder") or ""
         if self._state.get("autoload_last", True) and last and os.path.isdir(last):
             self.root.after(250, lambda: self._select_path_in_tree(last))
+        self.root.after(700, self._resume_last)
         self._tick()
         try:
             self.tray = start_tray(self)
@@ -237,6 +238,15 @@ class SePlayerApp:
         self._state["favorites"] = self.favorites
         self._state["columns"] = self.column_config
         self._state["loop_mode"] = self.loop_mode
+        self._state["sort_column"] = getattr(self, "_sort_column", "nr")
+        self._state["sort_reverse"] = bool(getattr(self, "_sort_reverse", False))
+        if 0 <= self.current_index < len(self.queue) and self.engine.current_path:
+            self._state["last_track"] = self.queue[self.current_index]["path"]
+            try:
+                self._state["last_position"] = round(self.engine.position(), 2)
+            except Exception:
+                pass
+            self._state["last_playing"] = bool(self.engine.is_playing())
         statelib.save_state(self._state)
 
     def _on_close(self):
@@ -276,11 +286,6 @@ class SePlayerApp:
         for lbl in getattr(self, "star_labels", []):
             try:
                 lbl.configure(bg=theme.palette()["bg"])
-            except Exception:
-                pass
-        if getattr(self, "eq_canvas", None) is not None:
-            try:
-                self.eq_canvas.configure(bg=theme.palette()["trough"])
             except Exception:
                 pass
         grip = getattr(self, "star_grip", None)
@@ -518,10 +523,6 @@ class SePlayerApp:
 
         controls = ttk.Frame(player)
         controls.pack(fill=tk.X, padx=6, pady=4)
-        # kleiner grafischer Equalizer (Visualizer) über dem Fortschrittsbalken
-        self.eq_canvas = tk.Canvas(player, height=44, bd=0, highlightthickness=0,
-                                   bg="#1e1e1e")
-        self.eq_canvas.pack(fill=tk.X, padx=6, pady=(2, 2))
         ttk.Button(controls, text="⏮", width=3, command=self.play_previous).pack(side=tk.LEFT)
         self.play_button = ttk.Button(controls, text="▶", width=3, command=self.toggle_play)
         self.play_button.pack(side=tk.LEFT, padx=2)
@@ -806,34 +807,6 @@ class SePlayerApp:
         if frac < 0:
             return 1
         return min(5, int(frac * 5) + 1)
-
-    def _draw_eq(self):
-        """EQ-Balken im Player-Canvas zeichnen (aus den dekodierten Samples um die Position)."""
-        c = getattr(self, "eq_canvas", None)
-        if c is None:
-            return
-        try:
-            c.delete("eq")
-        except Exception:
-            return
-        w = c.winfo_width()
-        h = c.winfo_height() or 44
-        if w <= 1:
-            return
-        bands = [0.0] * 12
-        if 0 <= self.current_index < len(self.queue) and (self.engine.is_playing() or self.engine.paused):
-            try:
-                bands = self.eq.bands(self.engine.position())
-            except Exception:
-                bands = [0.0] * 12
-        n = len(bands)
-        bw = w / n
-        for i, v in enumerate(bands):
-            x0 = i * bw + 1
-            x1 = (i + 1) * bw - 1
-            bh = max(2, v * (h - 4))
-            color = "#f5a300" if v > 0.66 else ("#e08600" if v > 0.33 else "#3a6ea5")
-            c.create_rectangle(x0, h - 2 - bh, x1, h - 2, fill=color, outline="", tags="eq")
 
     def _on_list_press(self, event):
         self._press_region = self.listbox.identify_region(event.x, event.y)
@@ -1440,8 +1413,7 @@ class SePlayerApp:
             full = os.path.join(path, entry)
             if os.path.isfile(full) and taglib.is_audio_file(entry):
                 self._all_tracks.append(taglib.read_metadata(full))
-        self._sort_reverse = False
-        self._apply_filter_and_sort()
+        self._apply_filter_and_sort()  # Sortierung kommt aus state (sort_column/sort_reverse)
         self._update_cover()
         self._save_state()
 
@@ -1569,6 +1541,7 @@ class SePlayerApp:
         self._fill_list()
         if 0 <= self.current_index < len(self.tracks):
             self.listbox.selection_set(str(self.current_index))
+        self._save_state()
 
     def _visible_column_ids(self):
         return [c["id"] for c in self.column_config if c["visible"]]
@@ -1670,7 +1643,6 @@ class SePlayerApp:
         try:
             self.engine.load(track["path"])
             self.engine.play()
-            self.eq.start(track["path"])
         except Exception as exc:
             messagebox.showwarning(
                 "Wiedergabe nicht möglich",
@@ -1714,7 +1686,6 @@ class SePlayerApp:
 
     def stop(self):
         self.engine.stop()
-        self.eq.stop()
         self.play_button.config(text="▶")
         self.progress.set(0)
         self.time_current.config(text="00:00")
@@ -2082,6 +2053,64 @@ class SePlayerApp:
 
     # ---------- Poll-Schleife ----------
 
+    def _resume_last(self):
+        """Letzten Track + Position + Play-Status aus state.json wiederherstellen.
+
+        Lädt den Ordner des Tracks in den Baum, wählt den Track aus, lädt ihn in die Engine
+        an der gemerkten Position (pausiert, wenn er beim Beenden pausiert war; sonst weiterspielen)."""
+        if not self._state.get("resume_last", True):
+            return
+        path = self._state.get("last_track") or ""
+        try:
+            pos = float(self._state.get("last_position") or 0.0)
+        except (TypeError, ValueError):
+            pos = 0.0
+        was_playing = bool(self._state.get("last_playing"))
+        if not path or not os.path.isfile(path):
+            return
+        try:
+            folder = os.path.dirname(path)
+            if os.path.isdir(folder) and (self.folder is None
+                                          or os.path.abspath(self.folder) != os.path.abspath(folder)):
+                self._select_path_in_tree(folder)
+                self.root.update()
+            idx = None
+            for i, t in enumerate(self.tracks):
+                if os.path.abspath(t["path"]) == os.path.abspath(path):
+                    idx = i
+                    break
+            if idx is None and os.path.isdir(folder):
+                self.load_folder(folder)
+                for i, t in enumerate(self.tracks):
+                    if os.path.abspath(t["path"]) == os.path.abspath(path):
+                        idx = i
+                        break
+            if idx is None:
+                return
+            self.queue = list(self.tracks)
+            self.current_index = idx
+            self.listbox.selection_set(str(idx))
+            self.listbox.see(str(idx))
+            self.listbox.focus(str(idx))
+            if self.engine.available:
+                self.engine.load(path)
+                self.engine.play(start=max(0.0, pos))
+                if not was_playing:
+                    self.engine.pause()
+                self.play_button.config(text="⏸" if self.engine.is_playing() else "▶")
+            track = self.tracks[idx]
+            label = track["title"] or track["filename"]
+            if track.get("artist"):
+                label = f"{track['artist']} – {label}"
+            self.track_label.config(text=label)
+            self.time_total.config(text=format_time(track["duration"]))
+            self._mark_playing()
+            self._update_cover()
+            self._debug_log(f"resume: {path} @ {pos:.1f}s playing={was_playing}")
+        except Exception:
+            import traceback
+            self._debug_log("resume FEHLER:\n" + traceback.format_exc())
+
     def _tick(self):
         if self.engine.finished() and self.current_index >= 0:
             self.play_next(auto=True)
@@ -2095,7 +2124,17 @@ class SePlayerApp:
                     self.progress.set(position / duration * 1000)
             self.time_current.config(text=format_time(position))
         self._update_statusbar()
-        self._draw_eq()
+        self._tick_count = getattr(self, "_tick_count", 0) + 1
+        if self._tick_count % 25 == 0 and 0 <= self.current_index < len(self.queue) \
+                and self.engine.current_path:
+            # Position alle ~5 s mitspeichern (Resume beim nächsten Start)
+            self._state["last_track"] = self.queue[self.current_index]["path"]
+            try:
+                self._state["last_position"] = round(self.engine.position(), 2)
+            except Exception:
+                pass
+            self._state["last_playing"] = bool(self.engine.is_playing())
+            statelib.save_state(self._state)
         self.root.after(POLL_MS, self._tick)
 
     def _update_statusbar(self):

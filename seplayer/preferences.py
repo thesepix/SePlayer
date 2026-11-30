@@ -10,7 +10,7 @@ class PreferencesDialog(tk.Toplevel):
         super().__init__(master)
         theme.style_toplevel(self)
         self.title("Einstellungen")
-        self.geometry("420x240")
+        self.geometry("420x270")
         self.transient(master)
         self.on_save = on_save
 
@@ -28,10 +28,14 @@ class PreferencesDialog(tk.Toplevel):
         ttk.Checkbutton(frm, text="Beim Start zuletzt geöffneten Ordner laden",
                         variable=self.autoload_var).grid(row=1, column=0, columnspan=3, sticky=tk.W, pady=6)
 
-        ttk.Label(frm, text="Start-Lautstärke:").grid(row=2, column=0, sticky=tk.W, pady=6)
+        self.resume_var = tk.BooleanVar(value=bool(state.get("resume_last", True)))
+        ttk.Checkbutton(frm, text="Beim Start letzte Wiedergabe wieder aufnehmen (Track + Position + Sortierung)",
+                        variable=self.resume_var).grid(row=2, column=0, columnspan=3, sticky=tk.W, pady=6)
+
+        ttk.Label(frm, text="Start-Lautstärke:").grid(row=3, column=0, sticky=tk.W, pady=6)
         self.vol_var = tk.IntVar(value=int(state.get("volume", 70)))
         ttk.Scale(frm, from_=0, to=100, variable=self.vol_var, orient=tk.HORIZONTAL).grid(
-            row=2, column=1, columnspan=2, sticky=tk.EW, pady=6)
+            row=3, column=1, columnspan=2, sticky=tk.EW, pady=6)
         frm.columnconfigure(1, weight=1)
 
         buttons = ttk.Frame(self)
@@ -44,6 +48,7 @@ class PreferencesDialog(tk.Toplevel):
         self.on_save({
             "theme": self.theme_var.get(),
             "autoload_last": bool(self.autoload_var.get()),
+            "resume_last": bool(self.resume_var.get()),
             "volume": int(self.vol_var.get()),
         })
         self.destroy()

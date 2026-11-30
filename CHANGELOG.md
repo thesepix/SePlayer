@@ -4,6 +4,19 @@ Format: pro Version ein Abschnitt; neueste oben. Release-Regel: Version in `sepl
 Commit `vX.Y.Z: …`, push `main`, dann `git tag vX.Y.Z && git push origin vX.Y.Z` (CI baut + released;
 Tags nie löschen/re-pushen). Nie unfertiges auf `main` — WIP auf Branch `wip/<thema>`.
 
+## v1.3.41
+- **Equalizer wieder ausgebaut** (Nutzer: zu groß, zu langsam, frisst Performance) — `seplayer/eq.py`
+  entfernt, Canvas + Hooks raus, Tests raus. (In HANDOVER §3b als „versucht und gescheitert" notiert.)
+- **Titelleiste hat direkt beim Start die richtige Farbe:** DWM-Aufruf jetzt zusätzlich per
+  `<Map>`-Binding + Retry (60×250 ms) und wird bei Hell↔Dunkel-Wechsel aktiv umgeschaltet
+  (vorher blieb sie nach dem Start grau, erst der Theme-Wechsel färbte sie — Root Cause: `wm_frame()`
+  ist vor dem Mapping leer).
+- **Resume beim Start:** letzter Track + Position (Sek.) + Play/Pause-Status + Sortierspalte/-richtung
+  werden in `state.json` persistiert (alle ~5 s während Wiedergabe + beim Beenden). Beim Start wird der
+  Track im Baum gesucht, ausgewählt, an der Position geladen (pausiert wenn er pausiert war, sonst
+  weiterspielen). Abschaltbar: Einstellungen → „Beim Start letzte Wiedergabe wieder aufnehmen".
+- Tests: 26/26 headless grün (Resume stellt Track/Auswahl wieder her, Sortierung persistiert, EQ komplett weg).
+
 ## v1.3.40
 - **Sterne in der Titelliste („Bewertung"-Spalte) größer:** eigene Listen-Schrift (11 pt, Stil
   `Tracklist.Treeview`), Spalte mindestens 110 px breit.

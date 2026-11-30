@@ -29,7 +29,7 @@ Desktop-Musikplayer für **Windows, macOS und Linux** — geschrieben in Python 
 - **Dateiliste:** alle Audiodateien des gewählten Ordners in der Mitte, inkl. Tags
   (Titel, Interpret, Album, Sternebewertung, Dauer, Format/Bitrate), sortierbar per Klick auf die Spaltenköpfe (Bewertungs-Spalte mit großen Sternen, Klick auf einen Stern setzt die Bewertung exakt)
 - **Album-Cover:** links unten wird das Cover des ausgewählten Albums angezeigt
-- **Kleiner grafischer Equalizer** über dem Fortschrittsbalken (12 Balken, dekodiert den spielenden Track per ffmpeg)
+- **Resume:** letzter Track + Abspielposition + Sortierung werden gespeichert und beim Start wiederhergestellt (Einstellungen → abschaltbar)
 - **Player-Leiste unten:** ⏮ Vorheriger, ▶/⏸ Play/Pause, ⏹ Stop, ⏭ Nächster, Fortschrittsbalken
   (klickbar zum Springen), Zeitanzeige (aktuell/gesamt), Lautstärke-Regler
 - **Tags & Sternebewertungen (Popularimeter):** Anzeige der Bewertung als ★ in der Liste;

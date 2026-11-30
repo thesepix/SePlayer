@@ -45,9 +45,10 @@
 
 ## 3a. Aktueller Arbeitsstand (vor jeder Aufgabe ausfüllen, nach jedem Teilschritt aktualisieren)
 
-**Aktuelle Aufgabe:** v1.3.40 — Listen-Sterne größer (11pt, Spalte ≥110px), Klick-Hitbox auf Stern-Text gemessen (`_stars_from_x`), kleiner EQ-Visualizer (`seplayer/eq.py`) (erledigt, siehe CHANGELOG).
-- EQ: ffmpeg (imageio-ffmpeg) → 22050 Hz mono s16le pipe → Goertzel-Bänder; Canvas `eq_canvas` im Player; `_draw_eq` in `_tick`; Start/Stop bei Play/Stop. Test: Sinus 1050 Hz landet im richtigen Band (nicht bin-aligned wählen!).
-- Titelleiste dunkel im Dark Mode: seit v1.3.38 via DWM-Retry (screenshot v1.3.39 bestätigt); macOS folgt Systemmodus.
+**Aktuelle Aufgabe:** v1.3.41 — EQ ausgebaut (Performance), Titelleiste direkt beim Start richtig (DWM <Map>+Retry), Resume letzter Track/Position + Sortierung (erledigt, siehe CHANGELOG).
+- Titelleiste: `theme._apply_titlebar(root, dark)` mit `_titlebar_applied`-Flag, Retry 60×250 ms + `<Map>`-Binding; Hell↔Dunkel schaltet aktiv um. `_dark_titlebar_windows` bleibt als Wrapper (Tests).
+- Resume: state.json = last_track/last_position/last_playing + sort_column/sort_reverse (+ resume_last-Schalter in Einstellungen); `_resume_last` nach 700 ms; Position wird alle 25 Ticks (~5 s) gespeichert.
+- EQ ist WEG: `seplayer/eq.py` gelöscht, kein eq_canvas/EqAnalyzer mehr (siehe §3b).
 - 26/26 Tests headless grün.
 - „Alle" + Live-Suchfeld funktionieren laut Nutzer bereits (Log: `Alle geladen: 248 Titel`).
 
@@ -60,11 +61,12 @@
 - „video system not initialized“ in gepackten Builds → `SDL_VIDEODRIVER=dummy` bei `sys.frozen` (v1.3.28).
 - `gh release list --json databaseId` und `gh api --arg` sind ungültig; CI-Cleanup braucht `shell: bash` + `gh api …/releases?id`.
 - Multi-Edit vor v1.3.20 überschrieb die Titel aller markierten Tracks → `plan_save` schreibt nur geänderte Felder.
+- EQ-Visualizer (v1.3.40, ffmpeg→Goertzel auf Canvas): zu groß/langsam, Performance-Killer → in v1.3.41 wieder entfernt. Nicht wieder so umsetzen; falls gewünscht: klein (≤30 px), throttled, optional per Schalter.
 - v1.3.9-Type-Ahead ging durch Sandbox-Wipe verloren → immer in einem Schritt committen.
 
 ## 3c. Letzter bekannt guter Stand
 
-- **v1.3.40** (Tag + Release, CI prüfen); vorher: v1.3.39 (`f2a0528`). Zurückgehen: `git checkout v1.3.40`.
+- **v1.3.41** (Tag + Release, CI prüfen); vorher: v1.3.40 (`de697f8`). Zurückgehen: `git checkout v1.3.41`.
 
 ## 4. Prozess-Regeln (allgemeingültig — funktionieren mit jedem Werkzeug)
 
