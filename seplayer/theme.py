@@ -23,16 +23,33 @@ def palette():
     return PALETTES[CURRENT]
 
 
-def _dark_titlebar_windows(root):
-    """Windows 10/11: Titelleiste im Dark Mode dunkel färben (DWM)."""
+def _dark_titlebar_windows(root, tries=0):
+    """Windows 10/11: Titelleiste im Dark Mode dunkel färben (DWM).
+
+    wm_frame() liefert das HWND erst NACH dem Mapping des Fensters — ohne Retry war der
+    Aufruf beim Start immer fehlgeschlagen und die Titelleiste blieb hellgrau
+    (Root Cause Nutzer-Screenshot). Attribute: 20/19 = USE_IMMERSIVE_DARK_MODE
+    (Win10 2004+/Win11 bzw. älter), 35/36 = Caption-/Textfarbe (Win11, BGR-COLORREF)."""
     if sys.platform != "win32" or CURRENT != "dark":
         return
     try:
         import ctypes
-        hwnd = int(root.wm_frame(), 16)
-        value = ctypes.c_int(1)
-        ctypes.windll.dwmapi.DwmSetWindowAttribute(hwnd, 20, ctypes.byref(value),
-                                                    ctypes.sizeof(value))
+        frame = root.wm_frame()
+        if not frame:
+            if tries < 20:  # Fenster noch nicht gemappt -> später nochmal versuchen
+                root.after(250, lambda: _dark_titlebar_windows(root, tries + 1))
+            return
+        hwnd = int(frame, 16)
+        one = ctypes.c_int(1)
+        cap = ctypes.c_uint32(0x002B2B2B)   # #2b2b2b als COLORREF (BGR)
+        txt = ctypes.c_uint32(0x00E8E8E8)   # #e8e8e8
+        for attr, val in ((20, ctypes.byref(one)), (19, ctypes.byref(one)),
+                          (35, ctypes.byref(cap)), (36, ctypes.byref(txt))):
+            try:
+                ctypes.windll.dwmapi.DwmSetWindowAttribute(
+                    hwnd, attr, val, ctypes.sizeof(ctypes.c_int(1)))
+            except Exception:
+                pass
     except Exception:
         pass
 

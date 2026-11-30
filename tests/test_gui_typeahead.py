@@ -231,6 +231,7 @@ class TestV136Features(unittest.TestCase):
     def _make_app(self):
         import tkinter as tk
         from seplayer.gui import SePlayerApp
+        os.environ["XDG_CONFIG_HOME"] = tempfile.mkdtemp(prefix="seplayer_cfg_")
         root = tk.Tk()
         app = SePlayerApp(root)
         root.update()
@@ -300,20 +301,30 @@ class TestV136Features(unittest.TestCase):
                     root.update()
                     done["track_rating"] = app.tracks[0].get("rating")
                     done["file_rating"] = taglib.read_rating(wav)
-                    done["star3"] = app.star_labels[3].cget("text")
-                    done["star5"] = app.star_labels[4].cget("text")
+                    done["star3"] = app.star_labels[3].cget("text")   # 3. Stern
+                    done["star5"] = app.star_labels[5].cget("text")   # 5. Stern
                     done["n_stars"] = len(app.star_labels)
+                    # ✕ löscht die Bewertung wieder (0 Sterne)
+                    app._on_star_click(0)
+                    root.update()
+                    done["cleared_track"] = app.tracks[0].get("rating")
+                    done["cleared_file"] = taglib.read_rating(wav)
+                    done["x_label"] = app.star_labels[0].cget("text")
                 finally:
                     root.destroy()
             root.after(700, step)
             root.mainloop()
         finally:
             shutil.rmtree(base, ignore_errors=True)
-        self.assertEqual(done.get("n_stars"), 5, done)
+        self.assertEqual(done.get("n_stars"), 6, done)  # 5 Sterne + ✕
         self.assertEqual(done.get("track_rating"), 4, done)
         self.assertEqual(done.get("file_rating"), 4, done)
         self.assertEqual(done.get("star3"), "★", done)
         self.assertEqual(done.get("star5"), "☆", done)
+        # Löschen: rating 0 in Datei + App, ✕ sichtbar
+        self.assertEqual(done.get("cleared_track"), 0, done)
+        self.assertEqual(done.get("cleared_file"), 0, done)
+        self.assertEqual(done.get("x_label"), "✕", done)
 
 
 class _FakeEv:
@@ -397,16 +408,47 @@ class TestV137Features(unittest.TestCase):
         finally:
             root.destroy()
 
-    def test_toolbar_reorder_repack(self):
-        """Sternefeld lässt sich in der Reihenfolge umordnen (Drag-Ziel)."""
+    def test_star_zone_center_packs_spacers(self):
+        """Zone 'center': Spacer links+rechts um das Sternefeld -> wirklich in der Mitte."""
         root, app = self._make_app()
         try:
-            app._toolbar_order = ["stars", "menu", "open"]
+            app._star_zone = "center"
             app._repack_toolbar()
             root.update()
-            slaves = [w for w in app.toolbar.pack_slaves() if w in app._toolbar_widgets.values()]
-            expected = [app._toolbar_widgets[k] for k in ["stars", "menu", "open"]]
-            self.assertEqual(slaves, expected, (slaves, expected))
+            slaves = [w for w in app.toolbar.pack_slaves()
+                      if w in (app.menu_button, app._open_button, app.star_frame,
+                               app._spacer_l, app._spacer_r)]
+            self.assertEqual(slaves, [app.menu_button, app._open_button,
+                                      app._spacer_l, app.star_frame, app._spacer_r])
+        finally:
+            root.destroy()
+
+    def test_star_drag_end_sets_zone_and_persists(self):
+        """Drag in die Mitte -> Zone 'center', wird in state.json gespeichert (springt nicht zurück)."""
+        root, app = self._make_app()
+        try:
+            root.update()
+            tw = app.toolbar.winfo_width()
+            tx = app.toolbar.winfo_rootx()
+            app._star_dragging = True
+            app._star_drag_end(_FakeEv(x_root=tx + int(tw * 0.5)))  # Mitte
+            self.assertEqual(app._star_zone, "center")
+            self.assertEqual(app._state.get("toolbar_star_zone"), "center")
+            app._star_dragging = True
+            app._star_drag_end(_FakeEv(x_root=tx + int(tw * 0.1)))  # links
+            self.assertEqual(app._star_zone, "left")
+            app._star_dragging = True
+            app._star_drag_end(_FakeEv(x_root=tx + int(tw * 0.9)))  # rechts
+            self.assertEqual(app._star_zone, "right")
+        finally:
+            root.destroy()
+
+    def test_dark_titlebar_call_safe_on_linux(self):
+        """_dark_titlebar_windows darf auf Nicht-Windows nicht crashen (No-Op)."""
+        from seplayer import theme
+        root, app = self._make_app()
+        try:
+            theme._dark_titlebar_windows(root)  # Linux: sofortiger Return
         finally:
             root.destroy()
 

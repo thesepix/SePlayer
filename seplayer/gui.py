@@ -339,7 +339,11 @@ class SePlayerApp:
         self.toolbar = ttk.Frame(self.top_area)
         self.toolbar_strip = ttk.Frame(self.top_area, height=14)  # sichtbar, wenn Toolbar zu
 
-        self._toolbar_order = self._state.get("toolbar_order") or ["menu", "open", "stars"]
+        self._star_zone = self._state.get("toolbar_star_zone", "left")
+        if self._star_zone not in ("left", "center", "right"):
+            self._star_zone = "left"
+        self._spacer_l = ttk.Frame(self.toolbar)   # Spacer für Zone "center"/"right"
+        self._spacer_r = ttk.Frame(self.toolbar)
         self._toolbar_locked = bool(self._state.get("toolbar_locked", False))
         self._toolbar_visible = bool(self._state.get("toolbar_visible", True))
         self._toolbar_widgets = {}
@@ -348,8 +352,9 @@ class SePlayerApp:
         self.menu_button = ttk.Button(self.toolbar, text="☰", width=3, command=self._open_main_menu)
         self._toolbar_widgets["menu"] = self.menu_button
         # Ordner öffnen
-        self._toolbar_widgets["open"] = ttk.Button(self.toolbar, text="Ordner öffnen …",
-                                                   command=self._ask_folder)
+        self._open_button = ttk.Button(self.toolbar, text="Ordner öffnen …",
+                                       command=self._ask_folder)
+        self._toolbar_widgets["open"] = self._open_button
         # Sterne-Bewertung: per Griff ⋮⋮ verschiebbar, per 🔒 fixierbar (1 Klick = Sterne setzen)
         self.star_frame = ttk.Frame(self.toolbar)
         self._toolbar_widgets["stars"] = self.star_frame
@@ -361,12 +366,13 @@ class SePlayerApp:
         ttk.Label(self.star_frame, text="Bewertung:").pack(side=tk.LEFT, padx=(2, 2))
         try:
             star_font = tkfont.nametofont("TkDefaultFont").copy()
-            star_font.configure(size=13)
+            star_font.configure(size=16, weight="bold")  # groß + fett = deutlich sichtbar
         except Exception:
-            star_font = ("TkDefaultFont", 13)
+            star_font = ("TkDefaultFont", 16, "bold")
         self.star_labels = []
-        for i in range(1, 6):
-            lbl = tk.Label(self.star_frame, text="☆", font=star_font, cursor="hand2")
+        for i in range(0, 6):  # 0 = ✕ (Bewertung löschen / 0 Sterne), 1..5 = Sterne
+            lbl = tk.Label(self.star_frame, text="✕" if i == 0 else "☆", font=star_font,
+                           cursor="hand2")
             lbl.pack(side=tk.LEFT)
             lbl.bind("<Button-1>", lambda _e, s=i: self._on_star_click(s))
             lbl.bind("<Enter>", lambda _e, s=i: self._highlight_stars(s))
@@ -537,16 +543,25 @@ class SePlayerApp:
             menu.grab_release()
 
     def _repack_toolbar(self):
-        """Linke Toolbar-Elemente in self._toolbar_order packen (nach Drag)."""
+        """Sternefeld je nach Zone (links/mitte/rechts) in der Toolbar platzieren."""
         self.star_frame.place_forget()
-        for key in self._toolbar_order:
-            w = self._toolbar_widgets.get(key)
-            if w is not None:
-                w.pack_forget()
-        for key in self._toolbar_order:
-            w = self._toolbar_widgets.get(key)
-            if w is not None:
-                w.pack(side=tk.LEFT)
+        self.star_frame.pack_forget()
+        self._spacer_l.pack_forget()
+        self._spacer_r.pack_forget()
+        self.menu_button.pack_forget()
+        self._open_button.pack_forget()
+        self.menu_button.pack(side=tk.LEFT)
+        self._open_button.pack(side=tk.LEFT)
+        zone = getattr(self, "_star_zone", "left")
+        if zone == "center":
+            self._spacer_l.pack(side=tk.LEFT, fill=tk.X, expand=True)
+            self.star_frame.pack(side=tk.LEFT)
+            self._spacer_r.pack(side=tk.LEFT, fill=tk.X, expand=True)
+        elif zone == "right":
+            self._spacer_l.pack(side=tk.LEFT, fill=tk.X, expand=True)
+            self.star_frame.pack(side=tk.LEFT, padx=(0, 10))
+        else:  # "left"
+            self.star_frame.pack(side=tk.LEFT, padx=(14, 0))
 
     def _toggle_toolbar_lock(self):
         """🔒/🔓: Drag des Sternefelds fixieren/freigeben."""
@@ -603,21 +618,17 @@ class SePlayerApp:
         if not getattr(self, "_star_dragging", False):
             return
         self._star_dragging = False
-        px = event.x_root
-        keys = [k for k in self._toolbar_order if k != "stars"]
-        insert_at = len(keys)
-        for idx, key in enumerate(keys):
-            w = self._toolbar_widgets[key]
-            if w.winfo_ismapped():
-                mid = w.winfo_rootx() + w.winfo_width() // 2
-                if px < mid:
-                    insert_at = idx
-                    break
-        new_order = [k for k in self._toolbar_order if k != "stars"]
-        new_order.insert(insert_at, "stars")
-        if new_order != self._toolbar_order:
-            self._toolbar_order = new_order
-            self._state["toolbar_order"] = new_order
+        tw = max(1, self.toolbar.winfo_width())
+        frac = (event.x_root - self.toolbar.winfo_rootx()) / tw
+        if frac < 0.30:
+            zone = "left"
+        elif frac > 0.70:
+            zone = "right"
+        else:
+            zone = "center"
+        if zone != getattr(self, "_star_zone", "left"):
+            self._star_zone = zone
+            self._state["toolbar_star_zone"] = zone
         self._repack_toolbar()
         self._save_state()
 
@@ -1940,23 +1951,31 @@ class SePlayerApp:
 
     def _refresh_stars(self):
         """Toolbar-Sterne an Auswahl bzw. spielenden Titel anpassen."""
-        rating = 0
+        rating, has_target = 0, False
         indices = self._selected_indices()
         if indices and 0 <= indices[0] < len(self.tracks):
             rating = self.tracks[indices[0]].get("rating") or 0
+            has_target = True
         elif 0 <= self.current_index < len(self.queue) and self.engine.current_path:
             rating = self.queue[self.current_index].get("rating") or 0
-        for i, lbl in enumerate(getattr(self, "star_labels", []), start=1):
-            active = i <= rating
-            lbl.config(text="★" if active else "☆",
-                       fg="#e08600" if active else theme.palette()["disabled"])
+            has_target = True
+        self._paint_stars(rating if has_target else -1)
 
     def _highlight_stars(self, n):
-        """Hover-Vorschau in den Toolbar-Sternen (1..n gelb)."""
-        for i, lbl in enumerate(getattr(self, "star_labels", []), start=1):
-            active = i <= n
-            lbl.config(text="★" if active else "☆",
-                       fg="#e08600" if active else theme.palette()["disabled"])
+        """Hover-Vorschau in den Toolbar-Sternen (0 = ✕ löschen, 1..5 = Sterne)."""
+        self._paint_stars(n)
+
+    def _paint_stars(self, n):
+        """Sterne malen: n<0 = kein Ziel (alles dezent); n=0 -> ✕ aktiv (löschen);
+        n=1..5 -> n Sterne gold. Label 0 ist immer das ✕."""
+        for i, lbl in enumerate(getattr(self, "star_labels", [])):
+            if i == 0:
+                active = (n == 0)
+                lbl.config(text="✕", fg="#c0392b" if active else theme.palette()["disabled"])
+            else:
+                active = (0 <= n and i <= n)
+                lbl.config(text="★" if active else "☆",
+                           fg="#f5a300" if active else theme.palette()["disabled"])
 
     def _set_rating(self, stars, indices=None):
         if indices is None:

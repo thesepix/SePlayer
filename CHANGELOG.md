@@ -4,6 +4,20 @@ Format: pro Version ein Abschnitt; neueste oben. Release-Regel: Version in `sepl
 Commit `vX.Y.Z: …`, push `main`, dann `git tag vX.Y.Z && git push origin vX.Y.Z` (CI baut + released;
 Tags nie löschen/re-pushen). Nie unfertiges auf `main` — WIP auf Branch `wip/<thema>`.
 
+## v1.3.38
+- **Windows-Titelleiste wird im Dark Mode jetzt wirklich dunkel** (Root Cause: `wm_frame()` ist beim
+  Theme-Apply noch leer → DWM-Aufruf schlug fehl, Titelleiste blieb hellgrau). Jetzt Retry per `after()`
+  bis das HWND da ist, plus DWM-Attribute 20/19 (USE_IMMERSIVE_DARK_MODE) und 35/36 (Caption-/Textfarbe
+  #2b2b2b/#e8e8e8 auf Win11). Gilt für exe und Skript; nur Dark Mode.
+- **Sternefeld springt nach dem Verschieben nicht mehr zurück:** statt Reihenfolge gibt es jetzt drei
+  Zonen — **links / mitte / rechts** (Mitte = Spacer dehnen sich) — per Griff ⋮⋮ dorthin ziehen; Zone wird
+  in `state.json` (`toolbar_star_zone`) gespeichert. 🔒 fixiert weiterhin.
+- **Sterne deutlicher:** Schrift 16 pt **fett**, aktiv gold `#f5a300`, inaktiv dezentes Grau.
+- **Bewertung löschen per ✕:** 6. Kästchen rechts der 5 Sterne („✕“, rot wenn aktiv) setzt **0 Sterne** —
+  löscht alle Rating-Felder der Datei (wie „Bewertung entfernen“ im Rechtsklick-Menü).
+- Tests: 20/20 headless grün (Zonen-Packing, Drag→Zone persistiert, ✕ löscht Rating in Datei, Linux-No-Op
+  für Titelleiste).
+
 ## v1.3.37
 - **Menüleiste entfernt** (grauer Balken oben): Menüs (Datei/Bearbeiten/Ansicht/Hilfe) hängen am neuen
   **☰-Button** in der Toolbar — die GUI schließt damit sauber an den Kanten ab (MediaMonkey-Look;

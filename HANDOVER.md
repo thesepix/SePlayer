@@ -45,11 +45,11 @@
 
 ## 3a. Aktueller Arbeitsstand (vor jeder Aufgabe ausfüllen, nach jedem Teilschritt aktualisieren)
 
-**Aktuelle Aufgabe:** v1.3.37 — Menüleiste weg (☰-Button), Toolbar klappbar (Pfeil/Alt), Sternefeld verschiebbar+🔒, Kontextmenü alphabetisch (erledigt, siehe CHANGELOG).
-- Toolbar: top_area mit toolbar + strip; `_toggle_toolbar`, `_apply_toolbar_visibility`; Alt allein toggelt (`_on_alt_press/_on_alt_release`, `_alt_held`/`_alt_consumed`), Alt-Kombo bleibt Type-Ahead-sicher.
-- Sternefeld: Drag über Griff `star_grip` (`_star_drag_*`), Reihenfolge in `state.json` (`toolbar_order`), 🔒 = `toolbar_locked`.
-- Kontextmenü: `_track_menu_entries` → alphabetisch sortiert. Menüs: `_file_menu/_edit_menu/_view_menu/_help_menu` hängen am ☰ (`_open_main_menu`); `root.config(menu=...)` ist absichtlich NICHT gesetzt.
-- 18/18 Tests headless grün. Tests mit GUI-State: `_make_app` setzt XDG_CONFIG_HOME auf temp-Dir (sonst schlägt state.json zwischen Tests durch).
+**Aktuelle Aufgabe:** v1.3.38 — Titelleiste im Dark Mode dunkel (DWM-Retry), Sternefeld-Zonen links/mitte/rechts (persistiert), Sterne größer+fett+✕-Löschen (erledigt, siehe CHANGELOG).
+- Titelleiste: `theme._dark_titlebar_windows` mit `tries`-Retry (wm_frame erst nach Mapping), DWM-Attrs 20/19/35/36. Auf Nicht-Windows No-Op.
+- Sternefeld: Zone `toolbar_star_zone` in state.json (left/center/right), `_repack_toolbar` packt Spacer; Drag: `_star_drag_end` setzt Zone nach x-Position (0.3/0.7).
+- Sterne: `star_labels[0]` = ✕ (löschen, 0 Sterne), [1..5] = Sterne; `_paint_stars(n)`; Font 16pt bold, aktiv #f5a300.
+- 20/20 Tests headless grün.
 - „Alle" + Live-Suchfeld funktionieren laut Nutzer bereits (Log: `Alle geladen: 248 Titel`).
 
 ## 3b. Versucht und gescheitert (nicht wiederholen)
@@ -65,7 +65,7 @@
 
 ## 3c. Letzter bekannt guter Stand
 
-- **v1.3.37** (Tag + Release, CI prüfen); vorher: v1.3.36 (`f9a67df`). Zurückgehen: `git checkout v1.3.37`.
+- **v1.3.38** (Tag + Release, CI prüfen); vorher: v1.3.37 (`f4eb400`). Zurückgehen: `git checkout v1.3.38`.
 
 ## 4. Prozess-Regeln (allgemeingültig — funktionieren mit jedem Werkzeug)
 

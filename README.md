@@ -22,7 +22,7 @@ Desktop-Musikplayer für **Windows, macOS und Linux** — geschrieben in Python 
   Klick direkt in die Bewertungs-Spalte der Liste
 - **Menü ohne grauen Balken:** Menüs (Datei/Bearbeiten/Ansicht/Hilfe) hängen am **☰-Button** in der Toolbar;
   die Toolbar klappt per **Pfeil ▴** oder **Alt-Taste** ein/aus (schmaler Strip mit ▾ zum Wiederaufklappen)
-- **Sterne-Bewertung verschiebbar + fixierbar:** am Griff „⋮⋮“ in der Toolbar ziehen, mit **🔒** fixieren
+- **Sterne-Bewertung verschiebbar + fixierbar:** per Griff „⋮⋮“ nach **links / Mitte / rechts** ziehen (Position wird gespeichert), mit **🔒** fixieren; Sterne groß & fett, plus **✕** zum Löschen (0 Sterne)
 - **Toolbar oben & Statusleiste unten** (MediaMonkey-Vorbild): Suchfeld rechts oben filtert die Liste live
   (Treffer-Anzeige, Esc leert, „Erweitert …“ = Volltextsuche Strg+F); Statusleiste zeigt Playing/Auswahl
   (Anzahl + Gesamtdauer) und die Zeit pos/gesamt; Sortier-Pfeil im aktiven Spaltenkopf, horizontale Scrollleisten für Liste und Baum (lange Spalten wie „Pfad“ komplett lesbar)
