@@ -45,11 +45,11 @@
 
 ## 3a. Aktueller Arbeitsstand (vor jeder Aufgabe ausfüllen, nach jedem Teilschritt aktualisieren)
 
-**Aktuelle Aufgabe:** v1.3.36 — Type-Ahead ohne Auto-Öffnen, h-Scrollleisten, Sterne-Toolbar (erledigt, siehe CHANGELOG).
-- Type-Ahead springt nur noch (kein `open=True` am Ziel mehr); Nutzer klappt Ordner selbst auf.
-- Titelliste + Baum haben horizontale Scrollleisten; Listenspalten `stretch=False` (Pfad-Spalte voll lesbar).
-- Toolbar oben: „Bewertung: ★★★★★“ — 1 Klick setzt Sterne für Auswahl/Playing (schreibt alle Rating-Felder).
-- 12/12 Tests headless grün. Nächster Schritt: Nutzer testet v1.3.36 (Titel prüfen!).
+**Aktuelle Aufgabe:** v1.3.37 — Menüleiste weg (☰-Button), Toolbar klappbar (Pfeil/Alt), Sternefeld verschiebbar+🔒, Kontextmenü alphabetisch (erledigt, siehe CHANGELOG).
+- Toolbar: top_area mit toolbar + strip; `_toggle_toolbar`, `_apply_toolbar_visibility`; Alt allein toggelt (`_on_alt_press/_on_alt_release`, `_alt_held`/`_alt_consumed`), Alt-Kombo bleibt Type-Ahead-sicher.
+- Sternefeld: Drag über Griff `star_grip` (`_star_drag_*`), Reihenfolge in `state.json` (`toolbar_order`), 🔒 = `toolbar_locked`.
+- Kontextmenü: `_track_menu_entries` → alphabetisch sortiert. Menüs: `_file_menu/_edit_menu/_view_menu/_help_menu` hängen am ☰ (`_open_main_menu`); `root.config(menu=...)` ist absichtlich NICHT gesetzt.
+- 18/18 Tests headless grün. Tests mit GUI-State: `_make_app` setzt XDG_CONFIG_HOME auf temp-Dir (sonst schlägt state.json zwischen Tests durch).
 - „Alle" + Live-Suchfeld funktionieren laut Nutzer bereits (Log: `Alle geladen: 248 Titel`).
 
 ## 3b. Versucht und gescheitert (nicht wiederholen)
@@ -65,7 +65,7 @@
 
 ## 3c. Letzter bekannt guter Stand
 
-- **v1.3.36** (Tag + Release, CI prüfen); vorher: v1.3.35 (`2320d08`). Zurückgehen: `git checkout v1.3.36`.
+- **v1.3.37** (Tag + Release, CI prüfen); vorher: v1.3.36 (`f9a67df`). Zurückgehen: `git checkout v1.3.37`.
 
 ## 4. Prozess-Regeln (allgemeingültig — funktionieren mit jedem Werkzeug)
 

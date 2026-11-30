@@ -4,6 +4,22 @@ Format: pro Version ein Abschnitt; neueste oben. Release-Regel: Version in `sepl
 Commit `vX.Y.Z: …`, push `main`, dann `git tag vX.Y.Z && git push origin vX.Y.Z` (CI baut + released;
 Tags nie löschen/re-pushen). Nie unfertiges auf `main` — WIP auf Branch `wip/<thema>`.
 
+## v1.3.37
+- **Menüleiste entfernt** (grauer Balken oben): Menüs (Datei/Bearbeiten/Ansicht/Hilfe) hängen am neuen
+  **☰-Button** in der Toolbar — die GUI schließt damit sauber an den Kanten ab (MediaMonkey-Look;
+  Dark Mode färbt unter Windows zusätzlich die Titelleiste dunkel).
+- **Toolbar ein-/ausklappbar**: Pfeil ▴ rechts in der Toolbar ODER **Alt allein drücken**; eingeklappt
+  bleibt ein schmaler Strip mit ▾ zur Wiederherstellung. Sichtbarkeit wird in state.json gespeichert.
+- **Sternefeld verschiebbar + fixierbar**: Griff „⋮⋮“ links am Bewertungsfeld ziehen → Position in der
+  Toolbar ändern (Reihenfolge wird gespeichert); **🔒** daneben fixiert es gegen unbeabsichtigtes Verschieben.
+- **Kontextmenü (Rechtsklick auf Titel) alphabetisch sortiert** (Abspielen, Auto-Organize …, Eigenschaften …,
+  Im Explorer/Finder öffnen, Konvertieren …, Sternebewertung setzen …, Titel aus Dateiname übernehmen …).
+- **Alt-Kombos weiterhin sicher**: echtes Alt+<Taste> wird über Alt_L/R-Press/Release erkannt
+  (`_alt_held`) und nicht als Type-Ahead gewertet — unabhängig vom dauerhaft gesetzten 0x8-Bit
+  (v1.3.35-Fix bleibt bestehen); Alt losgelassen außerhalb des Fensters wird über Leave/FocusOut resettet.
+- Tests: 18/18 headless grün (u. a. keine Menüleiste, Toolbar-Toggle, Alt allein vs. Alt-Kombo,
+  Drag bei 🔒 abgelehnt, Menüeinträge sortiert).
+
 ## v1.3.36
 - **Type-Ahead klappt nicht mehr automatisch auf:** Springen im Baum nur noch Auswahl+Fokus+Scroll,
   Ordner selbst aufklappen (vorher öffnete sich beim Tippen jedes Zwischenziel f → fu → fun …).

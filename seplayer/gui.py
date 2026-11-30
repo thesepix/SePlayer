@@ -276,6 +276,14 @@ class SePlayerApp:
                 lbl.configure(bg=theme.palette()["bg"])
             except Exception:
                 pass
+        grip = getattr(self, "star_grip", None)
+        if grip is not None:
+            try:
+                grip.configure(bg=theme.palette()["bg"],
+                               fg=theme.palette()["disabled"] if getattr(self, "_toolbar_locked", False)
+                               else theme.palette()["fg"])
+            except Exception:
+                pass
         self._refresh_stars()
 
     # ---------- Aufbau ----------
@@ -316,18 +324,41 @@ class SePlayerApp:
             "Ordner-Navigation & Favoriten, konfigurierbare Spalten, Tags bearbeiten,\n"
             "Sternebewertungen in mehreren Rating-Feldern (POPM, RATING MM, RATING, RATING WMP …), Album-Cover."))
         menubar.add_cascade(label="Hilfe", menu=help_menu)
-        self.root.config(menu=menubar)
+        # KEINE klassische Menüleiste (grauer Balken) mehr — Menüs hängen am ☰-Button der
+        # Toolbar (saubere Kanten wie MediaMonkey), siehe _open_main_menu.
+        self._file_menu, self._edit_menu = file_menu, edit_menu
+        self._view_menu, self._help_menu = view_menu, help_menu
         self.root.protocol("WM_DELETE_WINDOW", self._on_close)
 
     def _build_widgets(self):
-        # Toolbar oben (MediaMonkey-Vorbild): links "Ordner öffnen", rechts Suchfeld
-        toolbar = ttk.Frame(self.root)
-        toolbar.pack(side=tk.TOP, fill=tk.X, padx=4, pady=(2, 0))
-        ttk.Button(toolbar, text="Ordner öffnen …", command=self._ask_folder).pack(side=tk.LEFT)
-        # Sterne-Bewertung als immer sichtbares Feld (1 Klick statt Rechtsklick-Menü)
-        ttk.Label(toolbar, text="Bewertung:").pack(side=tk.LEFT, padx=(14, 2))
-        self.star_frame = ttk.Frame(toolbar)
-        self.star_frame.pack(side=tk.LEFT)
+        # Oberer Bereich: Toolbar (per Pfeil ▴ oder Alt-Taste ein-/ausklappbar).
+        # Die klassische Menüleiste (grauer Balken) ist entfernt — Menüs hängen am ☰-Button,
+        # damit die GUI sauber an den Kanten abschließt (MediaMonkey-Look).
+        self.top_area = ttk.Frame(self.root)
+        self.top_area.pack(side=tk.TOP, fill=tk.X)
+        self.toolbar = ttk.Frame(self.top_area)
+        self.toolbar_strip = ttk.Frame(self.top_area, height=14)  # sichtbar, wenn Toolbar zu
+
+        self._toolbar_order = self._state.get("toolbar_order") or ["menu", "open", "stars"]
+        self._toolbar_locked = bool(self._state.get("toolbar_locked", False))
+        self._toolbar_visible = bool(self._state.get("toolbar_visible", True))
+        self._toolbar_widgets = {}
+
+        # ☰ Menü (ersetzt die entfernte Menüleiste)
+        self.menu_button = ttk.Button(self.toolbar, text="☰", width=3, command=self._open_main_menu)
+        self._toolbar_widgets["menu"] = self.menu_button
+        # Ordner öffnen
+        self._toolbar_widgets["open"] = ttk.Button(self.toolbar, text="Ordner öffnen …",
+                                                   command=self._ask_folder)
+        # Sterne-Bewertung: per Griff ⋮⋮ verschiebbar, per 🔒 fixierbar (1 Klick = Sterne setzen)
+        self.star_frame = ttk.Frame(self.toolbar)
+        self._toolbar_widgets["stars"] = self.star_frame
+        self.star_grip = tk.Label(self.star_frame, text="⋮⋮", cursor="fleur")
+        self.star_grip.pack(side=tk.LEFT)
+        self.star_grip.bind("<ButtonPress-1>", self._star_drag_start)
+        self.star_grip.bind("<B1-Motion>", self._star_drag_motion)
+        self.star_grip.bind("<ButtonRelease-1>", self._star_drag_end)
+        ttk.Label(self.star_frame, text="Bewertung:").pack(side=tk.LEFT, padx=(2, 2))
         try:
             star_font = tkfont.nametofont("TkDefaultFont").copy()
             star_font.configure(size=13)
@@ -341,13 +372,38 @@ class SePlayerApp:
             lbl.bind("<Enter>", lambda _e, s=i: self._highlight_stars(s))
             lbl.bind("<Leave>", lambda _e: self._refresh_stars())
             self.star_labels.append(lbl)
-        ttk.Button(toolbar, text="Erweitert …", command=self._open_search).pack(side=tk.RIGHT, padx=(0, 4))
+
+        # rechte Seite: Pfeil (Toolbar einklappen), Schloss (Drag fixieren), Suche
+        self.collapse_button = ttk.Button(self.toolbar, text="▴", width=2, command=self._toggle_toolbar)
+        self.collapse_button.pack(side=tk.RIGHT, padx=(4, 0))
+        self.lock_button = ttk.Button(self.toolbar, text="🔒" if self._toolbar_locked else "🔓",
+                                      width=2, command=self._toggle_toolbar_lock)
+        self.lock_button.pack(side=tk.RIGHT, padx=(4, 0))
+        ttk.Button(self.toolbar, text="Erweitert …", command=self._open_search).pack(side=tk.RIGHT, padx=(0, 4))
         self.search_var = tk.StringVar()
-        self.search_entry = ttk.Entry(toolbar, textvariable=self.search_var, width=28)
+        self.search_entry = ttk.Entry(self.toolbar, textvariable=self.search_var, width=28)
         self.search_entry.pack(side=tk.RIGHT, padx=(4, 0))
-        ttk.Label(toolbar, text="Suchen:").pack(side=tk.RIGHT)
+        ttk.Label(self.toolbar, text="Suchen:").pack(side=tk.RIGHT)
         self.search_entry.bind("<KeyRelease>", self._on_search_key)
         self.search_entry.bind("<Escape>", lambda _e: (self.search_var.set(""), self._set_filter("")))
+
+        # schmaler Strip mit Wiederherstellungs-Pfeil, wenn die Toolbar eingeklappt ist
+        self.strip_button = ttk.Button(self.toolbar_strip, text="▾ Toolbar/Menü", command=self._toggle_toolbar)
+        self.strip_button.pack(side=tk.RIGHT)
+
+        self._repack_toolbar()
+        self._apply_toolbar_visibility()
+
+        # Alt allein klappt die Toolbar um; Alt+<Taste> bleibt über _alt_held vom Type-Ahead
+        # fern (unabhängig vom ggf. dauerhaft gesetzten 0x8-Bit auf manchen Windows-PCs)
+        self._alt_held = False
+        self._alt_consumed = False
+        self.root.bind_all("<KeyPress-Alt_L>", self._on_alt_press, add="+")
+        self.root.bind_all("<KeyPress-Alt_R>", self._on_alt_press, add="+")
+        self.root.bind_all("<KeyRelease-Alt_L>", self._on_alt_release, add="+")
+        self.root.bind_all("<KeyRelease-Alt_R>", self._on_alt_release, add="+")
+        self.root.bind("<Leave>", lambda _e: setattr(self, "_alt_held", False), add="+")
+        self.root.bind("<FocusOut>", lambda _e: setattr(self, "_alt_held", False), add="+")
 
         # Statusleiste unten (MediaMonkey-Vorbild): links Playing/Auswahl, rechts Zeit
         self.statusbar = ttk.Frame(self.root)
@@ -463,6 +519,107 @@ class SePlayerApp:
         self.time_total = ttk.Label(seek_row, text="00:00", width=6)
         self.time_total.pack(side=tk.LEFT)
         ttk.Label(seek_row, text="🔊").pack(side=tk.RIGHT, padx=(12, 2))
+
+    # ---------- Toolbar / Menü / Alt ----------
+
+    def _open_main_menu(self):
+        """☰-Button: Datei/Bearbeiten/Ansicht/Hilfe als Popup (ersetzt die entfernte Menüleiste)."""
+        menu = tk.Menu(self.root, tearoff=0)
+        theme.style_menu(menu)
+        for label, sub in (("Datei", self._file_menu), ("Bearbeiten", self._edit_menu),
+                           ("Ansicht", self._view_menu), ("Hilfe", self._help_menu)):
+            menu.add_cascade(label=label, menu=sub)
+        x = self.menu_button.winfo_rootx()
+        y = self.menu_button.winfo_rooty() + self.menu_button.winfo_height()
+        try:
+            menu.tk_popup(x, y)
+        finally:
+            menu.grab_release()
+
+    def _repack_toolbar(self):
+        """Linke Toolbar-Elemente in self._toolbar_order packen (nach Drag)."""
+        self.star_frame.place_forget()
+        for key in self._toolbar_order:
+            w = self._toolbar_widgets.get(key)
+            if w is not None:
+                w.pack_forget()
+        for key in self._toolbar_order:
+            w = self._toolbar_widgets.get(key)
+            if w is not None:
+                w.pack(side=tk.LEFT)
+
+    def _toggle_toolbar_lock(self):
+        """🔒/🔓: Drag des Sternefelds fixieren/freigeben."""
+        self._toolbar_locked = not self._toolbar_locked
+        self.lock_button.config(text="🔒" if self._toolbar_locked else "🔓")
+        self._state["toolbar_locked"] = self._toolbar_locked
+        try:
+            self.star_grip.config(fg=theme.palette()["disabled"] if self._toolbar_locked
+                                  else theme.palette()["fg"])
+        except Exception:
+            pass
+        self._save_state()
+
+    def _toggle_toolbar(self):
+        """Toolbar ein-/ausklappen (Pfeil ▴/▾ oder Alt allein)."""
+        self._toolbar_visible = not self._toolbar_visible
+        self._apply_toolbar_visibility()
+        self._save_state()
+
+    def _apply_toolbar_visibility(self):
+        if self._toolbar_visible:
+            self.toolbar_strip.pack_forget()
+            self.toolbar.pack(fill=tk.X, padx=4, pady=(2, 0))
+            self.collapse_button.config(text="▴")
+        else:
+            self.toolbar.pack_forget()
+            self.toolbar_strip.pack(fill=tk.X)
+        self._state["toolbar_visible"] = self._toolbar_visible
+
+    def _on_alt_press(self, _event):
+        self._alt_held = True
+        self._alt_consumed = False
+
+    def _on_alt_release(self, _event):
+        if self._alt_held and not self._alt_consumed:
+            self._toggle_toolbar()  # Alt allein gedrückt: Toolbar umschalten
+        self._alt_held = False
+        self._alt_consumed = False
+
+    def _star_drag_start(self, event):
+        if getattr(self, "_toolbar_locked", False):
+            return "break"  # fixiert: nicht verschiebbar
+        self._star_dragging = True
+        self._star_drag_offset = event.x_root - self.star_frame.winfo_rootx()
+
+    def _star_drag_motion(self, event):
+        if not getattr(self, "_star_dragging", False):
+            return
+        x = event.x_root - self.toolbar.winfo_rootx() - self._star_drag_offset
+        self.star_frame.place(in_=self.toolbar, x=max(0, x), y=2)
+        self.star_frame.lift()
+
+    def _star_drag_end(self, event):
+        if not getattr(self, "_star_dragging", False):
+            return
+        self._star_dragging = False
+        px = event.x_root
+        keys = [k for k in self._toolbar_order if k != "stars"]
+        insert_at = len(keys)
+        for idx, key in enumerate(keys):
+            w = self._toolbar_widgets[key]
+            if w.winfo_ismapped():
+                mid = w.winfo_rootx() + w.winfo_width() // 2
+                if px < mid:
+                    insert_at = idx
+                    break
+        new_order = [k for k in self._toolbar_order if k != "stars"]
+        new_order.insert(insert_at, "stars")
+        if new_order != self._toolbar_order:
+            self._toolbar_order = new_order
+            self._state["toolbar_order"] = new_order
+        self._repack_toolbar()
+        self._save_state()
 
     # ---------- Spalten ----------
 
@@ -837,6 +994,11 @@ class SePlayerApp:
         # Buchstabe state&0x8 und der Type-Ahead waere dauerhaft tot
         # (Nutzer-Log: key='t' state=0x8 ignoriert). Unsere Menues haben keine
         # Alt-Accelerators, daher ist Alt+<Buchstabe> harmlos.
+        if getattr(self, "_alt_held", False):
+            # echtes Alt-Kombo (Alt_L/R wurde im Fenster gedrückt) — kein Type-Ahead
+            self._alt_consumed = True
+            self._debug_log(f"key={ch!r} state={event.state:#x} ignoriert (Alt-Kombo)")
+            return
         if event.state & 0x4 or event.state & 0x40000:  # Strg/Win nicht abfangen
             self._debug_log(f"key={ch!r} state={event.state:#x} ignoriert (Strg/Win)")
             return
@@ -1609,20 +1771,30 @@ class SePlayerApp:
         for stars in (5, 4, 3, 2, 1, 0):
             label = stars_text(stars) if stars else "Bewertung entfernen"
             rating_menu.add_command(label=label, command=lambda s=stars: self._set_rating(s))
-        menu.add_cascade(label=f"Sternebewertung setzen ({len(indices)} Datei(en))", menu=rating_menu)
-        menu.add_command(label=f"Eigenschaften … ({len(indices)} Datei(en))", command=self._open_properties)
-        menu.add_command(label=f"Auto-Organize: umbenennen … ({len(indices)} Datei(en))",
-                         command=self._open_auto_organize)
-        menu.add_command(label=f"Titel aus Dateiname übernehmen ({len(indices)} Datei(en))",
-                         command=self._title_from_filename)
-        menu.add_command(label=f"Konvertieren nach … ({len(indices)} Datei(en))",
-                         command=self._open_convert)
-        menu.add_command(label="Im Explorer/Finder öffnen", command=self._show_in_file_manager)
-        menu.add_command(label="Abspielen", command=self._on_play_selected)
+        # Einträge alphabetisch sortiert (Nutzerwunsch)
+        for label, (kind, payload) in sorted(self._track_menu_entries(indices, rating_menu),
+                                             key=lambda e: e[0].lower()):
+            if kind == "cascade":
+                menu.add_cascade(label=label, menu=payload)
+            else:
+                menu.add_command(label=label, command=payload)
         try:
             menu.tk_popup(event.x_root, event.y_root)
         finally:
             menu.grab_release()
+
+    def _track_menu_entries(self, indices, rating_menu):
+        """Kontextmenü-Einträge der Titelliste als [(label, (kind, payload))]."""
+        n = len(indices)
+        return [
+            ("Abspielen", ("command", self._on_play_selected)),
+            (f"Auto-Organize: umbenennen … ({n} Datei(en))", ("command", self._open_auto_organize)),
+            (f"Eigenschaften … ({n} Datei(en))", ("command", self._open_properties)),
+            ("Im Explorer/Finder öffnen", ("command", self._show_in_file_manager)),
+            (f"Konvertieren nach … ({n} Datei(en))", ("command", self._open_convert)),
+            (f"Sternebewertung setzen ({n} Datei(en))", ("cascade", rating_menu)),
+            (f"Titel aus Dateiname übernehmen … ({n} Datei(en))", ("command", self._title_from_filename)),
+        ]
 
     def _open_convert(self):
         indices = self._selected_indices()

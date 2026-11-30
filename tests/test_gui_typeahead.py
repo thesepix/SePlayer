@@ -316,5 +316,111 @@ class TestV136Features(unittest.TestCase):
         self.assertEqual(done.get("star5"), "☆", done)
 
 
+class _FakeEv:
+    def __init__(self, **kw):
+        self.__dict__.update(kw)
+        self.serial = 1
+        self.char = ""
+        self.keysym = ""
+        self.state = 0
+
+
+@unittest.skipUnless(_tk_available(), "braucht DISPLAY + tkinter (Xvfb siehe tests/README.md)")
+class TestV137Features(unittest.TestCase):
+    def _make_app(self):
+        import tkinter as tk
+        from seplayer.gui import SePlayerApp
+        # frisches Config-Dir pro App, damit persistierter Zustand (toolbar_visible etc.)
+        # nicht zwischen Tests/läufen durchschlägt
+        os.environ["XDG_CONFIG_HOME"] = tempfile.mkdtemp(prefix="seplayer_cfg_")
+        root = tk.Tk()
+        app = SePlayerApp(root)
+        root.update()
+        return root, app
+
+    def test_no_menubar_attached(self):
+        """Die klassische graue Menüleiste ist weg; Menüs hängen am ☰-Button."""
+        root, app = self._make_app()
+        try:
+            root.update()
+            self.assertFalse(app.root.cget("menu"))
+            self.assertTrue(app.menu_button.winfo_exists())
+            self.assertTrue(app._file_menu.winfo_exists())
+        finally:
+            root.destroy()
+
+    def test_toolbar_toggle(self):
+        """Toolbar per Methode/Pfeil ein- und ausklappbar (Strip bleibt als Wiederherstellung)."""
+        root, app = self._make_app()
+        try:
+            root.update()
+            self.assertTrue(app._toolbar_visible)
+            app._toggle_toolbar()
+            root.update()
+            self.assertFalse(app._toolbar_visible)
+            self.assertFalse(app.toolbar.winfo_ismapped())
+            self.assertTrue(app.toolbar_strip.winfo_ismapped())
+            app._toggle_toolbar()
+            root.update()
+            self.assertTrue(app._toolbar_visible)
+            self.assertTrue(app.toolbar.winfo_ismapped())
+        finally:
+            root.destroy()
+
+    def test_alt_alone_toggles_toolbar_but_not_alt_combo(self):
+        root, app = self._make_app()
+        try:
+            root.update()
+            app._on_alt_press(_FakeEv())
+            app._on_alt_release(_FakeEv())  # Alt allein -> Toolbar um
+            self.assertFalse(app._toolbar_visible)
+            app._on_alt_press(_FakeEv())
+            app._alt_consumed = True        # Alt+<Taste> -> kein Umschalten
+            app._on_alt_release(_FakeEv())
+            self.assertFalse(app._toolbar_visible)  # unverändert
+            self.assertFalse(app._alt_held)
+        finally:
+            root.destroy()
+
+    def test_star_drag_locked(self):
+        """🔒 fixiert: Griff-Drag wird abgelehnt."""
+        root, app = self._make_app()
+        try:
+            app._toolbar_locked = True
+            r = app._star_drag_start(_FakeEv(x_root=100))
+            self.assertEqual(r, "break")
+            self.assertFalse(getattr(app, "_star_dragging", False))
+            app._toolbar_locked = False
+            app._star_drag_start(_FakeEv(x_root=100))
+            self.assertTrue(app._star_dragging)
+            app._star_dragging = False
+        finally:
+            root.destroy()
+
+    def test_toolbar_reorder_repack(self):
+        """Sternefeld lässt sich in der Reihenfolge umordnen (Drag-Ziel)."""
+        root, app = self._make_app()
+        try:
+            app._toolbar_order = ["stars", "menu", "open"]
+            app._repack_toolbar()
+            root.update()
+            slaves = [w for w in app.toolbar.pack_slaves() if w in app._toolbar_widgets.values()]
+            expected = [app._toolbar_widgets[k] for k in ["stars", "menu", "open"]]
+            self.assertEqual(slaves, expected, (slaves, expected))
+        finally:
+            root.destroy()
+
+    def test_context_menu_alphabetical(self):
+        """Rechtsklick-Menü der Titelliste ist alphabetisch sortiert."""
+        root, app = self._make_app()
+        try:
+            entries = app._track_menu_entries([0], None)
+            labels = [e[0] for e in entries]
+            self.assertEqual(labels, sorted(labels, key=str.lower), labels)
+            self.assertEqual(labels[0], "Abspielen")
+        finally:
+            root.destroy()
+
+
 if __name__ == "__main__":
     unittest.main()
