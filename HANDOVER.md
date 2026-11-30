@@ -45,11 +45,8 @@
 
 ## 3a. Aktueller Arbeitsstand (vor jeder Aufgabe ausfüllen, nach jedem Teilschritt aktualisieren)
 
-**Aktuelle Aufgabe:** v1.3.38 — Titelleiste im Dark Mode dunkel (DWM-Retry), Sternefeld-Zonen links/mitte/rechts (persistiert), Sterne größer+fett+✕-Löschen (erledigt, siehe CHANGELOG).
-- Titelleiste: `theme._dark_titlebar_windows` mit `tries`-Retry (wm_frame erst nach Mapping), DWM-Attrs 20/19/35/36. Auf Nicht-Windows No-Op.
-- Sternefeld: Zone `toolbar_star_zone` in state.json (left/center/right), `_repack_toolbar` packt Spacer; Drag: `_star_drag_end` setzt Zone nach x-Position (0.3/0.7).
-- Sterne: `star_labels[0]` = ✕ (löschen, 0 Sterne), [1..5] = Sterne; `_paint_stars(n)`; Font 16pt bold, aktiv #f5a300.
-- 20/20 Tests headless grün.
+**Aktuelle Aufgabe:** v1.3.39 — Fortschrittsbalken größer (Trough 20 px, Griff 22 px; bei tk.Scale heißt die Balkendicke bei horizontal `-width`, nicht `-height`!) (erledigt, siehe CHANGELOG).
+- 21/21 Tests headless grün.
 - „Alle" + Live-Suchfeld funktionieren laut Nutzer bereits (Log: `Alle geladen: 248 Titel`).
 
 ## 3b. Versucht und gescheitert (nicht wiederholen)
@@ -65,7 +62,7 @@
 
 ## 3c. Letzter bekannt guter Stand
 
-- **v1.3.38** (Tag + Release, CI prüfen); vorher: v1.3.37 (`f4eb400`). Zurückgehen: `git checkout v1.3.38`.
+- **v1.3.39** (Tag + Release, CI prüfen); vorher: v1.3.38 (`726321c`). Zurückgehen: `git checkout v1.3.39`.
 
 ## 4. Prozess-Regeln (allgemeingültig — funktionieren mit jedem Werkzeug)
 

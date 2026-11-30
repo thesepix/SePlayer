@@ -515,13 +515,16 @@ class SePlayerApp:
         self.track_label.pack(side=tk.LEFT, padx=12)
 
         seek_row = ttk.Frame(player)
-        seek_row.pack(fill=tk.X, padx=6, pady=(0, 6))
+        seek_row.pack(fill=tk.X, padx=6, pady=(2, 8))
         self.time_current = ttk.Label(seek_row, text="00:00", width=6)
         self.time_current.pack(side=tk.LEFT)
+        # Fortschrittsbalken extra hoch + klobiger Griff, damit man ihn mit der Maus leicht trifft
         self.progress = tk.Scale(seek_row, from_=0, to=1000, orient=tk.HORIZONTAL,
-                                  showvalue=False, highlightthickness=0, bd=0,
+                                  showvalue=False, highlightthickness=0, bd=0, relief=tk.FLAT,
+                                  width=20, sliderlength=22, troughcolor="#1e1e1e",  # width = Balkendicke (horizontal)
                                   command=lambda _v: None)
         self.progress.pack(side=tk.LEFT, fill=tk.X, expand=True, padx=6)
+        self.progress.configure(troughcolor=theme.palette()["trough"])  # Theme-Farbe
         self.time_total = ttk.Label(seek_row, text="00:00", width=6)
         self.time_total.pack(side=tk.LEFT)
         ttk.Label(seek_row, text="🔊").pack(side=tk.RIGHT, padx=(12, 2))

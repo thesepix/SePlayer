@@ -443,6 +443,16 @@ class TestV137Features(unittest.TestCase):
         finally:
             root.destroy()
 
+    def test_progress_bar_big_enough(self):
+        """Fortschrittsbalken ist hoch genug und hat einen großen Griff (Maus-Treffer)."""
+        root, app = self._make_app()
+        try:
+            root.update()
+            self.assertGreaterEqual(int(app.progress.cget("width")), 16)  # Balkendicke
+            self.assertGreaterEqual(int(app.progress.cget("sliderlength")), 18)
+        finally:
+            root.destroy()
+
     def test_dark_titlebar_call_safe_on_linux(self):
         """_dark_titlebar_windows darf auf Nicht-Windows nicht crashen (No-Op)."""
         from seplayer import theme

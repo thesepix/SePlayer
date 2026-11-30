@@ -4,6 +4,11 @@ Format: pro Version ein Abschnitt; neueste oben. Release-Regel: Version in `sepl
 Commit `vX.Y.Z: …`, push `main`, dann `git tag vX.Y.Z && git push origin vX.Y.Z` (CI baut + released;
 Tags nie löschen/re-pushen). Nie unfertiges auf `main` — WIP auf Branch `wip/<thema>`.
 
+## v1.3.39
+- **Fortschritts-/Seekbalken deutlich größer** (Nutzerwunsch „besser treffen mit der Maus"): Trough 20 px hoch,
+  Griff (sliderlength) 22 px, flach, Theme-Troughfarbe; Zeile etwas mehr Padding.
+- Test: Höhe/Griff des Balkens geprüft (headless, 21/21 grün).
+
 ## v1.3.38
 - **Windows-Titelleiste wird im Dark Mode jetzt wirklich dunkel** (Root Cause: `wm_frame()` ist beim
   Theme-Apply noch leer → DWM-Aufruf schlug fehl, Titelleiste blieb hellgrau). Jetzt Retry per `after()`
