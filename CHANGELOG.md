@@ -4,6 +4,20 @@ Format: pro Version ein Abschnitt; neueste oben. Release-Regel: Version in `sepl
 Commit `vX.Y.Z: …`, push `main`, dann `git tag vX.Y.Z && git push origin vX.Y.Z` (CI baut + released;
 Tags nie löschen/re-pushen). Nie unfertiges auf `main` — WIP auf Branch `wip/<thema>`.
 
+## v1.3.40
+- **Sterne in der Titelliste („Bewertung"-Spalte) größer:** eigene Listen-Schrift (11 pt, Stil
+  `Tracklist.Treeview`), Spalte mindestens 110 px breit.
+- **Hitbox der Klick-Sterne in der Liste gefixt:** Stern-Textbreite wird gemessen und der Text ist
+  zentriert — Klick landet jetzt exakt auf dem angeklickten Stern (auch 4/5, nicht mehr „ins nächste Feld").
+  `_stars_from_x` per Test abgedeckt.
+- **Kleiner grafischer Equalizer** im Player über dem Fortschrittsbalken (44 px Canvas, 12 Balken):
+  `seplayer/eq.py` dekodiert den spielenden Track per ffmpeg (imageio-ffmpeg, bereits gebündelt) zu
+  22050 Hz Mono und liefert Goertzel-Band-Magnituden um die aktuelle Position; zeichnen in `_tick`.
+  Fehler (z. B. nicht dekodierbares Format) → Nulllinie, nie Absturz. Start bei Play, Stop bei Stop.
+- Titelleiste im Dark Mode dunkel: funktioniert seit v1.3.38 (DWM-Retry; Nutzer-Screenshot v1.3.39 bestätigt).
+  Auf macOS folgt die Titelleiste dem macOS-Systemmodus (von der App nicht färbbar).
+- Tests: 26/26 headless grün (EQ-Goertzel-Bandpeak, EQ dekodiert WAV, Hitbox-Grenzen, Listen-Font/Spaltenbreite).
+
 ## v1.3.39
 - **Fortschritts-/Seekbalken deutlich größer** (Nutzerwunsch „besser treffen mit der Maus"): Trough 20 px hoch,
   Griff (sliderlength) 22 px, flach, Theme-Troughfarbe; Zeile etwas mehr Padding.

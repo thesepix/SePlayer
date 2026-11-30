@@ -45,8 +45,10 @@
 
 ## 3a. Aktueller Arbeitsstand (vor jeder Aufgabe ausfüllen, nach jedem Teilschritt aktualisieren)
 
-**Aktuelle Aufgabe:** v1.3.39 — Fortschrittsbalken größer (Trough 20 px, Griff 22 px; bei tk.Scale heißt die Balkendicke bei horizontal `-width`, nicht `-height`!) (erledigt, siehe CHANGELOG).
-- 21/21 Tests headless grün.
+**Aktuelle Aufgabe:** v1.3.40 — Listen-Sterne größer (11pt, Spalte ≥110px), Klick-Hitbox auf Stern-Text gemessen (`_stars_from_x`), kleiner EQ-Visualizer (`seplayer/eq.py`) (erledigt, siehe CHANGELOG).
+- EQ: ffmpeg (imageio-ffmpeg) → 22050 Hz mono s16le pipe → Goertzel-Bänder; Canvas `eq_canvas` im Player; `_draw_eq` in `_tick`; Start/Stop bei Play/Stop. Test: Sinus 1050 Hz landet im richtigen Band (nicht bin-aligned wählen!).
+- Titelleiste dunkel im Dark Mode: seit v1.3.38 via DWM-Retry (screenshot v1.3.39 bestätigt); macOS folgt Systemmodus.
+- 26/26 Tests headless grün.
 - „Alle" + Live-Suchfeld funktionieren laut Nutzer bereits (Log: `Alle geladen: 248 Titel`).
 
 ## 3b. Versucht und gescheitert (nicht wiederholen)
@@ -62,7 +64,7 @@
 
 ## 3c. Letzter bekannt guter Stand
 
-- **v1.3.39** (Tag + Release, CI prüfen); vorher: v1.3.38 (`726321c`). Zurückgehen: `git checkout v1.3.39`.
+- **v1.3.40** (Tag + Release, CI prüfen); vorher: v1.3.39 (`f2a0528`). Zurückgehen: `git checkout v1.3.40`.
 
 ## 4. Prozess-Regeln (allgemeingültig — funktionieren mit jedem Werkzeug)
 

@@ -474,5 +474,100 @@ class TestV137Features(unittest.TestCase):
             root.destroy()
 
 
+class TestEqMath(unittest.TestCase):
+    """EQ-Goertzel ohne GUI: Sinus-Signal muss im richtigen Band landen."""
+
+    def test_band_peak(self):
+        import array
+        import math
+        from seplayer.eq import EqAnalyzer
+        sr, window = 8000, 512
+        # 1050 Hz liegt NICHT exakt auf einem DFT-Bin (k=67.2) — sonst wären alle Bänder exakt 0
+        f = 1050.0
+        buf = array.array("h", (int(12000 * math.sin(2 * math.pi * f * i / sr)) for i in range(4096)))
+        eq = EqAnalyzer()
+        eq.sr = sr
+        eq._buf = buf
+        bands = eq.bands(2048 / sr, n_bands=12, window=window)
+        self.assertEqual(len(bands), 12)
+        peak = max(range(12), key=lambda i: bands[i])
+        lo, hi = 40.0, sr / 2 * 0.9
+        f_peak = lo * (hi / lo) ** (peak / 11)
+        self.assertAlmostEqual(f_peak, f, delta=f * 0.35)
+        self.assertGreater(bands[peak], 0.5)
+
+    def test_bands_empty(self):
+        from seplayer.eq import EqAnalyzer
+        eq = EqAnalyzer()
+        self.assertEqual(eq.bands(0.0), [0.0] * 12)
+
+
+@unittest.skipUnless(_tk_available(), "braucht DISPLAY + tkinter (Xvfb siehe tests/README.md)")
+class TestV140Features(unittest.TestCase):
+    def _make_app(self):
+        import tkinter as tk
+        from seplayer.gui import SePlayerApp
+        os.environ["XDG_CONFIG_HOME"] = tempfile.mkdtemp(prefix="seplayer_cfg_")
+        root = tk.Tk()
+        app = SePlayerApp(root)
+        root.update()
+        return root, app
+
+    def test_list_font_and_rating_width(self):
+        """Trackliste eigene größere Schrift; Bewertungs-Spalte mind. 110 px."""
+        root, app = self._make_app()
+        try:
+            root.update()
+            self.assertEqual(app.listbox.cget("style"), "Tracklist.Treeview")
+            self.assertGreaterEqual(app._list_font.actual("size"), 11)
+            self.assertGreaterEqual(int(app.listbox.column("rating", "width")), 110)
+            self.assertTrue(app.eq_canvas.winfo_exists())
+        finally:
+            root.destroy()
+
+    def test_stars_hitbox(self):
+        """Hitbox: Klick auf sichtbaren Stern-Text -> richtiger Stern (auch 4/5)."""
+        root, app = self._make_app()
+        try:
+            bbox = (0, 0, 110, 20)
+            shown = "★★★☆☆"
+            text_w = app._list_font.measure(shown)
+            x0 = bbox[0] + (bbox[2] - text_w) / 2.0  # zentriert
+            # Mitte jedes der 5 Sterne
+            got = [app._stars_from_x(x0 + (i + 0.5) / 5 * text_w, bbox, shown) for i in range(5)]
+            self.assertEqual(got, [1, 2, 3, 4, 5], got)
+            # außerhalb rechts -> 5, ganz links -> 1
+            self.assertEqual(app._stars_from_x(x0 + text_w + 30, bbox, shown), 5)
+            self.assertEqual(app._stars_from_x(x0 - 30, bbox, shown), 1)
+        finally:
+            root.destroy()
+
+    def test_eq_decodes_wav(self):
+        """EQ-Analyzer dekodiert eine WAV per ffmpeg und liefert 12 Bänder."""
+        import time as _time
+        from seplayer.eq import EqAnalyzer
+        base = tempfile.mkdtemp(prefix="seplayer_eq_")
+        wav = os.path.join(base, "sine.wav")
+        # 1 s Sinus 440 Hz
+        import math, struct, wave
+        with wave.open(wav, "wb") as w:
+            w.setnchannels(1); w.setsampwidth(2); w.setframerate(22050)
+            w.writeframes(b"".join(struct.pack("<h", int(10000 * math.sin(2 * math.pi * 440 * i / 22050)))
+                                   for i in range(22050)))
+        eq = EqAnalyzer()
+        try:
+            eq.start(wav)
+            for _ in range(50):  # bis zu 5 s warten, bis Daten da sind
+                if len(eq._buf) > 4096:
+                    break
+                _time.sleep(0.1)
+            bands = eq.bands(0.5)
+            self.assertEqual(len(bands), 12)
+            self.assertTrue(any(v > 0.1 for v in bands), bands)
+        finally:
+            eq.stop()
+            shutil.rmtree(base, ignore_errors=True)
+
+
 if __name__ == "__main__":
     unittest.main()

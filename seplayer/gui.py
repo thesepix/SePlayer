@@ -31,6 +31,7 @@ from . import tags as taglib
 from . import theme
 from .audio import PlaybackEngine
 from .convert import ConvertDialog
+from .eq import EqAnalyzer
 from .organize import AutoOrganizeDialog
 from .preferences import PreferencesDialog
 from .properties import PropertiesDialog
@@ -173,6 +174,7 @@ class SePlayerApp:
 
         volume = int(self._state.get("volume", 70)) / 100.0
         self.engine = PlaybackEngine(volume=volume)
+        self.eq = EqAnalyzer()
         self.folder = None
         self.tracks = []
         self.queue = []  # Wiedergabe-Queue (unabhängig vom angezeigten Ordner)
@@ -274,6 +276,11 @@ class SePlayerApp:
         for lbl in getattr(self, "star_labels", []):
             try:
                 lbl.configure(bg=theme.palette()["bg"])
+            except Exception:
+                pass
+        if getattr(self, "eq_canvas", None) is not None:
+            try:
+                self.eq_canvas.configure(bg=theme.palette()["trough"])
             except Exception:
                 pass
         grip = getattr(self, "star_grip", None)
@@ -477,7 +484,14 @@ class SePlayerApp:
         self.main_pane.add(self.right_frame, weight=4)
 
         self.list_frame = list_frame = ttk.LabelFrame(self.right_frame, text="Dateien im Ordner")
-        self.listbox = ttk.Treeview(list_frame, show="headings", selectmode="extended")
+        self._list_font = tkfont.nametofont("TkDefaultFont").copy()
+        try:
+            self._list_font.configure(size=11)  # Sterne in der Bewertungs-Spalte größer
+        except Exception:
+            pass
+        ttk.Style(self.root).configure("Tracklist.Treeview", font=self._list_font)
+        self.listbox = ttk.Treeview(list_frame, show="headings", selectmode="extended",
+                                    style="Tracklist.Treeview")
         list_scroll = ttk.Scrollbar(list_frame, orient=tk.VERTICAL, command=self.listbox.yview)
         self.list_hscroll = ttk.Scrollbar(list_frame, orient=tk.HORIZONTAL, command=self.listbox.xview)
         self.listbox.configure(yscrollcommand=list_scroll.set, xscrollcommand=self.list_hscroll.set)
@@ -504,6 +518,10 @@ class SePlayerApp:
 
         controls = ttk.Frame(player)
         controls.pack(fill=tk.X, padx=6, pady=4)
+        # kleiner grafischer Equalizer (Visualizer) über dem Fortschrittsbalken
+        self.eq_canvas = tk.Canvas(player, height=44, bd=0, highlightthickness=0,
+                                   bg="#1e1e1e")
+        self.eq_canvas.pack(fill=tk.X, padx=6, pady=(2, 2))
         ttk.Button(controls, text="⏮", width=3, command=self.play_previous).pack(side=tk.LEFT)
         self.play_button = ttk.Button(controls, text="▶", width=3, command=self.toggle_play)
         self.play_button.pack(side=tk.LEFT, padx=2)
@@ -653,7 +671,8 @@ class SePlayerApp:
         for col in visible:
             fid = col["id"]
             anchor = tk.CENTER if fid in CENTER_ANCHOR else tk.W
-            self.listbox.column(fid, width=col["width"], stretch=False, anchor=anchor)  # kein stretch -> h-Scrollbar nutzbar
+            w = max(col["width"], 110) if fid == "rating" else col["width"]  # 5 Sterne brauchen Platz
+            self.listbox.column(fid, width=w, stretch=False, anchor=anchor)  # kein stretch -> h-Scrollbar nutzbar
         self._update_headings()
         self._fill_list()
 
@@ -771,6 +790,51 @@ class SePlayerApp:
         self._update_cover()
         self._refresh_stars()
 
+    def _stars_from_x(self, x, cell_bbox, shown_text):
+        """Sterne aus Klick-X in der Bewertungszelle. Die sichtbare Stern-Textbreite wird gemessen
+        (nicht die ganze Zellbreite) und der Text ist zentriert (anchor=CENTER) — dadurch liegen
+        die Hitboxen exakt auf den 5 Sternen, auch für 4 und 5 Sterne."""
+        shown = shown_text or "☆☆☆☆☆"
+        try:
+            text_w = self._list_font.measure(shown)
+        except Exception:
+            text_w = 0
+        if text_w <= 0:
+            text_w = cell_bbox[2]
+        x0 = cell_bbox[0] + (cell_bbox[2] - text_w) / 2.0
+        frac = (x - x0) / max(1.0, text_w)
+        if frac < 0:
+            return 1
+        return min(5, int(frac * 5) + 1)
+
+    def _draw_eq(self):
+        """EQ-Balken im Player-Canvas zeichnen (aus den dekodierten Samples um die Position)."""
+        c = getattr(self, "eq_canvas", None)
+        if c is None:
+            return
+        try:
+            c.delete("eq")
+        except Exception:
+            return
+        w = c.winfo_width()
+        h = c.winfo_height() or 44
+        if w <= 1:
+            return
+        bands = [0.0] * 12
+        if 0 <= self.current_index < len(self.queue) and (self.engine.is_playing() or self.engine.paused):
+            try:
+                bands = self.eq.bands(self.engine.position())
+            except Exception:
+                bands = [0.0] * 12
+        n = len(bands)
+        bw = w / n
+        for i, v in enumerate(bands):
+            x0 = i * bw + 1
+            x1 = (i + 1) * bw - 1
+            bh = max(2, v * (h - 4))
+            color = "#f5a300" if v > 0.66 else ("#e08600" if v > 0.33 else "#3a6ea5")
+            c.create_rectangle(x0, h - 2 - bh, x1, h - 2, fill=color, outline="", tags="eq")
+
     def _on_list_press(self, event):
         self._press_region = self.listbox.identify_region(event.x, event.y)
         self._drag_anchor = None
@@ -838,9 +902,10 @@ class SePlayerApp:
             if len(self._selected_indices()) <= 1:
                 bbox = self.listbox.bbox(row, "rating")
                 if bbox:
-                    frac = (event.x - bbox[0]) / max(1, bbox[2])
-                    stars = min(5, max(1, int(frac * 5) + 1))
-                    self._set_rating(stars)
+                    shown = self._row_dict(int(row))["rating"]
+                    stars = self._stars_from_x(event.x, bbox, shown)
+                    if stars:
+                        self._set_rating(stars)
             return
         field = EDITABLE_COLUMNS.get(ids[index])
         if field is None:
@@ -1605,6 +1670,7 @@ class SePlayerApp:
         try:
             self.engine.load(track["path"])
             self.engine.play()
+            self.eq.start(track["path"])
         except Exception as exc:
             messagebox.showwarning(
                 "Wiedergabe nicht möglich",
@@ -1648,6 +1714,7 @@ class SePlayerApp:
 
     def stop(self):
         self.engine.stop()
+        self.eq.stop()
         self.play_button.config(text="▶")
         self.progress.set(0)
         self.time_current.config(text="00:00")
@@ -2028,6 +2095,7 @@ class SePlayerApp:
                     self.progress.set(position / duration * 1000)
             self.time_current.config(text=format_time(position))
         self._update_statusbar()
+        self._draw_eq()
         self.root.after(POLL_MS, self._tick)
 
     def _update_statusbar(self):
