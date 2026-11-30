@@ -45,11 +45,13 @@
 
 ## 3a. Aktueller Arbeitsstand (vor jeder Aufgabe ausfüllen, nach jedem Teilschritt aktualisieren)
 
-**Aktuelle Aufgabe:** Type-Ahead im Ordnerbaum auf dem Windows-PC des Nutzers debuggen.
-- Ziel: Funckarma im Baum markiert → „r“ tippen → Sprung auf RJELEVEN (nächster „r“-Geschwister).
-- Plan: Nutzer testet v1.3.33, wertet `typeahead.log` aus (§5), dann fixen.
-- Betroffene Dateien: `seplayer/gui.py` (Type-Ahead), ggf. `tests/test_gui_typeahead.py`.
-- Status: **wartet auf `typeahead.log` von v1.3.33** (`%APPDATA%\SePlayer\typeahead.log`, letzte ~10 Zeilen nach dem Tippen).
+**Aktuelle Aufgabe:** v1.3.34 — MediaMonkey-Annäherung + "Alle"-Knoten + Type-Ahead weiter gehärtet (erledigt, siehe CHANGELOG).
+- Neu: "Alle"-Knoten pro Ordner (rekursiv, Hintergrund-Thread) + globaler "Alle" oben (Favoriten/letzter Ordner);
+  Toolbar mit Live-Suchfeld oben rechts; Statusleiste unten; Sortier-Pfeile; Menü "Bearbeiten".
+- Type-Ahead v1.3.34: Dedupe per Serial + Zeichen/Keysym/150 ms, Routing über `_last_panel`, Prefix-Fallback,
+  Fokus-Set beim Baum-Select. Headless verifiziert (Xvfb, 8/8 Tests inkl. Alle + Live-Filter).
+- **Noch offen:** Type-Ahead auf dem Windows-PC des Nutzers (siehe §5) — bitte v1.3.34 testen und ggf.
+  `typeahead.log` schicken. Betroffene Dateien: `seplayer/gui.py`, `tests/test_gui_typeahead.py`.
 
 ## 3b. Versucht und gescheitert (nicht wiederholen)
 
@@ -64,7 +66,7 @@
 
 ## 3c. Letzter bekannt guter Stand
 
-- **v1.3.33** (Tag + Release, CI grün, Commit `7977d57`); Doku/Standards danach: `5a9960e`. Zurückgehen: `git checkout v1.3.33`.
+- **v1.3.34** (Tag + Release, CI grün; Commit siehe `git log`); vorher: v1.3.33 (`7977d57`). Zurückgehen: `git checkout v1.3.34`.
 
 ## 4. Prozess-Regeln (allgemeingültig — funktionieren mit jedem Werkzeug)
 
@@ -85,7 +87,10 @@
 
 - **Erwartung (abgesprochen):** Ordner im Baum markiert (z. B. „Funckarma - Solid State (Fall version)"), Taste „r" tippen → Sprung zum nächsten Geschwister-Ordner mit „r" („RJELEVEN - The Remixes Vol.5 - in dispute"). Puffer erscheint im linken Rahmen-Titel als „Ordner „r“" (900 ms). Case-insensitiv.
 - **Stand:** In headless Xvfb-Simulation (echte App, echte tkinter 8.6, `event_generate`) mit exakt diesen Ordnernamen verifiziert: Klick Funckarma → „r" → landet auf RJELEVEN. Log: `key='r' focus=Tk state=0x0 -> typeahead buf` / `typeahead buf='r' start='Funckarma...' target='RJELEVEN...'`. Nutzer testete zuletzt **v1.3.31** (Screenshot-Titel) und sah „nichts passiert".
-- **Nächster Schritt (bereits an Nutzer kommuniziert):** v1.3.33 laden (Titelleiste prüfen!), im Baum Funckarma anklicken, „r" tippen, dann Log `%APPDATA%\SePlayer\typeahead.log` (Win+R → Pfad → Enter) — letzte ~10 Zeilen schicken + melden, ob der Rahmen-Titel „Ordner „r“" anzeigt und ob die Auswahl springt.
+- **Nächster Schritt:** v1.3.34 laden (Titelleiste prüfen: "SePlayer 1.3.34"), im Baum Funckarma anklicken, "r" tippen.
+  Sollte es weiter nicht gehen: Log `%APPDATA%\SePlayer\typeahead.log` (Win+R → Pfad → Enter) — letzte ~15 Zeilen schicken.
+  Neu in v1.3.34 im Log: `key='r' focus=Button ... -> last_panel=tree` (Fokus außer Panel → Routing über letztes Panel),
+  `key='r' panel=tree -> typeahead buf`, `typeahead buf='r' start=... target=...`.
 - **Log interpretieren:** `key='r' ... -> typeahead buf` + `target=...` = Taste kommt an und Sprung wird berechnet; **keine `key=`-Zeilen** = Tastendruck erreicht die App nicht (Fokus/Stale-Exe); `ignoriert: ...` = Grund steht dabei (Dialog offen / Textfeld / Strg+Alt); `FEHLER in _on_global_key:` + Traceback = echter Fehler auf seinem System.
 - Bekannte Tk-Fallen (bereits adressiert): root-Binding wird von Treeview-Klassen-Binding gebrochen → deshalb bind_all + root + Widget-Bindings mit Serial-Dedupe; programmatisches `open=True` feuert kein `<<TreeviewOpen>>` → `_ensure_populated` lädt Kinder beim Auswählen/Öffnen nach.
 

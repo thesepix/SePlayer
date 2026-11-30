@@ -4,6 +4,21 @@ Format: pro Version ein Abschnitt; neueste oben. Release-Regel: Version in `sepl
 Commit `vX.Y.Z: …`, push `main`, dann `git tag vX.Y.Z && git push origin vX.Y.Z` (CI baut + released;
 Tags nie löschen/re-pushen). Nie unfertiges auf `main` — WIP auf Branch `wip/<thema>`.
 
+## v1.3.34
+- **"Alle"-Knoten im Ordnerbaum (MediaMonkey-Vorbild):** jeder Ordner-Knoten hat einen fetten "Alle"-Eintrag
+  (rekursiv alle Tracks darunter, Laden im Hintergrund-Thread mit Token gegen Rennaennen, Cap 50.000 Dateien),
+  zusätzlich ein globaler "Alle"-Knoten ganz oben (alle Favoriten, sonst letzter Ordner). Platzhalter-Logik
+  angepasst (`_placeholder_child`, damit der "Alle"-Knoten nicht als Platzhalter gelöscht wird).
+- **Toolbar oben + Statusleiste unten (MediaMonkey-Layout):** Suchfeld rechts oben filtert die aktuelle Liste live
+  (Treffer-Anzeige im Rahmen, Esc leert, "Erweitert …" = bisherige Suche Strg+F); Statusleiste zeigt links
+  Playing/Auswahl (n von m + Σ Dauer), rechts pos/gesamt. Menü um "Bearbeiten" ergänzt (MM-Reihenfolge).
+- **Sortier-Pfeil (▲/▼) im aktiven Spaltenkopf**; spielende Zeile dezenter hinterlegt.
+- **Type-Ahead robuster (Windows):** Doppelverarbeitung jetzt per Serial UND per Zeichen+Keysym innerhalb 150 ms
+  (Serial ist plattformabhängig pro Binding); Panel-Routing über zuletzt benutztes Panel (`_last_panel`), falls der
+  Fokus nicht auf Baum/Liste/Favoriten sitzt; Prefix-Fallback (Puffer "rr" → "r"); Fokus wird beim Auswählen im Baum
+  gesetzt; mehr Logging ins typeahead.log. Headless (Xvfb) verifiziert: Klick Funckarma → "r" → RJELEVEN, plus neue
+  GUI-Tests für "Alle" (rekursiv) und Live-Filter.
+
 ## v1.3.33
 - `_on_global_key` komplett in try/except — Fehler landen als Traceback im `typeahead.log` statt als Popup.
 

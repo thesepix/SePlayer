@@ -14,7 +14,12 @@ Desktop-Musikplayer für **Windows, macOS und Linux** — geschrieben in Python 
 ## Funktionen
 
 - **Folder-basierter Datei-Browser:** links ein aufklappbarer Ordner-Baum der Festplatte
-  (unter Windows werden alle Laufwerke als Wurzeln angezeigt, sonst `/` und das Home-Verzeichnis)
+  (unter Windows werden alle Laufwerke als Wurzeln angezeigt, sonst `/` und das Home-Verzeichnis).
+  Jeder Ordner hat einen fetten **„Alle"**-Eintrag (rekursiv alle Tracks darunter auf einen Schlag),
+  ganz oben ein globaler **„Alle"**-Knoten (alle Favoriten bzw. der zuletzt geöffnete Ordner)
+- **Toolbar oben & Statusleiste unten** (MediaMonkey-Vorbild): Suchfeld rechts oben filtert die Liste live
+  (Treffer-Anzeige, Esc leert, „Erweitert …“ = Volltextsuche Strg+F); Statusleiste zeigt Playing/Auswahl
+  (Anzahl + Gesamtdauer) und die Zeit pos/gesamt; Sortier-Pfeil im aktiven Spaltenkopf
 - **Dateiliste:** alle Audiodateien des gewählten Ordners in der Mitte, inkl. Tags
   (Titel, Interpret, Album, Sternebewertung, Dauer, Format/Bitrate), sortierbar per Klick auf die Spaltenköpfe
 - **Album-Cover:** links unten wird das Cover des ausgewählten Albums angezeigt

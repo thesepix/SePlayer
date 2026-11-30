@@ -1,21 +1,26 @@
 """Grafische Oberfläche des SePlayer (tkinter, läuft auf Windows, macOS und Linux).
 
 Layout:
-  links oben   -> Favoriten + Ordner-Baum (Dateisystem)
+  oben         -> Toolbar: "Ordner öffnen" links, Suchfeld (Live-Filter der Liste) rechts
+  links oben   -> Favoriten + Ordner-Baum (Dateisystem; jeder Ordner hat einen fetten "Alle"-Knoten
+                  für rekursiv alle Tracks darunter, plus globaler "Alle"-Knoten ganz oben
+                  = alle Favoriten bzw. der zuletzt geöffnete Ordner)
   links unten  -> Cover des ausgewählten Albums
-  Mitte        -> Audiodateien des gewählten Ordners (Spalten per Rechtsklick/Drag anpassbar)
+  Mitte        -> Audiodateien der gewählten Quelle (Spalten per Rechtsklick/Drag anpassbar,
+                  Sortier-Pfeil im aktiven Spaltenkopf)
   Mitte unten  -> Player-Leiste (Play/Pause/Stop, Vor/Zurück, Fortschritt, Lautstärke)
+  unten        -> Statusleiste: links Playing/Auswahl (Anzahl + Gesamtdauer), rechts Zeit pos/gesamt
   rechts oben  -> Logo als Overlay (verbraucht keine Nutzfläche)
-
-Zustand (Fenstergröße, Sash-Positionen, letzter Ordner, Favoriten, Spalten, Theme,
-Lautstärke) wird in state.json gespeichert und beim nächsten Start wiederhergestellt.
 """
 import io
 import os
 import string
 import sys
+import threading
+import time
 import tkinter as tk
 from tkinter import filedialog, messagebox, ttk
+from tkinter import font as tkfont
 
 import pygame
 from PIL import Image
@@ -180,6 +185,15 @@ class SePlayerApp:
         self._cover_photo = None
         self._press_region = ""
         self._menus = []
+        self._all_tracks = []       # kompletter Inhalt der aktuellen Quelle (Ordner/"Alle"), ungefiltert
+        self._filter = ""           # Live-Filter aus dem Suchfeld oben rechts
+        self._show_all = False      # True, wenn die Listenansicht ein "Alle"-Knoten ist
+        self._all_label = ""
+        self._last_panel = "tree"   # zuletzt benutztes Panel (tree/list/fav) fuer Type-Ahead
+        self._last_key = None       # (serial, char, keysym, monotonic) gegen Doppelverarbeitung
+        self._load_token = 0        # Token gegen Rennaennen beim asynchronen "Alle"-Laden
+        self._status_left = None
+        self._status_right = None
 
         cols = self._state.get("columns")
         self.column_config = cols if cols else default_column_config()
@@ -269,12 +283,22 @@ class SePlayerApp:
         file_menu.add_separator()
         file_menu.add_command(label="Beenden", command=self._on_close)
         menubar.add_cascade(label="Datei", menu=file_menu)
+        edit_menu = tk.Menu(menubar, tearoff=0)
+        self._menus.append(edit_menu)
+        edit_menu.add_command(label="Abspielen", command=self._on_play_selected)
+        edit_menu.add_command(label="Eigenschaften …", command=self._open_properties)
+        edit_menu.add_command(label="Auto-Organize: umbenennen …", command=self._open_auto_organize)
+        edit_menu.add_command(label="Titel aus Dateiname übernehmen …", command=self._title_from_filename)
+        edit_menu.add_command(label="Konvertieren nach …", command=self._open_convert)
+        edit_menu.add_command(label="Im Explorer/Finder öffnen", command=self._show_in_file_manager)
+        edit_menu.add_separator()
+        edit_menu.add_command(label="Suchen … (Strg+F)", command=self._open_search)
+        menubar.add_cascade(label="Bearbeiten", menu=edit_menu)
         view_menu = tk.Menu(menubar, tearoff=0)
         self._menus.append(view_menu)
         view_menu.add_command(label="Spalten anpassen …", command=self._open_column_dialog)
         view_menu.add_command(label="Spalten zurücksetzen", command=self._reset_columns)
         view_menu.add_command(label="Aktuellen Ordner als Favorit pinnen", command=self._fav_add)
-        view_menu.add_command(label="Suchen \u2026 (Strg+F)", command=self._open_search)
         view_menu.add_separator()
         view_menu.add_command(label="Einstellungen …", command=self._open_preferences)
         menubar.add_cascade(label="Ansicht", menu=view_menu)
@@ -290,6 +314,26 @@ class SePlayerApp:
         self.root.protocol("WM_DELETE_WINDOW", self._on_close)
 
     def _build_widgets(self):
+        # Toolbar oben (MediaMonkey-Vorbild): links "Ordner öffnen", rechts Suchfeld
+        toolbar = ttk.Frame(self.root)
+        toolbar.pack(side=tk.TOP, fill=tk.X, padx=4, pady=(2, 0))
+        ttk.Button(toolbar, text="Ordner öffnen …", command=self._ask_folder).pack(side=tk.LEFT)
+        ttk.Button(toolbar, text="Erweitert …", command=self._open_search).pack(side=tk.RIGHT, padx=(0, 4))
+        self.search_var = tk.StringVar()
+        self.search_entry = ttk.Entry(toolbar, textvariable=self.search_var, width=28)
+        self.search_entry.pack(side=tk.RIGHT, padx=(4, 0))
+        ttk.Label(toolbar, text="Suchen:").pack(side=tk.RIGHT)
+        self.search_entry.bind("<KeyRelease>", self._on_search_key)
+        self.search_entry.bind("<Escape>", lambda _e: (self.search_var.set(""), self._set_filter("")))
+
+        # Statusleiste unten (MediaMonkey-Vorbild): links Playing/Auswahl, rechts Zeit
+        self.statusbar = ttk.Frame(self.root)
+        self.statusbar.pack(side=tk.BOTTOM, fill=tk.X)
+        self.status_left = ttk.Label(self.statusbar, text="–", anchor=tk.W)
+        self.status_left.pack(side=tk.LEFT, padx=6, pady=1)
+        self.status_right = ttk.Label(self.statusbar, text="", anchor=tk.E)
+        self.status_right.pack(side=tk.RIGHT, padx=6, pady=1)
+
         self.main_pane = ttk.PanedWindow(self.root, orient=tk.HORIZONTAL)
         self.main_pane.pack(fill=tk.BOTH, expand=True)
 
@@ -313,7 +357,14 @@ class SePlayerApp:
 
         self.tree_frame = ttk.LabelFrame(self.left_pane, text="Ordner")
         tree_frame = self.tree_frame
-        self.tree = ttk.Treeview(tree_frame, show="tree")
+        self.tree = ttk.Treeview(tree_frame, show="tree", takefocus=True)
+        try:
+            self._all_font = tkfont.nametofont("TkDefaultFont").copy()
+            self._all_font.configure(weight="bold")
+            self.tree.tag_configure("allnode", font=self._all_font)
+            self.tree.tag_configure("allroot", font=self._all_font)
+        except Exception:
+            pass
         tree_scroll = ttk.Scrollbar(tree_frame, orient=tk.VERTICAL, command=self.tree.yview)
         self.tree.configure(yscrollcommand=tree_scroll.set)
         self.tree.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
@@ -336,7 +387,7 @@ class SePlayerApp:
         self.right_frame = ttk.Frame(self.main_pane)
         self.main_pane.add(self.right_frame, weight=4)
 
-        list_frame = ttk.LabelFrame(self.right_frame, text="Dateien im Ordner")
+        self.list_frame = list_frame = ttk.LabelFrame(self.right_frame, text="Dateien im Ordner")
         self.listbox = ttk.Treeview(list_frame, show="headings", selectmode="extended")
         list_scroll = ttk.Scrollbar(list_frame, orient=tk.VERTICAL, command=self.listbox.yview)
         self.listbox.configure(yscrollcommand=list_scroll.set)
@@ -344,7 +395,8 @@ class SePlayerApp:
         list_scroll.pack(side=tk.RIGHT, fill=tk.Y)
         list_frame.pack(fill=tk.BOTH, expand=True, padx=4, pady=(4, 2))
         self._apply_columns()
-        self.listbox.tag_configure("playing", foreground="#e08600")
+        self.listbox.tag_configure("playing", foreground="#e08600",
+                                   background=theme.palette()["heading_bg"])
 
         self.icon_label = ttk.Label(self.right_frame, text="")
 
@@ -398,11 +450,22 @@ class SePlayerApp:
         self.listbox["displaycolumns"] = ids
         for col in visible:
             fid = col["id"]
-            self.listbox.heading(fid, text=FIELD_LABELS.get(fid, fid),
-                                 command=lambda c=fid: self._sort_by(c))
             anchor = tk.CENTER if fid in CENTER_ANCHOR else tk.W
             self.listbox.column(fid, width=col["width"], stretch=True, anchor=anchor)
+        self._update_headings()
         self._fill_list()
+
+    def _update_headings(self):
+        """Spaltenkoepfe neu beschriften, inkl. Sortier-Pfeil der aktiven Spalte."""
+        for col in self.column_config:
+            if not col["visible"]:
+                continue
+            fid = col["id"]
+            arrow = ""
+            if fid == getattr(self, "_sort_column", None):
+                arrow = " ▼" if getattr(self, "_sort_reverse", False) else " ▲"
+            self.listbox.heading(fid, text=FIELD_LABELS.get(fid, fid) + arrow,
+                                 command=lambda c=fid: self._sort_by(c))
 
     def _open_column_dialog(self):
         ColumnDialog(self.root, self.column_config, self._on_columns_changed)
@@ -458,7 +521,9 @@ class SePlayerApp:
     def _bind_events(self):
         self.tree.bind("<<TreeviewOpen>>", self._on_tree_open)
         self.tree.bind("<<TreeviewSelect>>", self._on_tree_select)
-        self.tree.bind("<Button-1>", lambda _e: self.tree.focus_set(), add="+")
+        self.tree.bind("<Button-1>", self._mark_panel_tree, add="+")
+        self.listbox.bind("<Button-1>", self._mark_panel_list, add="+")
+        self.fav_list.bind("<Button-1>", self._mark_panel_fav, add="+")
         # Type-Ahead GLOBAL binden (bind_all): faengt Tastendruecke zuverlaessig ab, egal
         # welches Widget den Fokus hat (reine Widget-Bindings wurden auf manchen Systemen
         # vom Treeview-Klassen-Binding verdraengt). Textfelder und Dialoge sind ausgenommen.
@@ -470,7 +535,7 @@ class SePlayerApp:
         self.root.bind("<KeyPress>", self._on_global_key, add="+")  # dritte Ebene: Toplevel
         self._debug_log("init: KeyPress gebunden auf bind_all + root + tree/listbox/fav_list")
         self.fav_list.bind("<ButtonRelease-1>", self._on_fav_select)
-        self.listbox.bind("<<TreeviewSelect>>", lambda _e: self._update_cover())
+        self.listbox.bind("<<TreeviewSelect>>", self._on_list_select)
         self.listbox.bind("<Double-1>", self._on_play_selected)
         self.listbox.bind("<Return>", self._on_play_selected)
         self.listbox.bind("<Control-a>", self._on_select_all)
@@ -488,6 +553,20 @@ class SePlayerApp:
         self.root.bind("<Right>", lambda _e: self.play_next())
         self.root.bind("<Left>", lambda _e: self.play_previous())
         self.root.bind("<Control-f>", lambda _e: self._open_search())
+
+    def _mark_panel_tree(self, _event):
+        self._last_panel = "tree"
+        self.tree.focus_set()
+
+    def _mark_panel_list(self, _event):
+        self._last_panel = "list"
+
+    def _mark_panel_fav(self, _event):
+        self._last_panel = "fav"
+
+    def _on_list_select(self, _event):
+        self._last_panel = "list"
+        self._update_cover()
 
     def _on_list_press(self, event):
         self._press_region = self.listbox.identify_region(event.x, event.y)
@@ -627,6 +706,9 @@ class SePlayerApp:
     # ---------- Ordner-Baum: Wurzeln ----------
 
     def _build_tree_roots(self):
+        # globaler "Alle"-Knoten ganz oben (MediaMonkey-Vorbild): alle Tracks der Favoriten
+        # (sonst des zuletzt geoeffneten Ordners) auf einen Schlag
+        self.tree.insert("", 0, text="Alle", values=("", ""), tags=("allroot",), open=False)
         if os.name == "nt":
             for letter in string.ascii_uppercase:
                 drive = f"{letter}:\\"
@@ -641,8 +723,17 @@ class SePlayerApp:
     def _insert_dir(self, parent, path):
         name = os.path.basename(path.rstrip(os.sep)) or path
         node = self.tree.insert(parent, "end", text=name, values=(path,), open=False)
+        # "Alle"-Kindknoten (MediaMonkey-Vorbild): zeigt rekursiv alle Tracks unter diesem Ordner
+        self.tree.insert(node, 0, text="Alle", values=("", path), tags=("allnode",))
         self.tree.insert(node, "end", text="…", values=("",))
         return node
+
+    def _placeholder_child(self, node):
+        """Der Platzhalter-Kindknoten (None, wenn der Knoten schon geladen ist)."""
+        for c in self.tree.get_children(node):
+            if self.tree.item(c, "text") == "…":
+                return c
+        return None
 
     # ---------- Type-Ahead im Ordnerbaum (Buchstaben tippen -> springen) ----------
 
@@ -664,15 +755,28 @@ class SePlayerApp:
             pass
 
     def _on_global_key(self, event):
-        """Globaler Type-Ahead (bind_all + root + Widgets, Dedupe per Event-Serial).
+        """Globaler Type-Ahead (bind_all + root + Widgets).
 
         Fokus im Ordnerbaum -> naechster Ordner mit den getippten Buchstaben,
         in der Titelliste -> naechster Titel, in den Favoriten -> naechster Favorit.
         Textfelder (Inline-Editor) und Dialoge (andere Toplevels) werden nicht abgefangen.
-        Jeder Schritt wird ins typeahead.log geschrieben (Diagnose)."""
-        if getattr(self, "_last_key_serial", None) == getattr(event, "serial", None):
-            return  # derselbe Tastendruck kam schon ueber ein anderes Binding herein
-        self._last_key_serial = getattr(event, "serial", None)
+        Jeder Schritt wird ins typeahead.log geschrieben (Diagnose).
+
+        Doppelverarbeitung desselben Tastendrucks ueber mehrere Bindings wird verhindert:
+        per Event-Serial UND zusaetzlich plattformunabhaengig per Zeichen+Keysym innerhalb
+        von 150 ms (die Serial ist nicht auf jeder Plattform pro Binding gleich)."""
+        serial = getattr(event, "serial", None)
+        ch = event.char or ""
+        ks = getattr(event, "keysym", "") or ""
+        now = time.monotonic()
+        last = getattr(self, "_last_key", None)
+        if last is not None:
+            lserial, lch, lks, ltime = last
+            if serial is not None and lserial is not None and serial == lserial:
+                return
+            if ch and ch == lch and ks == lks and (now - ltime) < 0.15:
+                return  # derselbe Tastendruck kam schon ueber ein anderes Binding herein
+        self._last_key = (serial, ch, ks, now)
         try:
             self._global_key_body(event)
         except Exception:
@@ -686,14 +790,11 @@ class SePlayerApp:
             ks = getattr(event, "keysym", "") or ""
             if len(ks) == 1:
                 ch = ks  # Fallback: char leer, aber keysym ein einzelnes Zeichen
-        if focus_w is None:
-            self._debug_log(f"key={ch!r} keysym={getattr(event, 'keysym', '')!r} focus=None -> behandle als Baum")
-            focus_w = self.tree
-        elif focus_w.winfo_toplevel() is not self.root:
+        if focus_w is not None and focus_w.winfo_toplevel() is not self.root:
             self._debug_log(f"key={ch!r} ignoriert: anderes Toplevel {type(focus_w).__name__} hat Fokus")
             return
-        elif isinstance(focus_w, (tk.Entry, ttk.Entry, tk.Text, tk.Spinbox,
-                                  ttk.Combobox, ttk.Spinbox)):
+        if isinstance(focus_w, (tk.Entry, ttk.Entry, tk.Text, tk.Spinbox,
+                                ttk.Combobox, ttk.Spinbox)):
             self._debug_log(f"key={ch!r} ignoriert: Textfeld {type(focus_w).__name__} hat Fokus")
             return
         if ch == " ":
@@ -701,19 +802,32 @@ class SePlayerApp:
         if event.state & 0x4 or event.state & 0x8:  # Strg/Alt nicht abfangen
             self._debug_log(f"key={ch!r} state={event.state:#x} ignoriert (Strg/Alt)")
             return
-        if ch and len(ch) == 1 and ch.isprintable():
-            self._debug_log(f"key={ch!r} focus={type(focus_w).__name__} state={event.state:#x} -> typeahead buf")
-            self._type_buf = getattr(self, "_type_buf", "") + ch.lower()
-            if getattr(self, "_type_timer", None):
-                self.root.after_cancel(self._type_timer)
-            self._type_timer = self.root.after(900, self._clear_type_buf)
-            self.tree_frame.config(text=f"Ordner  \u201e{self._type_buf}\u201c")
-            if focus_w is self.listbox:
-                self._list_typeahead()
-            elif focus_w is self.fav_list:
-                self._fav_typeahead()
-            else:
-                self._tree_typeahead()
+        if not (ch and len(ch) == 1 and ch.isprintable()):
+            return
+        # Panel bestimmen: wer den Fokus hat; sonst das zuletzt benutzte Panel
+        # (auf manchen Systemen sitzt der Fokus nach einem Klick nicht auf dem Panel)
+        if focus_w is self.listbox:
+            panel = "list"
+        elif focus_w is self.fav_list:
+            panel = "fav"
+        elif focus_w is self.tree:
+            panel = "tree"
+        else:
+            panel = getattr(self, "_last_panel", "tree")
+            self._debug_log(f"key={ch!r} focus={type(focus_w).__name__ if focus_w else 'None'} "
+                            f"state={event.state:#x} -> last_panel={panel}")
+        self._debug_log(f"key={ch!r} panel={panel} -> typeahead buf")
+        self._type_buf = getattr(self, "_type_buf", "") + ch.lower()
+        if getattr(self, "_type_timer", None):
+            self.root.after_cancel(self._type_timer)
+        self._type_timer = self.root.after(900, self._clear_type_buf)
+        self.tree_frame.config(text=f"Ordner  „{self._type_buf}“")
+        if panel == "list":
+            self._list_typeahead()
+        elif panel == "fav":
+            self._fav_typeahead()
+        else:
+            self._tree_typeahead()
 
     def _clear_type_buf(self):
         self._type_buf = ""
@@ -744,6 +858,45 @@ class SePlayerApp:
             start = self.tree.selection()[0]
         if start:
             self._ensure_populated(start)
+        target = self._tree_search_loaded(needle, start)
+        if target is None and len(needle) > 1:
+            # Fallback: falls der Puffer durch ein doppelt verarbeitetes Event verlaengert
+            # wurde, kuerzere Praefixe versuchen (z. B. "rr" -> "r")
+            for k in range(len(needle) - 1, 0, -1):
+                target = self._tree_search_loaded(needle[:k], start)
+                if target:
+                    break
+
+        def _txt(n):
+            return self.tree.item(n, "text") if n else None
+        self._debug_log(f"typeahead buf={needle!r} start={_txt(start)!r} target={_txt(target)!r} "
+                        f"folder={getattr(self, 'folder', None)!r}")
+        if target:
+            self.tree.selection_set(target)
+            self.tree.focus(target)
+            self.tree.see(target)
+            if not self.tree.item(target, "open"):
+                self.tree.item(target, open=True)
+        if target is None:
+            # Fallback: direkt im Dateisystem des aktuellen Ordners suchen
+            base = getattr(self, "folder", None)
+            if not base:
+                selection = self.tree.selection()
+                if selection:
+                    values = self.tree.item(selection[0], "values")
+                    base = values[0] if values else None
+            if base and os.path.isdir(base):
+                try:
+                    for entry in sorted(os.listdir(base)):
+                        full = os.path.join(base, entry)
+                        if entry.lower().startswith(needle) and os.path.isdir(full):
+                            self._select_path_in_tree(full)
+                            return
+                except OSError:
+                    pass
+
+    def _tree_search_loaded(self, needle, start):
+        """Sucht im geladenen Baum nach `needle`: Kinder -> Geschwister -> Wurzeln -> BFS."""
         target = None
         if start:
             # 1) KINDER des aktuellen Knotens zuerst: wer in einem grossen Ordner ist,
@@ -763,6 +916,7 @@ class SePlayerApp:
                         target = sib
                         break
         if target is None:
+            # 3) Wurzeln und offene Unterbaeume
             for root in self.tree.get_children(""):
                 if root == start:
                     continue
@@ -774,46 +928,10 @@ class SePlayerApp:
                     target = self._find_typeahead(root, needle)
                     if target:
                         break
-        if target is None:  # Wrap-Around: nochmal ab dem ersten Root
-            for root in self.tree.get_children(""):
-                name = (self.tree.item(root, "text") or "").lower()
-                if name.startswith(needle):
-                    target = root
-                    break
-                if self.tree.item(root, "open"):
-                    target = self._find_typeahead(root, needle)
-                    if target:
-                        break
-        def _txt(n):
-            return self.tree.item(n, "text") if n else None
-        self._debug_log(f"typeahead buf={needle!r} start={_txt(start)!r} target={_txt(target)!r} "
-                        f"folder={getattr(self, 'folder', None)!r}")
-        if target:
-            self.tree.selection_set(target)
-            self.tree.focus(target)
-            self.tree.see(target)
-            if not self.tree.item(target, "open"):
-                self.tree.item(target, open=True)
         if target is None:
-            # 3) Breitensuche ueber ALLE geladenen Baumknoten (mit Wrap-Around um start)
+            # 4) Breitensuche ueber ALLE geladenen Baumknoten (mit Wrap-Around um start)
             target = self._find_anywhere(needle, start)
-        if target is None:
-            # 4) Fallback: direkt im Dateisystem des aktuellen Ordners suchen
-            base = getattr(self, "folder", None)
-            if not base:
-                selection = self.tree.selection()
-                if selection:
-                    values = self.tree.item(selection[0], "values")
-                    base = values[0] if values else None
-            if base and os.path.isdir(base):
-                try:
-                    for entry in sorted(os.listdir(base)):
-                        full = os.path.join(base, entry)
-                        if entry.lower().startswith(needle) and os.path.isdir(full):
-                            self._select_path_in_tree(full)
-                            return
-                except OSError:
-                    pass
+        return target
 
     def _list_typeahead(self):
         """Type-Ahead in der Titelliste: naechster Titel/Dateiname, der mit dem Puffer beginnt."""
@@ -851,19 +969,20 @@ class SePlayerApp:
                 return
 
     def _ensure_populated(self, node):
-        """Laedt die Kinder eines Knotens, wenn nur der Platzhalter '\u2026' drin steht.
+        """Laedt die Kinder eines Knotens, wenn nur der Platzhalter drin steht.
 
         (Programmatisches open=True loest KEIN <<TreeviewOpen>> aus - ohne das wuerden
         per Favorit/Suche angesprungene Ordner im Baum nie ihre Unterordner zeigen.)
         """
-        children = self.tree.get_children(node)
-        if children and self.tree.item(children[0], "values")[0] == "":
-            values = self.tree.item(node, "values")
-            path = values[0] if values else ""
-            if path and os.path.isdir(path):
-                self.tree.delete(children[0])
-                if not self._populate_node(node, path):
-                    self.tree.insert(node, "end", text="(kein Zugriff)", values=("",))
+        ph = self._placeholder_child(node)
+        if ph is None:
+            return
+        values = self.tree.item(node, "values")
+        path = values[0] if values else ""
+        if path and os.path.isdir(path):
+            self.tree.delete(ph)
+            if not self._populate_node(node, path):
+                self.tree.insert(node, "end", text="(kein Zugriff)", values=("",))
 
     def _find_anywhere(self, needle, start):
         """Breitensuche ueber alle geladenen Knoten; beginnt nach `start` (Wrap-Around)."""
@@ -904,6 +1023,7 @@ class SePlayerApp:
             self._save_state()
 
     def _on_fav_select(self, _event):
+        self._last_panel = "fav"
         sel = self.fav_list.curselection()
         if sel and sel[0] < len(self.favorites):
             path = self.favorites[sel[0]]
@@ -926,7 +1046,7 @@ class SePlayerApp:
         existing = set()
         for c in self.tree.get_children(node):
             v = self.tree.item(c, "values")
-            if v:
+            if v and v[0]:
                 existing.add(v[0])
         for entry in entries:
             full = os.path.join(path, entry)
@@ -945,9 +1065,9 @@ class SePlayerApp:
         path = values[0] if values else ""
         if not path:
             return
-        children = self.tree.get_children(node)
-        if children and self.tree.item(children[0], "values")[0] == "":
-            self.tree.delete(children[0])
+        ph = self._placeholder_child(node)
+        if ph is not None:
+            self.tree.delete(ph)
             if not self._populate_node(node, path):
                 self.tree.insert(node, "end", text="(kein Zugriff)", values=("",))
 
@@ -979,9 +1099,9 @@ class SePlayerApp:
             child = self._find_child(node, current)
             if child is None:
                 child = self._insert_dir(node, current)
-                children = self.tree.get_children(child)
-                if children:
-                    self.tree.delete(children[0])
+                ph = self._placeholder_child(child)
+                if ph:
+                    self.tree.delete(ph)
                 self._populate_node(child, current)
             self.tree.item(node, open=True)
             node = child
@@ -993,11 +1113,29 @@ class SePlayerApp:
         selection = self.tree.selection()
         if not selection:
             return
-        values = self.tree.item(selection[0], "values")
+        node = selection[0]
+        self._last_panel = "tree"
+        try:
+            self.tree.focus_set()
+        except Exception:
+            pass
+        tags = self.tree.item(node, "tags") or ()
+        values = self.tree.item(node, "values")
+        if "allroot" in tags:
+            self._debug_log("tree select: Alle (global)")
+            self._load_all_root()
+            return
+        if "allnode" in tags:
+            path = values[1] if len(values) > 1 and values[1] else ""
+            if path and os.path.isdir(path):
+                name = os.path.basename(path.rstrip(os.sep)) or path
+                self._debug_log(f"tree select: Alle unter {path}")
+                self._load_all_from([path], f"Alle Titel unter {name}")
+            return
         path = values[0] if values else ""
         if path and os.path.isdir(path):
             self._debug_log(f"tree select: {path}")
-            self._ensure_populated(selection[0])
+            self._ensure_populated(node)
             self.load_folder(path)
 
     def _ask_folder(self):
@@ -1010,8 +1148,10 @@ class SePlayerApp:
 
     def load_folder(self, path):
         self.folder = path
-        self.tracks = []
-        # queue/current_index bleiben bewusst stehen: Wiedergabe läuft beim Ordnerwechsel weiter
+        self._show_all = False
+        self._all_label = ""
+        self._load_token += 1  # laufende "Alle"-Loads verwerfen
+        self._all_tracks = []
         try:
             entries = sorted(os.listdir(path))
         except OSError as exc:
@@ -1020,10 +1160,119 @@ class SePlayerApp:
         for entry in entries:
             full = os.path.join(path, entry)
             if os.path.isfile(full) and taglib.is_audio_file(entry):
-                self.tracks.append(taglib.read_metadata(full))
+                self._all_tracks.append(taglib.read_metadata(full))
         self._sort_reverse = False
+        self._apply_filter_and_sort()
+        self._update_cover()
+        self._save_state()
+
+    def _apply_filter_and_sort(self):
+        """Aktuellen Live-Filter + Sortierung auf _all_tracks anwenden und Liste fuellen."""
+        q = (self._filter or "").strip().lower()
+        if q:
+            words = q.split()
+            self.tracks = [t for t in self._all_tracks
+                           if all(w in self._filter_hay(t) for w in words)]
+        else:
+            self.tracks = list(self._all_tracks)
         self._sort_tracks()
         self._fill_list()
+
+    @staticmethod
+    def _filter_hay(t):
+        return " ".join(str(t.get(k) or "") for k in
+                        ("title", "artist", "album", "genre", "comment", "year",
+                         "filename", "path")).lower()
+
+    def _set_filter(self, text):
+        """Live-Filter aus dem Suchfeld oben rechts (leer = alles zeigen)."""
+        self._filter = text or ""
+        if self._all_tracks or self.tracks:
+            self._apply_filter_and_sort()
+
+    def _on_search_key(self, event):
+        if event.keysym == "Escape":
+            self.search_var.set("")
+            self._set_filter("")
+        else:
+            self._set_filter(self.search_var.get())
+
+    def _update_list_label(self, loading=False):
+        """Rahmentitel der Titelliste: Quelle + Anzahl (bzw. Treffer bei aktivem Filter)."""
+        total = len(self._all_tracks)
+        shown = len(self.tracks)
+        if loading:
+            self.list_frame.config(text=f"{self._all_label or 'Alle Titel'} — lade …")
+            return
+        if self._show_all:
+            base = self._all_label or "Alle Titel"
+        elif self.folder:
+            base = f"Dateien im Ordner: {os.path.basename(self.folder.rstrip(os.sep)) or self.folder}"
+        else:
+            base = "Dateien im Ordner"
+        if self._filter:
+            self.list_frame.config(text=f"{base} — Treffer: {shown} von {total}")
+        else:
+            self.list_frame.config(text=f"{base} ({shown})")
+
+    def _load_all_root(self):
+        """Globaler 'Alle'-Knoten: alle Favoriten (sonst letzter Ordner) rekursiv laden."""
+        sources = [f for f in self.favorites if os.path.isdir(f)]
+        if not sources:
+            last = self._state.get("last_folder") or ""
+            if last and os.path.isdir(last):
+                sources = [last]
+        if not sources:
+            messagebox.showinfo("Alle", "Noch keine Favoriten und kein letzter Ordner bekannt.\n"
+                                         "Bitte zuerst einen Ordner oeffnen (Datei -> Ordner oeffnen …) "
+                                         "oder als Favorit pinnen.")
+            return
+        names = ", ".join(os.path.basename(s.rstrip(os.sep)) or s for s in sources)
+        self._load_all_from(sources, f"Alle Titel ({names})")
+
+    def _load_all_from(self, sources, label):
+        """Rekursiv alle Audiodateien unter `sources` laden (im Hintergrund-Thread)."""
+        self._show_all = True
+        self._all_label = label
+        token = self._next_load_token()
+        self._debug_log(f"Alle laden: {label} (token={token})")
+        self.listbox.delete(*self.listbox.get_children())
+        self.tracks = []
+        self._all_tracks = []
+        self._update_list_label(loading=True)
+
+        def work():
+            found = {}
+            for src in sources:
+                for rootdir, dirs, files in os.walk(src):
+                    dirs[:] = [d for d in dirs if os.name == "nt" or not d.startswith(".")]
+                    for fname in sorted(files):
+                        if len(found) >= 50000:
+                            break
+                        if not taglib.is_audio_file(fname):
+                            continue
+                        full = os.path.join(rootdir, fname)
+                        if full in found:
+                            continue
+                        try:
+                            found[full] = taglib.read_metadata(full)
+                        except Exception:
+                            pass
+            tracks = list(found.values())
+            self.root.after(0, lambda: self._finish_load_all(token, tracks))
+
+        threading.Thread(target=work, daemon=True).start()
+
+    def _next_load_token(self):
+        self._load_token += 1
+        return self._load_token
+
+    def _finish_load_all(self, token, tracks):
+        if token != self._load_token:
+            return  # inzwischen wurde eine andere Ansicht geladen
+        self._all_tracks = tracks
+        self._debug_log(f"Alle geladen: {len(tracks)} Titel")
+        self._apply_filter_and_sort()
         self._update_cover()
         self._save_state()
 
@@ -1037,6 +1286,7 @@ class SePlayerApp:
             self._sort_column = column
             self._sort_reverse = False
         self._sort_tracks()
+        self._update_headings()
         self._fill_list()
         if 0 <= self.current_index < len(self.tracks):
             self.listbox.selection_set(str(self.current_index))
@@ -1073,6 +1323,7 @@ class SePlayerApp:
         for i in range(len(self.tracks)):
             self.listbox.insert("", "end", iid=str(i), values=self._row_values(i))
         self._mark_playing()
+        self._update_list_label()
 
     def _on_select_all(self, _event):
         """Strg+A: alle Titel im aktuellen Ordner markieren."""
@@ -1504,7 +1755,39 @@ class SePlayerApp:
                 if not self.seeking:
                     self.progress.set(position / duration * 1000)
             self.time_current.config(text=format_time(position))
+        self._update_statusbar()
         self.root.after(POLL_MS, self._tick)
+
+    def _update_statusbar(self):
+        """Statusleiste unten aktualisieren (nur bei Aenderung): links Playing/Auswahl, rechts Zeit."""
+        left = ""
+        if 0 <= self.current_index < len(self.queue) and self.engine.current_path:
+            t = self.queue[self.current_index]
+            label = t["title"] or t["filename"]
+            if t.get("artist"):
+                label = f"{t['artist']} – {label}"
+            mark = "▶" if self.engine.is_playing() else ("⏸" if self.engine.paused else "■")
+            left = f"{mark} {label}"
+        sel = self._selected_indices()
+        total = len(self.tracks)
+        if sel:
+            dur = sum(self.tracks[i]["duration"] for i in sel if 0 <= i < len(self.tracks))
+            left = (left + "  |  " if left else "") + \
+                f"ausgewählt: {len(sel)} von {total} · Σ {format_time(dur)}"
+        elif total:
+            left = (left + "  |  " if left else "") + f"{total} Titel"
+        right = ""
+        if 0 <= self.current_index < len(self.queue):
+            q = self.queue[self.current_index]
+            dur = q["duration"]
+            pos = self.engine.position()
+            if dur > 0:
+                pos = min(pos, dur)
+            right = f"{format_time(pos)} / {format_time(dur)}"
+        if left != self._status_left or right != self._status_right:
+            self._status_left, self._status_right = left, right
+            self.status_left.config(text=left or "–")
+            self.status_right.config(text=right)
 
 
 def main():
