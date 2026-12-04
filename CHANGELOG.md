@@ -4,6 +4,16 @@ Format: pro Version ein Abschnitt; neueste oben. Release-Regel: Version in `sepl
 Commit `vX.Y.Z: …`, push `main`, dann `git tag vX.Y.Z && git push origin vX.Y.Z` (CI baut + released;
 Tags nie löschen/re-pushen). Nie unfertiges auf `main` — WIP auf Branch `wip/<thema>`.
 
+## v1.3.45 (nur CI/Workflow, kein App-Code)
+- **macOS-Build fehlte in manchen Releases:** Bei Tag-Push liefen main- und Tag-Run gleichzeitig und
+  kollidierten um den knappen macOS-Runner -> macOS-Job wurde gecancelt, das Release bekam keine `.dmg`
+  (z. B. v1.3.41, v1.3.44). Jetzt wird der macOS-Leg bei `push` auf `main` uebersprungen
+  (`skip_on_main_push` + Job-`if`); Releases entstehen sowieso nur bei Tags. Tag-Runs bauen jetzt
+  zuverlaessig alle 3 Binaries.
+- **Release-Cleanup behaelt die neuesten 3 Releases** (statt nur das aktuelle) — alte Releases mit dmg
+  verschwinden nicht sofort wieder.
+- App-Code unveraendert zu v1.3.44.
+
 ## v1.3.44
 - **Titelleiste in der Windows-exe zuverlässig dunkel — Root Cause Manifest:** PyInstallers Default-Manifest
   hat zwar die supportedOS-GUIDs, aber **kein `<darkMode>true</darkMode>`** — ohne das ignoriert Windows 11

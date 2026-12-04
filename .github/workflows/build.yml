@@ -13,6 +13,9 @@ jobs:
   build:
     name: ${{ matrix.name }}
     runs-on: ${{ matrix.os }}
+    # macOS nur bei Tags/Dispatch bauen: bei main-Pushes kollidieren main- und tag-Run um den
+    # knappen macOS-Runner -> macOS-Job wurde gecancelt und das Release hatte keine .dmg
+    if: ${{ !(matrix.skip_on_main_push == true && github.ref == 'refs/heads/main' && github.event_name == 'push') }}
     strategy:
       fail-fast: false
       matrix:
@@ -25,6 +28,7 @@ jobs:
             os: macos-latest
             artifact: SePlayer.dmg
             path: dist/SePlayer.dmg
+            skip_on_main_push: true
           - name: Linux (x86_64)
             os: ubuntu-22.04
             artifact: SePlayer-linux-x86_64
@@ -82,7 +86,7 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           files: ${{ steps.ver.outputs.path }}
-      - name: Alte Releases aufraeumen (nur aktuelles Tag behalten)
+      - name: Alte Releases aufraeumen (neueste 3 behalten)
         if: startsWith(github.ref, 'refs/tags/')
         shell: bash
         continue-on-error: true
@@ -90,8 +94,9 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           CURRENT="${{ github.ref_name }}"
+          # neueste 3 Releases behalten (Liste ist absteigend nach created_at); aeltere loeschen
           gh api "repos/${{ github.repository }}/releases?per_page=100" \
-            --jq ".[] | select(.tag_name != \"$CURRENT\") | .id" \
+            --jq '.[3:] | .[].id' \
             | while read -r id; do
                 echo "lösche Release $id"; gh api -X DELETE "repos/${{ github.repository }}/releases/$id" || echo "delete $id fehlgeschlagen"
               done
