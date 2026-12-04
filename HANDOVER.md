@@ -45,7 +45,8 @@
 
 ## 3a. Aktueller Arbeitsstand (vor jeder Aufgabe ausfüllen, nach jedem Teilschritt aktualisieren)
 
-**Aktuelle Aufgabe:** v1.3.45 — CI-Robustheit: macOS-Leg wird bei main-Push uebersprungen (Runner-Kollision mit Tag-Run hatte macOS-Jobs gecancelt -> Release ohne dmg), Cleanup behaelt neueste 3 Releases (erledigt, siehe CHANGELOG).
+**Aktuelle Aufgabe:** v1.3.48 — CI-Robustheit fertig: macOS-Job `build-macos` (job-level if, github-only!) läuft nicht bei main-push → keine Runner-Kollision mehr, Tag-Runs liefern exe+dmg+linux; Cleanup behält neueste 3 Releases. Nächster Schritt: Release v1.3.48 prüfen (dmg da?).
+ — CI-Robustheit: macOS-Leg wird bei main-Push uebersprungen (Runner-Kollision mit Tag-Run hatte macOS-Jobs gecancelt -> Release ohne dmg), Cleanup behaelt neueste 3 Releases (erledigt, siehe CHANGELOG).
 - build.yml: matrix-Eintrag macOS hat `skip_on_main_push: true`, Job-`if` wertet das pro Leg aus; Releases nur bei Tags. Cleanup: `.[3:]` statt nur aktuelles Tag.
 - 28/28 Tests headless grün.
 - Titelleiste: `theme._apply_titlebar(root, dark)` mit `_titlebar_applied`-Flag, Retry 60×250 ms + `<Map>`-Binding; Hell↔Dunkel schaltet aktiv um. `_dark_titlebar_windows` bleibt als Wrapper (Tests).

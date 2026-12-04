@@ -14,6 +14,15 @@ Tags nie löschen/re-pushen). Nie unfertiges auf `main` — WIP auf Branch `wip/
   verschwinden nicht sofort wieder.
 - App-Code unveraendert zu v1.3.44.
 
+## v1.3.45–v1.3.48 (nur CI/Workflow + Doku, kein App-Code)
+- **macOS-Build fehlte in manchen Releases (v1.3.41, v1.3.44):** Bei Tag-Push kollidierten main- und Tag-Run
+  um den knappen macOS-Runner -> macOS-Job gecancelt -> Release ohne `.dmg`. Fix in build.yml: macOS ist
+  eigene Job `build-macos` mit job-level `if` (github-only; matrix-Kontext ist in job-if NICHT erlaubt —
+  v1.3.45/v1.3.46 hatten deshalb kaputte Workflows) und läuft NICHT bei push auf main. Tag-Runs bauen
+  jetzt zuverlässig exe + dmg + linux.
+- **Release-Cleanup behält die neuesten 3 Releases** (statt nur das aktuelle).
+- `__version__` nachgezogen auf 1.3.48 (war durch Skriptfehler bei 1.3.45 stehen geblieben).
+
 ## v1.3.44
 - **Titelleiste in der Windows-exe zuverlässig dunkel — Root Cause Manifest:** PyInstallers Default-Manifest
   hat zwar die supportedOS-GUIDs, aber **kein `<darkMode>true</darkMode>`** — ohne das ignoriert Windows 11
