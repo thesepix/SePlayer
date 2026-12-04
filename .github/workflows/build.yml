@@ -41,8 +41,7 @@ jobs:
             artifact: SePlayer-linux-x86_64
             path: dist/SePlayer-linux-x86_64
             out: dist/SePlayer-linux-${{ github.ref_name }}
-    steps:
-      *build-steps
+    steps: *build-steps
       - name: Linux -> Dateiname setzen
         if: runner.os == 'Linux'
         run: |
@@ -80,8 +79,7 @@ jobs:
     name: macOS (.dmg)
     runs-on: macos-latest
     if: ${{ github.ref != 'refs/heads/main' || github.event_name != 'push' }}
-    steps:
-      *build-steps
+    steps: *build-steps
       - name: macOS -> ad-hoc signieren & DMG packen (mit Applications-Link)
         run: |
           codesign --force --deep --sign - dist/SePlayer.app
