@@ -45,8 +45,9 @@
 
 ## 3a. Aktueller Arbeitsstand (vor jeder Aufgabe ausfüllen, nach jedem Teilschritt aktualisieren)
 
-**Aktuelle Aufgabe:** v1.3.43 — graue 1-px-Linie unter der Titelleiste war der DWM-Fensterrahmen (Attr 34), jetzt dunkel im Dark Mode (erledigt, siehe CHANGELOG).
-- Titelleiste/Rahmen: `_apply_titlebar` setzt DWM-Attrs 20/19 (dark mode), 35 (Caption), 36 (Text), 34 (Border #2b2b2b dark / 0xFFFFFFFF default light). Nur HRESULT==S_OK = Erfolg, sonst Retry + _tick-Polling + <Map>.
+**Aktuelle Aufgabe:** v1.3.44 — Titelleiste in der Windows-exe dunkel: Root Cause = PyInstaller-Default-Manifest ohne `<darkMode>true</darkMode>` (Win11 ignoriert sonst DWM-Attr 20). Fix: `app.manifest` (darkMode=true, supportedOS Win7-11) via `manifest=` im spec + uxtheme AllowDarkMode* zur Laufzeit (erledigt, siehe CHANGELOG).
+- Windows-Titelleiste: `app.manifest` (Repo-Root) + spec `manifest=` (nur win32); Laufzeit: `theme._apply_titlebar` ruft uxtheme-Ordinal 135/133/104 vor DWM 20/19/34/35/36. Nur HRESULT==S_OK = Erfolg, Retry + _tick-Polling + <Map>.
+- Spec lokal verifiziert: `pyinstaller se_player.spec` baut fehlerfrei (Linux-Pfad manifest=None).
 - 28/28 Tests headless grün.
 - Titelleiste: `theme._apply_titlebar(root, dark)` mit `_titlebar_applied`-Flag, Retry 60×250 ms + `<Map>`-Binding; Hell↔Dunkel schaltet aktiv um. `_dark_titlebar_windows` bleibt als Wrapper (Tests).
 - „Alle" + Live-Suchfeld funktionieren laut Nutzer bereits (Log: `Alle geladen: 248 Titel`).
@@ -65,7 +66,7 @@
 
 ## 3c. Letzter bekannt guter Stand
 
-- **v1.3.43** (Tag + Release, CI prüfen); vorher: v1.3.42 (`5650c79`). Zurückgehen: `git checkout v1.3.43`.
+- **v1.3.44** (Tag + Release, CI prüfen — Windows-Job checkt das Manifest in der exe); vorher: v1.3.43 (`cb1d6b3`). Zurückgehen: `git checkout v1.3.44`.
 - OFFEN user-seitig: v1.3.41-macOS-Job in Actions per Web-UI „Re-run failed jobs“ neu starten (dmg fehlt im Release v1.3.41).
 
 ## 4. Prozess-Regeln (allgemeingültig — funktionieren mit jedem Werkzeug)

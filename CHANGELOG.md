@@ -4,6 +4,16 @@ Format: pro Version ein Abschnitt; neueste oben. Release-Regel: Version in `sepl
 Commit `vX.Y.Z: …`, push `main`, dann `git tag vX.Y.Z && git push origin vX.Y.Z` (CI baut + released;
 Tags nie löschen/re-pushen). Nie unfertiges auf `main` — WIP auf Branch `wip/<thema>`.
 
+## v1.3.44
+- **Titelleiste in der Windows-exe zuverlässig dunkel — Root Cause Manifest:** PyInstallers Default-Manifest
+  hat zwar die supportedOS-GUIDs, aber **kein `<darkMode>true</darkMode>`** — ohne das ignoriert Windows 11
+  das DWM-Attribut 20 (USE_IMMERSIVE_DARK_MODE), deshalb blieb die Titelleiste in der exe grau (im Skript
+  bzw. nach manuellem Theme-Wechsel ging es teils). Jetzt: eigenes `app.manifest` (darkMode=true +
+  supportedOS Win7–11 + longPathAware) wird auf Windows in die exe eingebettet (`manifest=` im spec), UND
+  zur Laufzeit `uxtheme` AllowDarkModeForApp(135)/AllowDarkModeForWindow(133)/RefreshImmersiveColorPolicyState(104)
+  vor den DWM-Attributen (20/19/34/35/36) in `theme._apply_titlebar`.
+- Tests: 28/28 headless grün (Nicht-Windows bleibt No-Op).
+
 ## v1.3.43
 - **Hellgraue 1-px-Linie unter der Titelleiste entfernt** (Nutzer-Screenshot v1.3.42): das war der
   Windows-Fensterrahmen (DWM **Attribut 34 = DWMWA_BORDER_COLOR**, Win11 22H2+) — wird im Dark Mode jetzt

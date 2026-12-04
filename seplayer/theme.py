@@ -55,6 +55,26 @@ def _apply_titlebar(root, dark, tries=0):
             hwnd = int(frame, 16) if str(frame).lower().startswith("0x") else int(frame)
         except ValueError:
             hwnd = int(root.winfo_id(), 16)
+        # uxtheme Dark-Mode-API (Win10 2004+), sonst ignoriert Windows DWM-Attr 20 teils:
+        # 135 = AllowDarkModeForApp, 133 = AllowDarkModeForWindow, 104 = RefreshImmersiveColorPolicyState
+        try:
+            def _ux(ordinal, restype, argtypes):
+                proto = ctypes.WINFUNCTYPE(restype, *argtypes)
+                return proto((f"#{ordinal}", ctypes.windll.uxtheme))
+            try:
+                _ux(135, ctypes.c_int, [ctypes.c_bool])(True)
+            except Exception:
+                pass
+            try:
+                _ux(133, ctypes.c_int, [ctypes.c_void_p, ctypes.c_bool])(hwnd, True)
+            except Exception:
+                pass
+            try:
+                _ux(104, None, [])()
+            except Exception:
+                pass
+        except Exception:
+            pass
         val = ctypes.c_int(1 if dark else 0)
         ok = False
         for attr in (20, 19):  # USE_IMMERSIVE_DARK_MODE (Win10 2004+/Win11 bzw. älterer Fallback)
