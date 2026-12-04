@@ -65,15 +65,18 @@ def _apply_titlebar(root, dark, tries=0):
                     ok = True
             except Exception:
                 pass
-        if dark:  # Caption-/Textfarbe passend zum Dark-Theme (Win11)
-            cap = ctypes.c_uint32(0x002B2B2B)
-            txt = ctypes.c_uint32(0x00E8E8E8)
-            for attr, v in ((35, ctypes.byref(cap)), (36, ctypes.byref(txt))):
-                try:
-                    ctypes.windll.dwmapi.DwmSetWindowAttribute(hwnd, attr, v,
-                                                                ctypes.sizeof(ctypes.c_int(1)))
-                except Exception:
-                    pass
+        # Win11 (22H2+): Caption (35), Text (36) UND Rahmen/Border (34) passend färben.
+        # Ohne Attr 34 blieb direkt unter der Titelleiste eine hellgraue 1-px-Linie stehen
+        # (Nutzer-Feedback v1.3.42). 0xFFFFFFFF = System-Default (für Hell-Modus zum Zurücksetzen).
+        cap = ctypes.c_uint32(0x002B2B2B if dark else 0xFFFFFFFF)
+        txt = ctypes.c_uint32(0x00E8E8E8 if dark else 0x00000000)
+        border = ctypes.c_uint32(0x002B2B2B if dark else 0xFFFFFFFF)
+        for attr, v in ((35, ctypes.byref(cap)), (36, ctypes.byref(txt)), (34, ctypes.byref(border))):
+            try:
+                ctypes.windll.dwmapi.DwmSetWindowAttribute(hwnd, attr, v,
+                                                            ctypes.sizeof(ctypes.c_int(1)))
+            except Exception:
+                pass
         if ok:
             _titlebar_applied = bool(dark)
         else:

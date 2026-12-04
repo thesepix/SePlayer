@@ -166,6 +166,10 @@ class ColumnDialog(tk.Toplevel):
 class SePlayerApp:
     def __init__(self, root):
         self.root = root
+        try:
+            root.configure(bd=0, highlightthickness=0)  # kein eigener Tk-Rahmen oben
+        except Exception:
+            pass
         self._state = statelib.load_state()
         root.title(f"SePlayer {__version__}")
         root.geometry(self._state.get("geometry") or "1100x680")

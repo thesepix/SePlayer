@@ -45,10 +45,8 @@
 
 ## 3a. Aktueller Arbeitsstand (vor jeder Aufgabe ausfüllen, nach jedem Teilschritt aktualisieren)
 
-**Aktuelle Aufgabe:** v1.3.42 — Titelleiste beim Start (HRESULT-Check + _tick-Polling), Resume bleibt im letzten Ordner, Listen-Sterne groß (12pt/rowheight 30 NACH theme_use in _restyle_tk!) (erledigt, siehe CHANGELOG).
-- WICHTIG: `theme.apply()` -> `style.theme_use()` löscht ALLE Style-Configs. Eigene Styles (z. B. `Tracklist.Treeview`) erst in `_restyle_tk` setzen (läuft nach apply, auch bei Theme-Wechsel).
-- Titelleiste: `theme._apply_titlebar` nur bei HRESULT==S_OK als applied markieren, sonst Retry; zusätzlich Polling in `_tick` (erste 100 Ticks) + `<Map>`. Log: `titlebar applied=...` in typeahead.log.
-- Resume: `_resume_last` wechselt NICHT den Ordner (last_folder gewinnt); Track+Position nur wenn Track im aktuellen Ordner liegt.
+**Aktuelle Aufgabe:** v1.3.43 — graue 1-px-Linie unter der Titelleiste war der DWM-Fensterrahmen (Attr 34), jetzt dunkel im Dark Mode (erledigt, siehe CHANGELOG).
+- Titelleiste/Rahmen: `_apply_titlebar` setzt DWM-Attrs 20/19 (dark mode), 35 (Caption), 36 (Text), 34 (Border #2b2b2b dark / 0xFFFFFFFF default light). Nur HRESULT==S_OK = Erfolg, sonst Retry + _tick-Polling + <Map>.
 - 28/28 Tests headless grün.
 - Titelleiste: `theme._apply_titlebar(root, dark)` mit `_titlebar_applied`-Flag, Retry 60×250 ms + `<Map>`-Binding; Hell↔Dunkel schaltet aktiv um. `_dark_titlebar_windows` bleibt als Wrapper (Tests).
 - „Alle" + Live-Suchfeld funktionieren laut Nutzer bereits (Log: `Alle geladen: 248 Titel`).
@@ -67,7 +65,7 @@
 
 ## 3c. Letzter bekannt guter Stand
 
-- **v1.3.42** (Tag + Release, CI prüfen); vorher: v1.3.41 (`dfddc88`). Zurückgehen: `git checkout v1.3.42`.
+- **v1.3.43** (Tag + Release, CI prüfen); vorher: v1.3.42 (`5650c79`). Zurückgehen: `git checkout v1.3.43`.
 - OFFEN user-seitig: v1.3.41-macOS-Job in Actions per Web-UI „Re-run failed jobs“ neu starten (dmg fehlt im Release v1.3.41).
 
 ## 4. Prozess-Regeln (allgemeingültig — funktionieren mit jedem Werkzeug)

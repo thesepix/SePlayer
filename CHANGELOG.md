@@ -4,6 +4,13 @@ Format: pro Version ein Abschnitt; neueste oben. Release-Regel: Version in `sepl
 Commit `vX.Y.Z: …`, push `main`, dann `git tag vX.Y.Z && git push origin vX.Y.Z` (CI baut + released;
 Tags nie löschen/re-pushen). Nie unfertiges auf `main` — WIP auf Branch `wip/<thema>`.
 
+## v1.3.43
+- **Hellgraue 1-px-Linie unter der Titelleiste entfernt** (Nutzer-Screenshot v1.3.42): das war der
+  Windows-Fensterrahmen (DWM **Attribut 34 = DWMWA_BORDER_COLOR**, Win11 22H2+) — wird im Dark Mode jetzt
+  auf #2b2b2b gesetzt, im Hell-Modus auf System-Default (0xFFFFFFFF) zurückgesetzt; Caption (35) und Text
+  (36) ebenso. Zusätzlich `root.configure(bd=0, highlightthickness=0)` (kein eigener Tk-Rand).
+- Tests: 28/28 headless grün (theme.py-Änderung ist auf Nicht-Windows No-Op).
+
 ## v1.3.42
 - **Titelleiste beim Start zuverlässig dunkel:** DWM-Aufruf wird nur bei HRESULT==S_OK als erfolgreich
   gewertet, sonst Retry (auch wenn `wm_frame()` schon früh einen Wert liefert) + Polling aus `_tick`
