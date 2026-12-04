@@ -4,6 +4,21 @@ Format: pro Version ein Abschnitt; neueste oben. Release-Regel: Version in `sepl
 Commit `vX.Y.Z: …`, push `main`, dann `git tag vX.Y.Z && git push origin vX.Y.Z` (CI baut + released;
 Tags nie löschen/re-pushen). Nie unfertiges auf `main` — WIP auf Branch `wip/<thema>`.
 
+## v1.3.42
+- **Titelleiste beim Start zuverlässig dunkel:** DWM-Aufruf wird nur bei HRESULT==S_OK als erfolgreich
+  gewertet, sonst Retry (auch wenn `wm_frame()` schon früh einen Wert liefert) + Polling aus `_tick`
+  (erste 100 Ticks) + `<Map>`-Binding. Vorher wurde das Flag trotz Fehlschlag gesetzt → Titelleiste
+  blieb nach dem Start grau, erst manueller Theme-Wechsel färbte sie. Einmaliges Log in typeahead.log:
+  `titlebar applied=...`.
+- **Resume landet im zuletzt geöffneten Ordner:** `_resume_last` wechselt NICHT mehr in den Ordner des
+  letzten Tracks, wenn ein Ordner geladen ist (last_folder/autoload gewinnt). Track+Position werden nur
+  wiederhergestellt, wenn der Track im aktuellen Ordner liegt (sonst nur Ordner laden, wenn autoload aus).
+- **Sterne in der Bewertungs-Spalte deutlich größer — Root Cause gefunden:** `theme.apply()` ruft
+  `style.theme_use()` auf, das ALLE Style-Änderungen zurücksetzt — das Listen-Style wurde bisher in
+  `_build_widgets` (VOR theme.apply) gesetzt und war wirkungslos. Jetzt wird `Tracklist.Treeview`
+  (Font 12 pt, rowheight 30 px) in `_restyle_tk` NACH `theme.apply` konfiguriert. Spalte mind. 130 px.
+- Tests: 28/28 headless grün (u. a. Resume bleibt im aktuellen Ordner, rowheight/Spaltenbreite, Titelleiste-No-Op).
+
 ## v1.3.41
 - **Equalizer wieder ausgebaut** (Nutzer: zu groß, zu langsam, frisst Performance) — `seplayer/eq.py`
   entfernt, Canvas + Hooks raus, Tests raus. (In HANDOVER §3b als „versucht und gescheitert" notiert.)

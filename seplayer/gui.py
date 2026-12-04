@@ -281,6 +281,9 @@ class SePlayerApp:
     def _restyle_tk(self):
         for w in (self.fav_list, self.progress, self.volume):
             theme.style_tk_widget(w)
+        # WICHTIG nach theme.apply (theme_use wuerde es sonst zuruecksetzen):
+        # eigene Listen-Schrift 12 pt + Zeilenhoehe 30 -> Sterne in "Bewertung" deutlich sichtbar
+        ttk.Style(self.root).configure("Tracklist.Treeview", font=self._list_font, rowheight=30)
         for m in self._menus:
             theme.style_menu(m)
         for lbl in getattr(self, "star_labels", []):
@@ -491,12 +494,11 @@ class SePlayerApp:
         self.list_frame = list_frame = ttk.LabelFrame(self.right_frame, text="Dateien im Ordner")
         self._list_font = tkfont.nametofont("TkDefaultFont").copy()
         try:
-            self._list_font.configure(size=11)  # Sterne in der Bewertungs-Spalte größer
+            self._list_font.configure(size=12)  # Sterne in der Bewertungs-Spalte größer
         except Exception:
             pass
-        ttk.Style(self.root).configure("Tracklist.Treeview", font=self._list_font)
         self.listbox = ttk.Treeview(list_frame, show="headings", selectmode="extended",
-                                    style="Tracklist.Treeview")
+                                    style="Tracklist.Treeview")  # Style wird in _restyle_tk gesetzt (nach theme_use!)
         list_scroll = ttk.Scrollbar(list_frame, orient=tk.VERTICAL, command=self.listbox.yview)
         self.list_hscroll = ttk.Scrollbar(list_frame, orient=tk.HORIZONTAL, command=self.listbox.xview)
         self.listbox.configure(yscrollcommand=list_scroll.set, xscrollcommand=self.list_hscroll.set)
@@ -672,7 +674,7 @@ class SePlayerApp:
         for col in visible:
             fid = col["id"]
             anchor = tk.CENTER if fid in CENTER_ANCHOR else tk.W
-            w = max(col["width"], 110) if fid == "rating" else col["width"]  # 5 Sterne brauchen Platz
+            w = max(col["width"], 130) if fid == "rating" else col["width"]  # 5 Sterne brauchen Platz
             self.listbox.column(fid, width=w, stretch=False, anchor=anchor)  # kein stretch -> h-Scrollbar nutzbar
         self._update_headings()
         self._fill_list()
@@ -2070,16 +2072,16 @@ class SePlayerApp:
             return
         try:
             folder = os.path.dirname(path)
-            if os.path.isdir(folder) and (self.folder is None
-                                          or os.path.abspath(self.folder) != os.path.abspath(folder)):
-                self._select_path_in_tree(folder)
-                self.root.update()
+            # Resume NUR im aktuell geladenen Ordner: last_folder/autoload gewinnt — der Nutzer
+            # will nach dem Start im zuletzt geöffneten Ordner landen, nicht woanders hingeschoben
+            # werden (Nutzer-Feedback: war in MusicNew, nach Neustart in anderem Ordner gelandet).
             idx = None
             for i, t in enumerate(self.tracks):
                 if os.path.abspath(t["path"]) == os.path.abspath(path):
                     idx = i
                     break
-            if idx is None and os.path.isdir(folder):
+            if idx is None and not self.tracks and os.path.isdir(folder):
+                # gar kein Ordner geladen (autoload aus) -> Ordner des Tracks laden
                 self.load_folder(folder)
                 for i, t in enumerate(self.tracks):
                     if os.path.abspath(t["path"]) == os.path.abspath(path):
@@ -2125,6 +2127,14 @@ class SePlayerApp:
             self.time_current.config(text=format_time(position))
         self._update_statusbar()
         self._tick_count = getattr(self, "_tick_count", 0) + 1
+        if self._tick_count < 100:  # Titelleiste nach Start zuverlässig färben (DWM/Timing)
+            try:
+                theme._apply_titlebar(self.root, theme.CURRENT == "dark")
+                if not getattr(self, "_tb_logged", False) and theme._titlebar_applied is not None:
+                    self._debug_log(f"titlebar applied={theme._titlebar_applied} (tick {self._tick_count})")
+                    self._tb_logged = True
+            except Exception:
+                pass
         if self._tick_count % 25 == 0 and 0 <= self.current_index < len(self.queue) \
                 and self.engine.current_path:
             # Position alle ~5 s mitspeichern (Resume beim nächsten Start)

@@ -491,8 +491,10 @@ class TestV140Features(unittest.TestCase):
         try:
             root.update()
             self.assertEqual(app.listbox.cget("style"), "Tracklist.Treeview")
-            self.assertGreaterEqual(app._list_font.actual("size"), 11)
-            self.assertGreaterEqual(int(app.listbox.column("rating", "width")), 110)
+            self.assertGreaterEqual(app._list_font.actual("size"), 12)
+            from tkinter import ttk as _ttk
+            self.assertGreaterEqual(int(_ttk.Style(root).lookup("Tracklist.Treeview", "rowheight") or 0), 26)
+            self.assertGreaterEqual(int(app.listbox.column("rating", "width")), 120)
         finally:
             root.destroy()
 
@@ -570,6 +572,47 @@ class TestV141Resume(unittest.TestCase):
             import seplayer.gui as g
             self.assertNotIn("EqAnalyzer", open(g.__file__, encoding="utf-8").read())
         finally:
+            root.destroy()
+
+
+    def test_resume_keeps_current_folder(self):
+        """Resume wechselt NICHT den Ordner: last_folder (aktuell geladen) gewinnt (Nutzer-Feedback)."""
+        base_a = tempfile.mkdtemp(prefix="seplayer_resA_")
+        base_b = tempfile.mkdtemp(prefix="seplayer_resB_")
+        wav_a = os.path.join(base_a, "In A.wav")
+        wav_b = os.path.join(base_b, "In B.wav")
+        _make_wav(wav_a)
+        _make_wav(wav_b)
+        root, app = self._make_app()
+        try:
+            app.load_folder(base_a)  # aktueller Ordner = A (wie last_folder/autoload)
+            root.update()
+            app._state["last_track"] = wav_b  # Track liegt in B
+            app._state["last_position"] = 0.0
+            app._resume_last()
+            root.update()
+            self.assertEqual(os.path.abspath(app.folder), os.path.abspath(base_a))
+            self.assertNotEqual(app.current_index, 0 if app.tracks and app.tracks[0]["path"] == wav_b else -2)
+        finally:
+            root.destroy()
+            shutil.rmtree(base_a, ignore_errors=True)
+            shutil.rmtree(base_b, ignore_errors=True)
+
+    def test_titlebar_noop_off_windows(self):
+        """_apply_titlebar ist außer Windows No-Op; mit gepachten win32 crasht es nicht (Retry-Pfad)."""
+        from seplayer import theme
+        root, app = self._make_app()
+        old_flag = theme._titlebar_applied
+        try:
+            theme._apply_titlebar(root, True)  # Linux: sofortiger Return
+            self.assertIsNone(theme._titlebar_applied)
+            real_platform = theme.sys.platform
+            theme.sys.platform = "win32"  # simulieren: ctypes.windll fehlt auf Linux -> except -> retry
+            theme._apply_titlebar(root, True)
+            self.assertIsNone(theme._titlebar_applied)  # kein Erfolg ohne echtes HWND
+            theme.sys.platform = real_platform
+        finally:
+            theme._titlebar_applied = old_flag
             root.destroy()
 
 

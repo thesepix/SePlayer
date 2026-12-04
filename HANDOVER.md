@@ -45,11 +45,12 @@
 
 ## 3a. Aktueller Arbeitsstand (vor jeder Aufgabe ausfüllen, nach jedem Teilschritt aktualisieren)
 
-**Aktuelle Aufgabe:** v1.3.41 — EQ ausgebaut (Performance), Titelleiste direkt beim Start richtig (DWM <Map>+Retry), Resume letzter Track/Position + Sortierung (erledigt, siehe CHANGELOG).
+**Aktuelle Aufgabe:** v1.3.42 — Titelleiste beim Start (HRESULT-Check + _tick-Polling), Resume bleibt im letzten Ordner, Listen-Sterne groß (12pt/rowheight 30 NACH theme_use in _restyle_tk!) (erledigt, siehe CHANGELOG).
+- WICHTIG: `theme.apply()` -> `style.theme_use()` löscht ALLE Style-Configs. Eigene Styles (z. B. `Tracklist.Treeview`) erst in `_restyle_tk` setzen (läuft nach apply, auch bei Theme-Wechsel).
+- Titelleiste: `theme._apply_titlebar` nur bei HRESULT==S_OK als applied markieren, sonst Retry; zusätzlich Polling in `_tick` (erste 100 Ticks) + `<Map>`. Log: `titlebar applied=...` in typeahead.log.
+- Resume: `_resume_last` wechselt NICHT den Ordner (last_folder gewinnt); Track+Position nur wenn Track im aktuellen Ordner liegt.
+- 28/28 Tests headless grün.
 - Titelleiste: `theme._apply_titlebar(root, dark)` mit `_titlebar_applied`-Flag, Retry 60×250 ms + `<Map>`-Binding; Hell↔Dunkel schaltet aktiv um. `_dark_titlebar_windows` bleibt als Wrapper (Tests).
-- Resume: state.json = last_track/last_position/last_playing + sort_column/sort_reverse (+ resume_last-Schalter in Einstellungen); `_resume_last` nach 700 ms; Position wird alle 25 Ticks (~5 s) gespeichert.
-- EQ ist WEG: `seplayer/eq.py` gelöscht, kein eq_canvas/EqAnalyzer mehr (siehe §3b).
-- 26/26 Tests headless grün.
 - „Alle" + Live-Suchfeld funktionieren laut Nutzer bereits (Log: `Alle geladen: 248 Titel`).
 
 ## 3b. Versucht und gescheitert (nicht wiederholen)
@@ -66,7 +67,8 @@
 
 ## 3c. Letzter bekannt guter Stand
 
-- **v1.3.41** (Tag + Release, CI prüfen); vorher: v1.3.40 (`de697f8`). Zurückgehen: `git checkout v1.3.41`.
+- **v1.3.42** (Tag + Release, CI prüfen); vorher: v1.3.41 (`dfddc88`). Zurückgehen: `git checkout v1.3.42`.
+- OFFEN user-seitig: v1.3.41-macOS-Job in Actions per Web-UI „Re-run failed jobs“ neu starten (dmg fehlt im Release v1.3.41).
 
 ## 4. Prozess-Regeln (allgemeingültig — funktionieren mit jedem Werkzeug)
 

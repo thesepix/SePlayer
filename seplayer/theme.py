@@ -23,31 +23,46 @@ def palette():
     return PALETTES[CURRENT]
 
 
-_titlebar_applied = None  # letzter erfolgreich gesetzter Modus (True=dark, False=light, None=offen)
+_titlebar_applied = None  # letzter ERFOLGREICH gesetzter Modus (True=dark, False=light, None=offen)
 
 
 def _apply_titlebar(root, dark, tries=0):
     """Windows: Titelleiste per DWM auf Dark/Light setzen.
 
-    wm_frame() liefert das HWND erst NACH dem Mapping des Fensters — ohne Retry + <Map>-Binding
-    blieb die Titelleiste direkt nach dem Start grau und wurde erst beim Theme-Wechsel dunkel
-    (Nutzer-Feedback). Retry bis 60x250 ms + zusätzlich bei jedem Map-Event."""
+    wm_frame() liefert das HWND erst nach dem Mapping; ein DWM-Aufruf auf ein frühes/ungueltiges
+    HWND schlägt mit HRESULT != 0 fehl (kein Exception!) — deshalb nur bei HRESULT==S_OK als
+    „erledigt" markieren und sonst weiter-retryen. Zusätzlich <Map>-Binding + Polling aus _tick.
+    Sonst blieb die Titelleiste direkt nach dem Start grau und wurde erst beim manuellen
+    Theme-Wechsel dunkel (Nutzer-Feedback v1.3.41)."""
     global _titlebar_applied
     if sys.platform != "win32" or _titlebar_applied == bool(dark):
         return
+
+    def retry():
+        if tries < 100:
+            try:
+                root.after(200, lambda: _apply_titlebar(root, dark, tries + 1))
+            except Exception:
+                pass
+
     try:
         import ctypes
         frame = root.wm_frame()
         if not frame:
-            if tries < 60:
-                root.after(250, lambda: _apply_titlebar(root, dark, tries + 1))
+            retry()
             return
-        hwnd = int(frame, 16)
+        try:
+            hwnd = int(frame, 16) if str(frame).lower().startswith("0x") else int(frame)
+        except ValueError:
+            hwnd = int(root.winfo_id(), 16)
         val = ctypes.c_int(1 if dark else 0)
+        ok = False
         for attr in (20, 19):  # USE_IMMERSIVE_DARK_MODE (Win10 2004+/Win11 bzw. älterer Fallback)
             try:
-                ctypes.windll.dwmapi.DwmSetWindowAttribute(hwnd, attr, ctypes.byref(val),
-                                                            ctypes.sizeof(val))
+                hr = ctypes.windll.dwmapi.DwmSetWindowAttribute(hwnd, attr, ctypes.byref(val),
+                                                                 ctypes.sizeof(val))
+                if hr == 0:
+                    ok = True
             except Exception:
                 pass
         if dark:  # Caption-/Textfarbe passend zum Dark-Theme (Win11)
@@ -59,9 +74,12 @@ def _apply_titlebar(root, dark, tries=0):
                                                                 ctypes.sizeof(ctypes.c_int(1)))
                 except Exception:
                     pass
-        _titlebar_applied = bool(dark)
+        if ok:
+            _titlebar_applied = bool(dark)
+        else:
+            retry()
     except Exception:
-        pass
+        retry()
 
 
 def _dark_titlebar_windows(root, tries=0):
