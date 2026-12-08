@@ -4,6 +4,12 @@ Format: pro Version ein Abschnitt; neueste oben. Release-Regel: Version in `sepl
 Commit `vX.Y.Z: …`, push `main`, dann `git tag vX.Y.Z && git push origin vX.Y.Z` (CI baut + released;
 Tags nie löschen/re-pushen). Nie unfertiges auf `main` — WIP auf Branch `wip/<thema>`.
 
+## v1.3.50 (CI-fix)
+- Windows-CI: Manifest-Guard als portables Skript `tools/check_manifest.py` (pwsh kann das
+  bash-Hereredoc `<<'PY'` nicht — v1.3.49-Windows-Job ist daran gecancelt, Release v1.3.49 hat keine exe).
+  Aufruf jetzt: `python tools/check_manifest.py dist/SePlayer.exe`.
+- Sonst unverändert zu v1.3.49 (Default-Manifest, runtime Dark-Mode).
+
 ## v1.3.49 — HOTFIX: v1.3.44–v1.3.48-exe startet nicht (Win32-Fehler 14001 „side-by-side configuration is incorrect“)
 - **Root Cause:** das eigene `app.manifest` (mit `<darkMode>true</darkMode>`), das ab v1.3.44 via
   `manifest=` im spec in die exe eingebettet wurde, macht die SxS-Aktivierungskontext-Erzeugung kaputt —
