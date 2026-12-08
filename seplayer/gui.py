@@ -217,7 +217,7 @@ class SePlayerApp:
         last = self._state.get("last_folder") or ""
         if self._state.get("autoload_last", True) and last and os.path.isdir(last):
             self.root.after(250, lambda: self._select_path_in_tree(last))
-        self.root.after(700, self._resume_last)
+        self.root.after(700, lambda: self._resume_last_retry(0))
         self._tick()
         try:
             self.tray = start_tray(self)
@@ -285,9 +285,6 @@ class SePlayerApp:
     def _restyle_tk(self):
         for w in (self.fav_list, self.progress, self.volume):
             theme.style_tk_widget(w)
-        # WICHTIG nach theme.apply (theme_use wuerde es sonst zuruecksetzen):
-        # eigene Listen-Schrift 12 pt + Zeilenhoehe 30 -> Sterne in "Bewertung" deutlich sichtbar
-        ttk.Style(self.root).configure("Tracklist.Treeview", font=self._list_font, rowheight=30)
         for m in self._menus:
             theme.style_menu(m)
         for lbl in getattr(self, "star_labels", []):
@@ -496,13 +493,10 @@ class SePlayerApp:
         self.main_pane.add(self.right_frame, weight=4)
 
         self.list_frame = list_frame = ttk.LabelFrame(self.right_frame, text="Dateien im Ordner")
-        self._list_font = tkfont.nametofont("TkDefaultFont").copy()
-        try:
-            self._list_font.configure(size=12)  # Sterne in der Bewertungs-Spalte größer
-        except Exception:
-            pass
-        self.listbox = ttk.Treeview(list_frame, show="headings", selectmode="extended",
-                                    style="Tracklist.Treeview")  # Style wird in _restyle_tk gesetzt (nach theme_use!)
+        # Sterne in der Bewertungs-Spalte als eigene Grafik (PIL-Vektorsterne in Baumspalte #0),
+        # damit NUR die Sterne groß sind und der Rest der GUI die normale Schrift behält
+        self._star_imgs = self._make_star_images()
+        self.listbox = ttk.Treeview(list_frame, show="headings", selectmode="extended")
         list_scroll = ttk.Scrollbar(list_frame, orient=tk.VERTICAL, command=self.listbox.yview)
         self.list_hscroll = ttk.Scrollbar(list_frame, orient=tk.HORIZONTAL, command=self.listbox.xview)
         self.listbox.configure(yscrollcommand=list_scroll.set, xscrollcommand=self.list_hscroll.set)
@@ -660,6 +654,43 @@ class SePlayerApp:
         self._repack_toolbar()
         self._save_state()
 
+    # ---------- Bewertungs-Sterne als Grafik (Spalte #0) ----------
+
+    STAR_IMG_STAR = 20  # px pro Stern in der Bewertungs-Grafik
+    STAR_IMG_H = 22
+
+    def _star_img_w(self):
+        return 5 * (self.STAR_IMG_STAR + 2) + 4
+
+    def _make_star_images(self):
+        """6 Stern-Grafiken (0..5 gefüllt) als tk.PhotoImage — per PIL als Vektorsterne gezeichnet
+        (kein Font nötig, Theme-unabhängig transparent)."""
+        import math
+        from PIL import Image, ImageDraw
+        w, h = self._star_img_w(), self.STAR_IMG_H
+        imgs = []
+        for filled in range(6):
+            img = Image.new("RGBA", (w, h), (0, 0, 0, 0))
+            dr = ImageDraw.Draw(img)
+            for i in range(5):
+                cx = 4 + i * (self.STAR_IMG_STAR + 2) + self.STAR_IMG_STAR // 2
+                cy = h // 2
+                r_out = self.STAR_IMG_STAR // 2 - 1
+                r_in = r_out * 0.45
+                pts = []
+                for k in range(10):
+                    ang = -math.pi / 2 + k * math.pi / 5
+                    r = r_out if k % 2 == 0 else r_in
+                    pts.append((cx + r * math.cos(ang), cy + r * math.sin(ang)))
+                if i < filled:
+                    dr.polygon(pts, fill=(245, 163, 0, 255))                 # Gold #f5a300
+                else:
+                    dr.polygon(pts, outline=(140, 140, 140, 255), width=2)    # Grau
+            buf = io.BytesIO()
+            img.save(buf, format="PNG")
+            imgs.append(tk.PhotoImage(data=buf.getvalue()))
+        return imgs
+
     # ---------- Spalten ----------
 
     def _apply_columns(self):
@@ -669,24 +700,37 @@ class SePlayerApp:
                 if c["id"] == "title":
                     c["visible"] = True
             visible = [c for c in self.column_config if c["visible"]]
-        ids = tuple(c["id"] for c in visible)
+        # "rating" ist die Baumspalte #0 (Stern-Grafik als Item-Image) — nicht in den Headings
+        rating_visible = any(c["id"] == "rating" for c in visible)
+        ids = tuple(c["id"] for c in visible if c["id"] != "rating")
+        self.listbox.configure(show="tree headings" if rating_visible else "headings")
         # displaycolumns zuerst leeren, sonst TclError wenn eine versteckte Spalte
         # noch in displaycolumns steht (das hat die Spalten "kaputt" gemacht)
         self.listbox["displaycolumns"] = ()
         self.listbox["columns"] = ids
         self.listbox["displaycolumns"] = ids
+        if rating_visible:
+            self.listbox.column("#0", width=max(self._star_img_w() + 10, 110), stretch=False,
+                                anchor=tk.CENTER)
         for col in visible:
             fid = col["id"]
+            if fid == "rating":
+                continue
             anchor = tk.CENTER if fid in CENTER_ANCHOR else tk.W
-            w = max(col["width"], 130) if fid == "rating" else col["width"]  # 5 Sterne brauchen Platz
-            self.listbox.column(fid, width=w, stretch=False, anchor=anchor)  # kein stretch -> h-Scrollbar nutzbar
+            self.listbox.column(fid, width=col["width"], stretch=False, anchor=anchor)  # kein stretch -> h-Scrollbar nutzbar
         self._update_headings()
         self._fill_list()
 
     def _update_headings(self):
         """Spaltenkoepfe neu beschriften, inkl. Sortier-Pfeil der aktiven Spalte."""
+        if any(c["id"] == "rating" and c["visible"] for c in self.column_config):
+            arrow = ""
+            if "rating" == getattr(self, "_sort_column", None):
+                arrow = " ▼" if getattr(self, "_sort_reverse", False) else " ▲"
+            self.listbox.heading("#0", text="Bewertung" + arrow,
+                                 command=lambda: self._sort_by("rating"))
         for col in self.column_config:
-            if not col["visible"]:
+            if not col["visible"] or col["id"] == "rating":
                 continue
             fid = col["id"]
             arrow = ""
@@ -797,19 +841,12 @@ class SePlayerApp:
         self._update_cover()
         self._refresh_stars()
 
-    def _stars_from_x(self, x, cell_bbox, shown_text):
-        """Sterne aus Klick-X in der Bewertungszelle. Die sichtbare Stern-Textbreite wird gemessen
-        (nicht die ganze Zellbreite) und der Text ist zentriert (anchor=CENTER) — dadurch liegen
-        die Hitboxen exakt auf den 5 Sternen, auch für 4 und 5 Sterne."""
-        shown = shown_text or "☆☆☆☆☆"
-        try:
-            text_w = self._list_font.measure(shown)
-        except Exception:
-            text_w = 0
-        if text_w <= 0:
-            text_w = cell_bbox[2]
-        x0 = cell_bbox[0] + (cell_bbox[2] - text_w) / 2.0
-        frac = (x - x0) / max(1.0, text_w)
+    def _stars_from_x(self, x, cell_bbox, shown_text=None):
+        """Hitbox der Stern-Grafik in Spalte #0: feste Bildbreite (nicht Zellbreite) —
+        Klick landet exakt auf dem angeklickten Stern (auch 4/5)."""
+        img_w = self._star_img_w()
+        x0 = cell_bbox[0] + max(0, (cell_bbox[2] - img_w) // 2)
+        frac = (x - x0) / max(1.0, img_w)
         if frac < 0:
             return 1
         return min(5, int(frac * 5) + 1)
@@ -869,6 +906,14 @@ class SePlayerApp:
         if not row or not col or row not in self.listbox.selection():
             return
         ids = self._visible_column_ids()
+        if col == "#0":  # Baumspalte = Bewertungs-Sterne (Bild); Klick = Stern setzen
+            if len(self._selected_indices()) <= 1:
+                bbox = self.listbox.bbox(row, "#0")
+                if bbox:
+                    stars = self._stars_from_x(event.x, bbox)
+                    if stars:
+                        self._set_rating(stars)
+            return
         try:
             index = int(col[1:]) - 1
         except ValueError:
@@ -876,16 +921,6 @@ class SePlayerApp:
         if not 0 <= index < len(ids):
             return
         self._cancel_pending_edit()
-        if ids[index] == "rating":
-            # Sterne per Klick nur bei Einfachauswahl; bei Mehrfachauswahl über Rechtsklick-Menü
-            if len(self._selected_indices()) <= 1:
-                bbox = self.listbox.bbox(row, "rating")
-                if bbox:
-                    shown = self._row_dict(int(row))["rating"]
-                    stars = self._stars_from_x(event.x, bbox, shown)
-                    if stars:
-                        self._set_rating(stars)
-            return
         field = EDITABLE_COLUMNS.get(ids[index])
         if field is None:
             return
@@ -1550,7 +1585,8 @@ class SePlayerApp:
         self._save_state()
 
     def _visible_column_ids(self):
-        return [c["id"] for c in self.column_config if c["visible"]]
+        # "rating" liegt in Baumspalte #0 (Bild), nicht in den Werte-Spalten
+        return [c["id"] for c in self.column_config if c["visible"] and c["id"] != "rating"]
 
     def _row_dict(self, index):
         t = self.tracks[index]
@@ -1579,7 +1615,9 @@ class SePlayerApp:
     def _fill_list(self):
         self.listbox.delete(*self.listbox.get_children())
         for i in range(len(self.tracks)):
-            self.listbox.insert("", "end", iid=str(i), values=self._row_values(i))
+            self.listbox.insert("", "end", iid=str(i), text="",
+                                image=self._star_imgs[self.tracks[i].get("rating") or 0],
+                                values=self._row_values(i))
         self._mark_playing()
         self._update_list_label()
         self._refresh_stars()
@@ -2036,7 +2074,8 @@ class SePlayerApp:
                 ok = taglib.write_rating(track["path"], stars)
             if ok:
                 track["rating"] = stars
-                self.listbox.item(str(index), values=self._row_values(index))
+                self.listbox.item(str(index), values=self._row_values(index),
+                                  image=self._star_imgs[stars])
             else:
                 failed.append(track["filename"])
         if failed:
@@ -2059,8 +2098,17 @@ class SePlayerApp:
 
     # ---------- Poll-Schleife ----------
 
+    def _resume_last_retry(self, n):
+        """_resume_last mit Retry: autoload_last (250 ms) lädt den Ordner evtl. erst nach dem
+        ersten Resume-Versuch — bis 20×500 ms warten, solange noch keine Tracks geladen sind."""
+        done = self._resume_last()
+        if done is False and n < 20:
+            self.root.after(500, lambda: self._resume_last_retry(n + 1))
+
     def _resume_last(self):
         """Letzten Track + Position + Play-Status aus state.json wiederherstellen.
+        Rückgabe: True = erledigt (wiederhergestellt oder nichts zu tun), False = später nochmal
+        versuchen (noch keine Tracks geladen).
 
         Lädt den Ordner des Tracks in den Baum, wählt den Track aus, lädt ihn in die Engine
         an der gemerkten Position (pausiert, wenn er beim Beenden pausiert war; sonst weiterspielen)."""
@@ -2073,7 +2121,10 @@ class SePlayerApp:
             pos = 0.0
         was_playing = bool(self._state.get("last_playing"))
         if not path or not os.path.isfile(path):
-            return
+            return True
+        if not self.tracks and self._state.get("autoload_last", True) \
+                and self._state.get("last_folder") and os.path.isdir(self._state.get("last_folder")):
+            return False  # autoload läuft noch -> Retry
         try:
             folder = os.path.dirname(path)
             # Resume NUR im aktuell geladenen Ordner: last_folder/autoload gewinnt — der Nutzer
@@ -2092,7 +2143,7 @@ class SePlayerApp:
                         idx = i
                         break
             if idx is None:
-                return
+                return True
             self.queue = list(self.tracks)
             self.current_index = idx
             self.listbox.selection_set(str(idx))
@@ -2113,9 +2164,11 @@ class SePlayerApp:
             self._mark_playing()
             self._update_cover()
             self._debug_log(f"resume: {path} @ {pos:.1f}s playing={was_playing}")
+            return True
         except Exception:
             import traceback
             self._debug_log("resume FEHLER:\n" + traceback.format_exc())
+            return True
 
     def _tick(self):
         if self.engine.finished() and self.current_index >= 0:

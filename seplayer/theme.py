@@ -75,6 +75,16 @@ def _apply_titlebar(root, dark, tries=0):
                 pass
         except Exception:
             pass
+        # Win11 22H2+: SetWindowTheme("DarkMode_Explorer") färbt den Rahmen dunkel —
+        # funktioniert auch OHNE Manifest-darkMode (dokumentierter Runtime-Workaround)
+        try:
+            ctypes.windll.uxtheme.SetWindowTheme(hwnd, ctypes.c_wchar_p("DarkMode_Explorer"), None)
+        except Exception:
+            pass
+        try:
+            _ux(139, ctypes.c_int, [ctypes.c_int])(1 if dark else 0)  # SetPreferredAppMode
+        except Exception:
+            pass
         val = ctypes.c_int(1 if dark else 0)
         ok = False
         for attr in (20, 19):  # USE_IMMERSIVE_DARK_MODE (Win10 2004+/Win11 bzw. älterer Fallback)

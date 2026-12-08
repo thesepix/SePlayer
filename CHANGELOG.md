@@ -4,6 +4,18 @@ Format: pro Version ein Abschnitt; neueste oben. Release-Regel: Version in `sepl
 Commit `vX.Y.Z: …`, push `main`, dann `git tag vX.Y.Z && git push origin vX.Y.Z` (CI baut + released;
 Tags nie löschen/re-pushen). Nie unfertiges auf `main` — WIP auf Branch `wip/<thema>`.
 
+## v1.3.51
+- **Nur die Star-Ratings in der Liste größer — Rest der GUI unverändert:** globale Listen-Schrift
+  (12 pt/rowheight 30 aus v1.3.42) zurück auf Standard. Bewertung ist jetzt Baumspalte **#0 mit eigener
+  Stern-Grafik** (PIL-Vektorsterne, 6 Bilder 0–5, Gold/Grau, transparent, font-unabhängig). Klick-Hitbox
+  an fester Bildbreite (`_stars_from_x`). Sortieren/Spalten-Dialog angepasst.
+- **Resume (weiter an derselben Stelle) gefixt:** `_resume_last` läuft jetzt mit Retry
+  (`_resume_last_retry`, bis 20×500 ms), falls autoload_last den Ordner erst nach dem ersten Versuch
+  lädt. Startup-Flow per Test abgedeckt (autoload 250 ms + resume 700 ms → Track ausgewählt).
+- **Titelleiste:** zusätzlich `SetWindowTheme("DarkMode_Explorer")` + `SetPreferredAppMode`(139) zur
+  Laufzeit in `theme._apply_titlebar` (Win11 22H2+: dunkler Rahmen auch ohne Manifest-darkMode).
+- Tests: 29/29 headless grün (u. a. Stern-Grafiken/#0-Spalte/Hitbox/Zeilen-Bild, Resume-Startup-Flow).
+
 ## v1.3.50 (CI-fix)
 - Windows-CI: Manifest-Guard als portables Skript `tools/check_manifest.py` (pwsh kann das
   bash-Hereredoc `<<'PY'` nicht — v1.3.49-Windows-Job ist daran gecancelt, Release v1.3.49 hat keine exe).

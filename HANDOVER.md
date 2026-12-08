@@ -45,7 +45,12 @@
 
 ## 3a. Aktueller Arbeitsstand (vor jeder Aufgabe ausfüllen, nach jedem Teilschritt aktualisieren)
 
-**Aktuelle Aufgabe:** v1.3.49 — HOTFIX: exe v1.3.44–48 startet nicht (SxS) → custom Manifest raus, Default-Manifest zurück, CI-Guard parst RT_MANIFEST; Dark-Mode nur noch runtime (uxtheme+DWM).
+**Aktuelle Aufgabe:** v1.3.51 — Sterne NUR in der Liste größer (eigene Grafik in Spalte #0, Rest der GUI Standard-Schrift zurück); Resume mit Retry (`_resume_last_retry`, bis 20×500 ms); Titelleiste zusätzlich SetWindowTheme("DarkMode_Explorer")+SetPreferredAppMode(139) runtime (erledigt, siehe CHANGELOG).
+- Sterne: `_make_star_images()` (PIL-Vektorsterne, 6 Bilder), Spalte #0 via show="tree headings", Hitbox `_stars_from_x` an fester Bildbreite `_star_img_w()`.
+- Resume: `_resume_last` returnt True/False, `_resume_last_retry` retried; Startup-Flow-Test deckt autoload+resume ab.
+- Titelleiste runtime-only (Manifest-Ansatz wegen SxS draußen): uxtheme 133/135/139/104 + SetWindowTheme DarkMode_Explorer + DWM 20/19/34/35/36, HRESULT==S_OK + Retry + _tick-Polling + <Map>.
+- 29/29 Tests headless grün.
+ — HOTFIX: exe v1.3.44–48 startet nicht (SxS) → custom Manifest raus, Default-Manifest zurück, CI-Guard parst RT_MANIFEST; Dark-Mode nur noch runtime (uxtheme+DWM).
  — CI-Robustheit fertig: macOS-Job `build-macos` (job-level if, github-only!) läuft nicht bei main-push → keine Runner-Kollision mehr, Tag-Runs liefern exe+dmg+linux; Cleanup behält neueste 3 Releases. Nächster Schritt: Release v1.3.48 prüfen (dmg da?).
  — CI-Robustheit: macOS-Leg wird bei main-Push uebersprungen (Runner-Kollision mit Tag-Run hatte macOS-Jobs gecancelt -> Release ohne dmg), Cleanup behaelt neueste 3 Releases (erledigt, siehe CHANGELOG).
 - build.yml: matrix-Eintrag macOS hat `skip_on_main_push: true`, Job-`if` wertet das pro Leg aus; Releases nur bei Tags. Cleanup: `.[3:]` statt nur aktuelles Tag.
