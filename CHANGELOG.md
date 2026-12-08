@@ -4,6 +4,19 @@ Format: pro Version ein Abschnitt; neueste oben. Release-Regel: Version in `sepl
 Commit `vX.Y.Z: …`, push `main`, dann `git tag vX.Y.Z && git push origin vX.Y.Z` (CI baut + released;
 Tags nie löschen/re-pushen). Nie unfertiges auf `main` — WIP auf Branch `wip/<thema>`.
 
+## v1.3.52 — Revert des Stern-Grafik-Experiments (v1.3.51 hat Bugs eingebaut)
+- **Bewertung ist wieder eine normale, verschiebbare Text-Spalte** (wie vor v1.3.51): im Spalten-Dialog
+  sichtbar, per Drag verschiebbar, nicht mehr fix an Position 1. Standard-Schrift in der Liste
+  (kein 12 pt/rowheight 30 mehr). Spalte mind. 130 px, Text zentriert, Klick-Hitbox über die mit der
+  Listen-Schrift **gemessene** Stern-Textbreite (`_stars_from_x`) — Klick setzt wieder exakt die
+  angeklickten Sterne (1–5). v1.3.51 hatte die Bewertung als Baumspalte #0 mit Bild gemacht — das hat
+  Klick-Setzen (Region „tree“ statt „cell“), Spalten-Verschiebung und den Spalten-Dialog kaputt gemacht.
+- Beibehalten aus v1.3.51: Resume-Retry (`_resume_last_retry`) + Startup-Flow-Test; Titelleiste
+  runtime-only inkl. `SetWindowTheme("DarkMode_Explorer")` + `SetPreferredAppMode`(139).
+- Neue Übergabe-Dokumentation für andere KI: **`PROJECT_SUMMARY.md`** (Ziel, Historie, aktueller Stand,
+  offene Punkte, bekannte Bugs, How-to-Weiterentwickeln).
+- Tests: 29/29 headless grün.
+
 ## v1.3.51
 - **Nur die Star-Ratings in der Liste größer — Rest der GUI unverändert:** globale Listen-Schrift
   (12 pt/rowheight 30 aus v1.3.42) zurück auf Standard. Bewertung ist jetzt Baumspalte **#0 mit eigener

@@ -304,9 +304,7 @@ class TestV136Features(unittest.TestCase):
                     done["star3"] = app.star_labels[3].cget("text")   # 3. Stern
                     done["star5"] = app.star_labels[5].cget("text")   # 5. Stern
                     done["n_stars"] = len(app.star_labels)
-                    _img = app.listbox.item("0", "image")  # kommt als Tupel zurück
-                    done["row_image"] = _img[0] if isinstance(_img, tuple) else _img
-                    done["expected_img"] = str(app._star_imgs[4])
+                    done["row_rating_cell"] = app.listbox.item("0", "values")[app._visible_column_ids().index("rating")]
                     # ✕ löscht die Bewertung wieder (0 Sterne)
                     app._on_star_click(0)
                     root.update()
@@ -320,7 +318,7 @@ class TestV136Features(unittest.TestCase):
         finally:
             shutil.rmtree(base, ignore_errors=True)
         self.assertEqual(done.get("n_stars"), 6, done)  # 5 Sterne + ✕
-        self.assertEqual(done.get("row_image"), done.get("expected_img"), done)  # Zeile zeigt 4-Sterne-Bild
+        self.assertEqual(done.get("row_rating_cell"), "★★★★☆", done)  # Zeile zeigt 4 Sterne als Text
         self.assertEqual(done.get("track_rating"), 4, done)
         self.assertEqual(done.get("file_rating"), 4, done)
         self.assertEqual(done.get("star3"), "★", done)
@@ -489,18 +487,17 @@ class TestV140Features(unittest.TestCase):
         root.update()
         return root, app
 
-    def test_star_images_and_tree_column(self):
-        """Bewertung ist Baumspalte #0 mit Stern-Grafik (6 Bilder); Liste behält Standard-Schrift."""
+    def test_rating_normal_column_default_font(self):
+        """Bewertung ist wieder normale (verschiebbare) Text-Spalte; Liste hat Standard-Schrift."""
         root, app = self._make_app()
         try:
             root.update()
-            self.assertEqual(len(app._star_imgs), 6)
-            self.assertGreaterEqual(app.listbox.column("#0", "width"), 110)
-            show = [str(x) for x in app.listbox.cget("show")]  # cget liefert Tupel aus Index-Objekten
-            self.assertIn("tree", show)
-            self.assertIn("headings", show)
+            self.assertIn("rating", app._visible_column_ids())
+            self.assertGreaterEqual(int(app.listbox.column("rating", "width")), 120)
+            show = [str(x) for x in app.listbox.cget("show")]
+            self.assertNotIn("tree", show)  # kein #0-Trick mehr
             self.assertNotIn("Tracklist", app.listbox.cget("style") or "")
-            self.assertEqual(app.listbox.heading("#0", "text").rstrip(" ▼▲"), "Bewertung")
+            self.assertFalse(hasattr(app, "_star_imgs"))
         finally:
             root.destroy()
 
@@ -508,15 +505,16 @@ class TestV140Features(unittest.TestCase):
         """Hitbox: Klick auf sichtbaren Stern-Text -> richtiger Stern (auch 4/5)."""
         root, app = self._make_app()
         try:
-            bbox = (0, 0, 124, 20)
-            img_w = app._star_img_w()
-            x0 = bbox[0] + max(0, (bbox[2] - img_w) // 2)
+            bbox = (0, 0, 130, 20)
+            shown = "★★★☆☆"
+            text_w = app._list_font.measure(shown)
+            x0 = bbox[0] + (bbox[2] - text_w) / 2.0
             # Mitte jedes der 5 Sterne
-            got = [app._stars_from_x(x0 + (i + 0.5) / 5 * img_w, bbox) for i in range(5)]
+            got = [app._stars_from_x(x0 + (i + 0.5) / 5 * text_w, bbox, shown) for i in range(5)]
             self.assertEqual(got, [1, 2, 3, 4, 5], got)
             # außerhalb rechts -> 5, ganz links -> 1
-            self.assertEqual(app._stars_from_x(x0 + img_w + 30, bbox), 5)
-            self.assertEqual(app._stars_from_x(x0 - 30, bbox), 1)
+            self.assertEqual(app._stars_from_x(x0 + text_w + 30, bbox, shown), 5)
+            self.assertEqual(app._stars_from_x(x0 - 30, bbox, shown), 1)
         finally:
             root.destroy()
 

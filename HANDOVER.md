@@ -45,7 +45,9 @@
 
 ## 3a. Aktueller Arbeitsstand (vor jeder Aufgabe ausfüllen, nach jedem Teilschritt aktualisieren)
 
-**Aktuelle Aufgabe:** v1.3.51 — Sterne NUR in der Liste größer (eigene Grafik in Spalte #0, Rest der GUI Standard-Schrift zurück); Resume mit Retry (`_resume_last_retry`, bis 20×500 ms); Titelleiste zusätzlich SetWindowTheme("DarkMode_Explorer")+SetPreferredAppMode(139) runtime (erledigt, siehe CHANGELOG).
+**Aktuelle Aufgabe:** v1.3.52 — Revert des v1.3.51-Stern-Grafik-Experiments (brach Klick-Setzen/Spalten-Drag/Dialog): Bewertung wieder normale Text-Spalte, Standard-Schrift, Hitbox an gemessener Textbreite. Übergabe-Doku für andere KI: `PROJECT_SUMMARY.md` (neu).
+- 29/29 Tests headless grün.
+ — Sterne NUR in der Liste größer (eigene Grafik in Spalte #0, Rest der GUI Standard-Schrift zurück); Resume mit Retry (`_resume_last_retry`, bis 20×500 ms); Titelleiste zusätzlich SetWindowTheme("DarkMode_Explorer")+SetPreferredAppMode(139) runtime (erledigt, siehe CHANGELOG).
 - Sterne: `_make_star_images()` (PIL-Vektorsterne, 6 Bilder), Spalte #0 via show="tree headings", Hitbox `_stars_from_x` an fester Bildbreite `_star_img_w()`.
 - Resume: `_resume_last` returnt True/False, `_resume_last_retry` retried; Startup-Flow-Test deckt autoload+resume ab.
 - Titelleiste runtime-only (Manifest-Ansatz wegen SxS draußen): uxtheme 133/135/139/104 + SetWindowTheme DarkMode_Explorer + DWM 20/19/34/35/36, HRESULT==S_OK + Retry + _tick-Polling + <Map>.
