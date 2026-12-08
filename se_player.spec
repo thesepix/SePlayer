@@ -44,9 +44,6 @@ exe = EXE(
     console=False,
     icon=os.path.join("seplayer", "assets", "icon.ico"),
     disable_windowed_traceback=False,
-    # eigenes Manifest mit <darkMode>true</darkMode>: ohne ignoriert Windows 11 DWM-Attr 20
-    # (graue Titelleiste trotz Dark Mode in der exe) — siehe app.manifest
-    manifest="app.manifest" if sys.platform == "win32" else None,
 )
 
 if sys.platform == "darwin":

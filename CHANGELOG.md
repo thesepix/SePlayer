@@ -4,6 +4,18 @@ Format: pro Version ein Abschnitt; neueste oben. Release-Regel: Version in `sepl
 Commit `vX.Y.Z: …`, push `main`, dann `git tag vX.Y.Z && git push origin vX.Y.Z` (CI baut + released;
 Tags nie löschen/re-pushen). Nie unfertiges auf `main` — WIP auf Branch `wip/<thema>`.
 
+## v1.3.49 — HOTFIX: v1.3.44–v1.3.48-exe startet nicht (Win32-Fehler 14001 „side-by-side configuration is incorrect“)
+- **Root Cause:** das eigene `app.manifest` (mit `<darkMode>true</darkMode>`), das ab v1.3.44 via
+  `manifest=` im spec in die exe eingebettet wurde, macht die SxS-Aktivierungskontext-Erzeugung kaputt —
+  die exe startet gar nicht mehr. **Custom Manifest entfernt** (`app.manifest` gelöscht, spec zurück auf
+  PyInstaller-Default-Manifest, das bei allen funktionierenden Versionen lief).
+- Dunkle Titelleiste läuft jetzt **ausschließlich zur Laufzeit**: uxtheme `AllowDarkModeForApp`(135) /
+  `AllowDarkModeForWindow`(133) / `RefreshImmersiveColorPolicyState`(104) + DWM-Attrs 20/19/34/35/36 in
+  `theme._apply_titlebar` (dokumentierter Weg ohne Manifest-darkMode auf Win10 2004+/Win11).
+- **CI-Regression-Guard:** Windows-Job parst jetzt die RT_MANIFEST-Ressource der exe per pefile+minidom
+  (kaputtes Manifest fällt im Build auf, bevor ein Release rausgeht).
+- App-Code sonst unverändert.
+
 ## v1.3.45 (nur CI/Workflow, kein App-Code)
 - **macOS-Build fehlte in manchen Releases:** Bei Tag-Push liefen main- und Tag-Run gleichzeitig und
   kollidierten um den knappen macOS-Runner -> macOS-Job wurde gecancelt, das Release bekam keine `.dmg`

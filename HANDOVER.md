@@ -45,7 +45,8 @@
 
 ## 3a. Aktueller Arbeitsstand (vor jeder Aufgabe ausfüllen, nach jedem Teilschritt aktualisieren)
 
-**Aktuelle Aufgabe:** v1.3.48 — CI-Robustheit fertig: macOS-Job `build-macos` (job-level if, github-only!) läuft nicht bei main-push → keine Runner-Kollision mehr, Tag-Runs liefern exe+dmg+linux; Cleanup behält neueste 3 Releases. Nächster Schritt: Release v1.3.48 prüfen (dmg da?).
+**Aktuelle Aufgabe:** v1.3.49 — HOTFIX: exe v1.3.44–48 startet nicht (SxS) → custom Manifest raus, Default-Manifest zurück, CI-Guard parst RT_MANIFEST; Dark-Mode nur noch runtime (uxtheme+DWM).
+ — CI-Robustheit fertig: macOS-Job `build-macos` (job-level if, github-only!) läuft nicht bei main-push → keine Runner-Kollision mehr, Tag-Runs liefern exe+dmg+linux; Cleanup behält neueste 3 Releases. Nächster Schritt: Release v1.3.48 prüfen (dmg da?).
  — CI-Robustheit: macOS-Leg wird bei main-Push uebersprungen (Runner-Kollision mit Tag-Run hatte macOS-Jobs gecancelt -> Release ohne dmg), Cleanup behaelt neueste 3 Releases (erledigt, siehe CHANGELOG).
 - build.yml: matrix-Eintrag macOS hat `skip_on_main_push: true`, Job-`if` wertet das pro Leg aus; Releases nur bei Tags. Cleanup: `.[3:]` statt nur aktuelles Tag.
 - 28/28 Tests headless grün.
@@ -61,6 +62,7 @@
 - „video system not initialized“ in gepackten Builds → `SDL_VIDEODRIVER=dummy` bei `sys.frozen` (v1.3.28).
 - `gh release list --json databaseId` und `gh api --arg` sind ungültig; CI-Cleanup braucht `shell: bash` + `gh api …/releases?id`.
 - Multi-Edit vor v1.3.20 überschrieb die Titel aller markierten Tracks → `plan_save` schreibt nur geänderte Felder.
+- Custom app.manifest in die Windows-exe einbetten (v1.3.44, `manifest=` im spec): exe startet NICHT mehr — Win32-Fehler 14001 „side-by-side configuration is incorrect“ (SxS/Activation Context kaputt). Seit v1.3.49 wieder Default-Manifest; CI-Windows-Job parst RT_MANIFEST als Guard. Dark-Mode-Titelleiste nur noch Laufzeit (uxtheme 133/135/104 + DWM 20/19/34/35/36).
 - EQ-Visualizer (v1.3.40, ffmpeg→Goertzel auf Canvas): zu groß/langsam, Performance-Killer → in v1.3.41 wieder entfernt. Nicht wieder so umsetzen; falls gewünscht: klein (≤30 px), throttled, optional per Schalter.
 - v1.3.9-Type-Ahead ging durch Sandbox-Wipe verloren → immer in einem Schritt committen.
 

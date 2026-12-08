@@ -35,6 +35,26 @@ jobs:
           pip install -r requirements.txt -r requirements-build.txt
       - name: PyInstaller ausfuehren
         run: pyinstaller se_player.spec --noconfirm --clean
+      - name: Manifest der exe pruefen (SxS-Regression-Guard)
+        if: runner.os == 'Windows'
+        run: |
+          pip install pefile
+          python - <<'PY'
+          import pefile, xml.dom.minidom
+          pe = pefile.PE("dist/SePlayer.exe")
+          img = pe.get_memory_mapped_image()
+          found = False
+          for e in pe.DIRECTORY_ENTRY_RESOURCE.entries:
+              if e.id == 24:  # RT_MANIFEST
+                  for e2 in e.directory.entries:
+                      for e3 in e2.directory.entries:
+                          d = e3.data.struct
+                          blob = img[d.OffsetToData:d.OffsetToData+d.Size]
+                          xml.dom.minidom.parseString(blob)  # wirft bei kaputtem Manifest
+                          found = True
+                          print("RT_MANIFEST id", e2.id, "parst OK,", d.Size, "Bytes; darkMode:", b"darkMode" in blob)
+          assert found, "kein RT_MANIFEST in der exe!"
+          PY
       - name: Linux -> Dateiname setzen
         if: runner.os == 'Linux'
         run: |
