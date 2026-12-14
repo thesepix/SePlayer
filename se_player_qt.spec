@@ -1,0 +1,48 @@
+# -*- mode: python ; coding: utf-8 -*-
+# PyInstaller-Spec für den Qt-Prototyp (Branch wip/qt):
+#   pip install -r requirements-qt.txt -r requirements-build.txt
+#   pyinstaller se_player_qt.spec --noconfirm --clean   -> dist/SePlayer-Qt(.exe)
+# Bewusst KEIN eigenes app.manifest (siehe HANDOVER §3b, SxS-Fehler 14001).
+
+EXCLUDES = [
+    "tkinter", "pygame", "pystray", "PIL", "imageio_ffmpeg",
+    "PySide6.QtWebEngineCore", "PySide6.QtWebEngineWidgets", "PySide6.QtWebEngineQuick",
+    "PySide6.Qt3DCore", "PySide6.Qt3DRender", "PySide6.Qt3DExtras", "PySide6.Qt3DInput",
+    "PySide6.QtQuick", "PySide6.QtQuick3D", "PySide6.QtQml", "PySide6.QtQuickWidgets",
+    "PySide6.QtCharts", "PySide6.QtDataVisualization", "PySide6.QtGraphs",
+    "PySide6.QtPdf", "PySide6.QtPdfWidgets", "PySide6.QtSql", "PySide6.QtTest",
+    "PySide6.QtDesigner", "PySide6.QtHelp", "PySide6.QtBluetooth", "PySide6.QtPositioning",
+    "PySide6.QtLocation", "PySide6.QtSensors", "PySide6.QtSerialPort", "PySide6.QtRemoteObjects",
+    "PySide6.QtScxml", "PySide6.QtTextToSpeech", "PySide6.QtSpatialAudio", "PySide6.QtHttpServer",
+    "PySide6.QtWebSockets", "PySide6.QtWebChannel", "PySide6.QtOpenGL", "PySide6.QtOpenGLWidgets",
+]
+
+a = Analysis(
+    ["se_player_qt.py"],
+    pathex=[],
+    binaries=[],
+    datas=[("seplayer/assets/icon.png", "seplayer/assets"),
+           ("seplayer/assets/icon_dark.png", "seplayer/assets")],
+    hiddenimports=["PySide6.QtMultimedia"],
+    excludes=EXCLUDES,
+    noarchive=False,
+)
+pyz = PYZ(a.pure)
+
+exe = EXE(
+    pyz,
+    a.scripts,
+    a.binaries,
+    a.datas,
+    [],
+    name="SePlayer-Qt",
+    debug=False,
+    strip=False,
+    upx=False,
+    console=False,
+    icon="seplayer/assets/icon.ico",
+)
+
+import sys
+if sys.platform == "darwin":
+    app = BUNDLE(exe, name="SePlayer-Qt.app", icon=None, bundle_identifier="net.seplayer.qt")
