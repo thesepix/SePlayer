@@ -10,10 +10,23 @@ import wave
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 os.environ.setdefault("SDL_VIDEODRIVER", "dummy")
+os.environ.setdefault("SDL_AUDIODRIVER", "dummy")  # Tests spielen nichts hörbar ab
+os.environ["SEPLAYER_NO_TRAY"] = "1"  # keine Tray-Icons pro Test-App
+# Eigenes Konfig-Verzeichnis für ALLE Tests — XDG_CONFIG_HOME wirkt unter Windows/macOS nicht,
+# dort haben die GUI-Tests sonst die echte state.json des Nutzers überschrieben.
+os.environ["SEPLAYER_CONFIG_DIR"] = tempfile.mkdtemp(prefix="seplayer_testcfg_")
+
+
+class _FreshConfig:
+    """Jeder Test startet mit leerem Konfig-Verzeichnis (kein last_folder/Autoload aus Vortests)."""
+
+    def setUp(self):
+        os.environ["SEPLAYER_CONFIG_DIR"] = tempfile.mkdtemp(prefix="seplayer_testcfg_")
 
 
 def _tk_available():
-    if not os.environ.get("DISPLAY"):
+    # Windows/macOS brauchen kein DISPLAY; Linux headless nur mit Xvfb (tests/README.md)
+    if sys.platform.startswith("linux") and not os.environ.get("DISPLAY"):
         return False
     try:
         import tkinter  # noqa: F401
@@ -32,7 +45,7 @@ def _make_wav(path):
 
 
 @unittest.skipUnless(_tk_available(), "braucht DISPLAY + tkinter (Xvfb siehe tests/README.md)")
-class TestTreeTypeahead(unittest.TestCase):
+class TestTreeTypeahead(_FreshConfig, unittest.TestCase):
     def test_typeahead_jumps_to_sibling(self):
         import tkinter as tk
         from seplayer.gui import SePlayerApp
@@ -58,6 +71,9 @@ class TestTreeTypeahead(unittest.TestCase):
                     app.tree.selection_set(fk)
                     app.tree.focus(fk)
                     app._mark_panel_tree(None)
+                    # Windows-Tk leitet Tastendrücke an das Fenster mit Fokus: Fokus explizit setzen
+                    root.focus_force()
+                    app.tree.focus_set()
                     root.update()
                     app.tree.event_generate("<KeyPress>", keysym="r")
                     root.update()
@@ -128,7 +144,7 @@ class TestTreeTypeahead(unittest.TestCase):
 
 
 @unittest.skipUnless(_tk_available(), "braucht DISPLAY + tkinter (Xvfb siehe tests/README.md)")
-class TestAlleAndFilter(unittest.TestCase):
+class TestAlleAndFilter(_FreshConfig, unittest.TestCase):
     def test_alle_node_exists_and_loads_recursively(self):
         import tkinter as tk
         from seplayer.gui import SePlayerApp
@@ -227,11 +243,11 @@ class TestAlleAndFilter(unittest.TestCase):
 
 
 @unittest.skipUnless(_tk_available(), "braucht DISPLAY + tkinter (Xvfb siehe tests/README.md)")
-class TestV136Features(unittest.TestCase):
+class TestV136Features(_FreshConfig, unittest.TestCase):
     def _make_app(self):
         import tkinter as tk
         from seplayer.gui import SePlayerApp
-        os.environ["XDG_CONFIG_HOME"] = tempfile.mkdtemp(prefix="seplayer_cfg_")
+        os.environ["SEPLAYER_CONFIG_DIR"] = tempfile.mkdtemp(prefix="seplayer_cfg_")
         root = tk.Tk()
         app = SePlayerApp(root)
         root.update()
@@ -266,10 +282,12 @@ class TestV136Features(unittest.TestCase):
                     app.tree.selection_set(fk)
                     app.tree.focus(fk)
                     app._mark_panel_tree(None)
+                    root.focus_force()
+                    app.tree.focus_set()
                     root.update()
                     app.tree.event_generate("<KeyPress>", keysym="r")
                     root.update()
-                    sel = app.tree.selection()
+                    sel =app.tree.selection()
                     done["sel"] = [app.tree.item(x, "text") for x in sel]
                     done["open"] = [app.tree.item(x, "open") for x in sel]
                 finally:
@@ -339,13 +357,13 @@ class _FakeEv:
 
 
 @unittest.skipUnless(_tk_available(), "braucht DISPLAY + tkinter (Xvfb siehe tests/README.md)")
-class TestV137Features(unittest.TestCase):
+class TestV137Features(_FreshConfig, unittest.TestCase):
     def _make_app(self):
         import tkinter as tk
         from seplayer.gui import SePlayerApp
         # frisches Config-Dir pro App, damit persistierter Zustand (toolbar_visible etc.)
         # nicht zwischen Tests/läufen durchschlägt
-        os.environ["XDG_CONFIG_HOME"] = tempfile.mkdtemp(prefix="seplayer_cfg_")
+        os.environ["SEPLAYER_CONFIG_DIR"] = tempfile.mkdtemp(prefix="seplayer_cfg_")
         root = tk.Tk()
         app = SePlayerApp(root)
         root.update()
@@ -477,11 +495,11 @@ class TestV137Features(unittest.TestCase):
 
 
 @unittest.skipUnless(_tk_available(), "braucht DISPLAY + tkinter (Xvfb siehe tests/README.md)")
-class TestV140Features(unittest.TestCase):
+class TestV140Features(_FreshConfig, unittest.TestCase):
     def _make_app(self):
         import tkinter as tk
         from seplayer.gui import SePlayerApp
-        os.environ["XDG_CONFIG_HOME"] = tempfile.mkdtemp(prefix="seplayer_cfg_")
+        os.environ["SEPLAYER_CONFIG_DIR"] = tempfile.mkdtemp(prefix="seplayer_cfg_")
         root = tk.Tk()
         app = SePlayerApp(root)
         root.update()
@@ -519,11 +537,11 @@ class TestV140Features(unittest.TestCase):
             root.destroy()
 
 @unittest.skipUnless(_tk_available(), "braucht DISPLAY + tkinter (Xvfb siehe tests/README.md)")
-class TestV141Resume(unittest.TestCase):
+class TestV141Resume(_FreshConfig, unittest.TestCase):
     def _make_app(self):
         import tkinter as tk
         from seplayer.gui import SePlayerApp
-        os.environ["XDG_CONFIG_HOME"] = tempfile.mkdtemp(prefix="seplayer_cfg_")
+        os.environ["SEPLAYER_CONFIG_DIR"] = tempfile.mkdtemp(prefix="seplayer_cfg_")
         root = tk.Tk()
         app = SePlayerApp(root)
         root.update()
@@ -551,6 +569,58 @@ class TestV141Resume(unittest.TestCase):
         finally:
             root.destroy()
             shutil.rmtree(base, ignore_errors=True)
+
+    def test_resume_position_at_end_restarts_track(self):
+        """v1.3.53: gespeicherte Position am Track-Ende -> von vorn statt Sprung zum nächsten Titel."""
+        base = tempfile.mkdtemp(prefix="seplayer_resume_end_")
+        wav = os.path.join(base, "Resume Song.wav")
+        _make_wav(wav)
+        root, app = self._make_app()
+        try:
+            app._state["last_track"] = wav
+            app._state["last_position"] = 999.0
+            app._state["last_playing"] = False
+            app.load_folder(base)
+            root.update()
+            app._resume_last()
+            self.assertEqual(app.current_index, 0)
+            if app.engine.available:
+                self.assertLess(app.engine.position(), 0.5)
+        finally:
+            root.destroy()
+            shutil.rmtree(base, ignore_errors=True)
+
+    def test_key_dedupe_keeps_fast_repeats(self):
+        """v1.3.53: gleicher Tastendruck über mehrere Bindings zählt einmal, zwei schnelle
+        echte Drücke desselben Buchstabens zählen zweimal (vorher 150-ms-Sperre)."""
+        root, app = self._make_app()
+        calls = []
+        try:
+            app._global_key_body = lambda ev: calls.append(ev.keysym)
+
+            def ev(t, serial):
+                e = _FakeEv(time=t)
+                e.serial, e.char, e.keysym = serial, "r", "r"
+                return e
+            app._on_global_key(ev(1000, 5))
+            app._on_global_key(ev(1000, 5))   # gleicher Druck, anderes Binding
+            app._on_global_key(ev(1040, 6))   # zweiter echter Druck 40 ms später
+            self.assertEqual(calls, ["r", "r"])
+        finally:
+            root.destroy()
+
+    def test_close_stops_tray(self):
+        """v1.3.53: Beenden entfernt das Tray-Icon (kein Geister-Icon unter Windows)."""
+        root, app = self._make_app()
+
+        class _Tray:
+            stopped = False
+
+            def stop(self):
+                _Tray.stopped = True
+        app.tray = _Tray()
+        app._on_close()
+        self.assertTrue(_Tray.stopped)
 
     def test_sort_persisted(self):
         """Sortierspalte/-richtung landen in state.json und werden beim Start geladen."""
@@ -606,6 +676,20 @@ class TestV141Resume(unittest.TestCase):
         from seplayer import theme
         root, app = self._make_app()
         old_flag = theme._titlebar_applied
+        if sys.platform == "win32":
+            # echtes Windows: darf nicht crashen; nach dem Mappen muss DWM S_OK liefern
+            try:
+                theme._titlebar_applied = None
+                root.deiconify()
+                root.update()
+                theme._apply_titlebar(root, True)
+                self.assertTrue(theme._titlebar_applied)
+                theme._apply_titlebar(root, False)
+                self.assertFalse(theme._titlebar_applied)
+            finally:
+                theme._titlebar_applied = old_flag
+                root.destroy()
+            return
         try:
             theme._apply_titlebar(root, True)  # Linux: sofortiger Return
             self.assertIsNone(theme._titlebar_applied)
@@ -620,14 +704,14 @@ class TestV141Resume(unittest.TestCase):
 
 
 @unittest.skipUnless(_tk_available(), "braucht DISPLAY + tkinter (Xvfb siehe tests/README.md)")
-class TestV151ResumeStartup(unittest.TestCase):
+class TestV151ResumeStartup(_FreshConfig, unittest.TestCase):
     def test_resume_via_startup_flow(self):
         """Kompletter Start-Flow: autoload_last (250 ms) + _resume_last (700 ms) stellt Track wieder her."""
         import tkinter as tk
         base = tempfile.mkdtemp(prefix="seplayer_startup_")
         wav = os.path.join(base, "Startup Song.wav")
         _make_wav(wav)
-        os.environ["XDG_CONFIG_HOME"] = tempfile.mkdtemp(prefix="seplayer_cfg_")
+        os.environ["SEPLAYER_CONFIG_DIR"] = tempfile.mkdtemp(prefix="seplayer_cfg_")
         # State VOR dem App-Start setzen (wie nach einem echten Beenden gespeichert)
         import json
         from seplayer import state as statelib

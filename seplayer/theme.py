@@ -46,73 +46,137 @@ def _apply_titlebar(root, dark, tries=0):
                 pass
 
     try:
-        import ctypes
-        frame = root.wm_frame()
-        if not frame:
+        hwnd = _toplevel_hwnd(root)
+        if not hwnd:
             retry()
             return
-        try:
-            hwnd = int(frame, 16) if str(frame).lower().startswith("0x") else int(frame)
-        except ValueError:
-            hwnd = int(root.winfo_id(), 16)
-        # uxtheme Dark-Mode-API (Win10 2004+), sonst ignoriert Windows DWM-Attr 20 teils:
-        # 135 = AllowDarkModeForApp, 133 = AllowDarkModeForWindow, 104 = RefreshImmersiveColorPolicyState
-        try:
-            def _ux(ordinal, restype, argtypes):
-                proto = ctypes.WINFUNCTYPE(restype, *argtypes)
-                return proto((f"#{ordinal}", ctypes.windll.uxtheme))
-            try:
-                _ux(135, ctypes.c_int, [ctypes.c_bool])(True)
-            except Exception:
-                pass
-            try:
-                _ux(133, ctypes.c_int, [ctypes.c_void_p, ctypes.c_bool])(hwnd, True)
-            except Exception:
-                pass
-            try:
-                _ux(104, None, [])()
-            except Exception:
-                pass
-        except Exception:
-            pass
-        # Win11 22H2+: SetWindowTheme("DarkMode_Explorer") färbt den Rahmen dunkel —
-        # funktioniert auch OHNE Manifest-darkMode (dokumentierter Runtime-Workaround)
-        try:
-            ctypes.windll.uxtheme.SetWindowTheme(hwnd, ctypes.c_wchar_p("DarkMode_Explorer"), None)
-        except Exception:
-            pass
-        try:
-            _ux(139, ctypes.c_int, [ctypes.c_int])(1 if dark else 0)  # SetPreferredAppMode
-        except Exception:
-            pass
-        val = ctypes.c_int(1 if dark else 0)
-        ok = False
-        for attr in (20, 19):  # USE_IMMERSIVE_DARK_MODE (Win10 2004+/Win11 bzw. älterer Fallback)
-            try:
-                hr = ctypes.windll.dwmapi.DwmSetWindowAttribute(hwnd, attr, ctypes.byref(val),
-                                                                 ctypes.sizeof(val))
-                if hr == 0:
-                    ok = True
-            except Exception:
-                pass
-        # Win11 (22H2+): Caption (35), Text (36) UND Rahmen/Border (34) passend färben.
-        # Ohne Attr 34 blieb direkt unter der Titelleiste eine hellgraue 1-px-Linie stehen
-        # (Nutzer-Feedback v1.3.42). 0xFFFFFFFF = System-Default (für Hell-Modus zum Zurücksetzen).
-        cap = ctypes.c_uint32(0x002B2B2B if dark else 0xFFFFFFFF)
-        txt = ctypes.c_uint32(0x00E8E8E8 if dark else 0x00000000)
-        border = ctypes.c_uint32(0x002B2B2B if dark else 0xFFFFFFFF)
-        for attr, v in ((35, ctypes.byref(cap)), (36, ctypes.byref(txt)), (34, ctypes.byref(border))):
-            try:
-                ctypes.windll.dwmapi.DwmSetWindowAttribute(hwnd, attr, v,
-                                                            ctypes.sizeof(ctypes.c_int(1)))
-            except Exception:
-                pass
-        if ok:
+        if _set_window_dark(hwnd, dark):
             _titlebar_applied = bool(dark)
         else:
             retry()
     except Exception:
         retry()
+
+
+def _toplevel_hwnd(win):
+    """HWND des echten Windows-Rahmenfensters eines Tk-Fensters (0, wenn noch nicht gemappt).
+
+    winfo_id() liefert das innere Tk-Child-Fenster; DWM-Attribute wirken nur auf das
+    Rahmenfenster darüber -> GetParent. wm_frame() ist der Fallback."""
+    import ctypes
+    try:
+        win.update_idletasks()
+    except Exception:
+        pass
+    hwnd = 0
+    try:
+        hwnd = ctypes.windll.user32.GetParent(win.winfo_id()) or 0
+    except Exception:
+        hwnd = 0
+    if not hwnd:
+        try:
+            frame = str(win.wm_frame() or "")
+            hwnd = int(frame, 16) if frame.lower().startswith("0x") else int(frame or 0)
+        except (ValueError, Exception):
+            hwnd = 0
+    return hwnd
+
+
+def _uxtheme_ordinal(ordinal, restype, argtypes):
+    import ctypes
+    proto = ctypes.WINFUNCTYPE(restype, *argtypes)
+    return proto((ordinal, ctypes.windll.uxtheme))
+
+
+def _set_window_dark(hwnd, dark):
+    """Dark/Light für ein Rahmenfenster setzen und den Fensterrahmen sofort neu zeichnen.
+    Rückgabe True, wenn DWM das Attribut akzeptiert hat (HRESULT == S_OK).
+
+    v1.3.53-Fixes gegenüber v1.3.51/52:
+    - uxtheme-Ordinal 135 ist seit Win10 1903 SetPreferredAppMode(int) (2 = ForceDark,
+      3 = ForceLight) — vorher wurde fälschlich 139 (= IsDarkModeAllowedForApp, nur eine Abfrage)
+      als SetPreferredAppMode aufgerufen, also wirkungslos.
+    - SetWindowTheme("DarkMode_Explorer") wurde auch im Hell-Modus gesetzt -> jetzt nur bei dark.
+    - Hauptursache „bleibt grau bis zum Fokuswechsel": Windows zeichnet den Nicht-Client-Bereich
+      nach DwmSetWindowAttribute nicht selbst neu. Jetzt SetWindowPos(SWP_FRAMECHANGED) +
+      WM_NCACTIVATE-Toggle, damit die Titelleiste sofort umgefärbt wird."""
+    import ctypes
+    from ctypes import wintypes
+    try:
+        _uxtheme_ordinal(135, ctypes.c_int, [ctypes.c_int])(2 if dark else 3)  # SetPreferredAppMode
+    except Exception:
+        pass
+    try:
+        _uxtheme_ordinal(133, ctypes.c_bool, [wintypes.HWND, ctypes.c_bool])(hwnd, bool(dark))
+    except Exception:
+        pass
+    try:
+        _uxtheme_ordinal(104, None, [])()  # RefreshImmersiveColorPolicyState
+    except Exception:
+        pass
+    try:
+        ctypes.windll.uxtheme.SetWindowTheme(
+            wintypes.HWND(hwnd), ctypes.c_wchar_p("DarkMode_Explorer") if dark else None, None)
+    except Exception:
+        pass
+    dwm = ctypes.windll.dwmapi.DwmSetWindowAttribute
+    val = ctypes.c_int(1 if dark else 0)
+    ok = False
+    for attr in (20, 19):  # USE_IMMERSIVE_DARK_MODE (Win10 2004+/Win11, davor 19)
+        try:
+            if dwm(wintypes.HWND(hwnd), attr, ctypes.byref(val), ctypes.sizeof(val)) == 0:
+                ok = True
+                break
+        except Exception:
+            pass
+    # Win11 22H2+: Caption (35), Text (36), Rahmen (34). 0xFFFFFFFF = DWMWA_COLOR_DEFAULT.
+    default = 0xFFFFFFFF
+    for attr, color in ((35, 0x002B2B2B if dark else default),
+                        (36, 0x00E8E8E8 if dark else default),
+                        (34, 0x002B2B2B if dark else default)):
+        c = ctypes.c_uint32(color)
+        try:
+            dwm(wintypes.HWND(hwnd), attr, ctypes.byref(c), ctypes.sizeof(c))
+        except Exception:
+            pass
+    _repaint_frame(hwnd)
+    return ok
+
+
+def _repaint_frame(hwnd):
+    """Nicht-Client-Bereich (Titelleiste/Rahmen) sofort neu zeichnen lassen."""
+    import ctypes
+    from ctypes import wintypes
+    user32 = ctypes.windll.user32
+    SWP = 0x0001 | 0x0002 | 0x0004 | 0x0010 | 0x0020  # NOSIZE|NOMOVE|NOZORDER|NOACTIVATE|FRAMECHANGED
+    try:
+        user32.SetWindowPos(wintypes.HWND(hwnd), None, 0, 0, 0, 0, SWP)
+    except Exception:
+        pass
+    try:
+        # Win10 färbt die Caption erst beim nächsten (De-)Aktivieren um -> einmal simulieren
+        active = user32.GetForegroundWindow() == hwnd
+        user32.SendMessageW(wintypes.HWND(hwnd), 0x0086, not active, 0)  # WM_NCACTIVATE
+        user32.SendMessageW(wintypes.HWND(hwnd), 0x0086, active, 0)
+    except Exception:
+        pass
+
+
+def apply_titlebar_window(win, tries=0):
+    """Titelleiste eines Dialogs (Toplevel) passend zum aktuellen Theme färben (nur Windows)."""
+    if sys.platform != "win32":
+        return
+    try:
+        hwnd = _toplevel_hwnd(win)
+        if hwnd and _set_window_dark(hwnd, CURRENT == "dark"):
+            return
+    except Exception:
+        pass
+    if tries < 20:
+        try:
+            win.after(100, lambda: apply_titlebar_window(win, tries + 1))
+        except Exception:
+            pass
 
 
 def _dark_titlebar_windows(root, tries=0):
@@ -162,10 +226,12 @@ def apply(root, name="light"):
                         troughcolor=p["trough"], arrowcolor=p["fg"], bordercolor=p["border"])
         style.map(f"{orient}.TScrollbar", background=[("active", p["select_bg"])])
     _apply_titlebar(root, CURRENT == "dark")
-    try:
-        root.bind("<Map>", lambda _e: _apply_titlebar(root, CURRENT == "dark"), add="+")
-    except Exception:
-        pass
+    if not getattr(root, "_seplayer_map_bound", False):  # nur einmal binden (apply läuft bei jedem Theme-Wechsel)
+        try:
+            root.bind("<Map>", lambda _e: _apply_titlebar(root, CURRENT == "dark"), add="+")
+            root._seplayer_map_bound = True
+        except Exception:
+            pass
 
 
 def style_tk_widget(w):
@@ -202,4 +268,8 @@ def style_toplevel(top):
     try:
         top.configure(bg=palette()["bg"])
     except tk.TclError:
+        pass
+    try:
+        top.after(10, lambda: apply_titlebar_window(top))  # Dialoge bekommen dieselbe Titelleiste
+    except Exception:
         pass

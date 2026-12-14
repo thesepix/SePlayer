@@ -1,6 +1,6 @@
 # SePlayer — Handover / Kontext für die nächste KI
 
-**Repo:** `thesepix/SePlayer` (**PUBLIC** — alles inkl. dieser Datei ist öffentlich sichtbar) · **Aktueller Stand:** `v1.3.33` (Tag + Release vorhanden, CI grün)
+**Repo:** `thesepix/SePlayer` (**PUBLIC** — alles inkl. dieser Datei ist öffentlich sichtbar) · **Aktueller Stand:** `v1.3.53` (Version steht maßgeblich in `seplayer/__init__.py`)
 **Projekt:** privater Desktop-Musikplayer (MediaMonkey-artig) für Windows/macOS/Linux.
 **Nutzer:** deutschsprachig, testet primär auf einem Windows-PC, auch Mac. Mag robuste Datei-Sperr-Behandlung
 (Umbenennen/Beschreiben während der Wiedergabe), versionierte Binaries (nie „welche Version teste ich gerade?"),ärgert sich über CI-Benachrichtigungs-Mails und über das Testen staler Exes.
@@ -45,20 +45,18 @@
 
 ## 3a. Aktueller Arbeitsstand (vor jeder Aufgabe ausfüllen, nach jedem Teilschritt aktualisieren)
 
-**Aktuelle Aufgabe:** v1.3.52 — Revert des v1.3.51-Stern-Grafik-Experiments (brach Klick-Setzen/Spalten-Drag/Dialog): Bewertung wieder normale Text-Spalte, Standard-Schrift, Hitbox an gemessener Textbreite. Übergabe-Doku für andere KI: `PROJECT_SUMMARY.md` (neu).
-- 29/29 Tests headless grün.
- — Sterne NUR in der Liste größer (eigene Grafik in Spalte #0, Rest der GUI Standard-Schrift zurück); Resume mit Retry (`_resume_last_retry`, bis 20×500 ms); Titelleiste zusätzlich SetWindowTheme("DarkMode_Explorer")+SetPreferredAppMode(139) runtime (erledigt, siehe CHANGELOG).
-- Sterne: `_make_star_images()` (PIL-Vektorsterne, 6 Bilder), Spalte #0 via show="tree headings", Hitbox `_stars_from_x` an fester Bildbreite `_star_img_w()`.
-- Resume: `_resume_last` returnt True/False, `_resume_last_retry` retried; Startup-Flow-Test deckt autoload+resume ab.
-- Titelleiste runtime-only (Manifest-Ansatz wegen SxS draußen): uxtheme 133/135/139/104 + SetWindowTheme DarkMode_Explorer + DWM 20/19/34/35/36, HRESULT==S_OK + Retry + _tick-Polling + <Map>.
-- 29/29 Tests headless grün.
- — HOTFIX: exe v1.3.44–48 startet nicht (SxS) → custom Manifest raus, Default-Manifest zurück, CI-Guard parst RT_MANIFEST; Dark-Mode nur noch runtime (uxtheme+DWM).
- — CI-Robustheit fertig: macOS-Job `build-macos` (job-level if, github-only!) läuft nicht bei main-push → keine Runner-Kollision mehr, Tag-Runs liefern exe+dmg+linux; Cleanup behält neueste 3 Releases. Nächster Schritt: Release v1.3.48 prüfen (dmg da?).
- — CI-Robustheit: macOS-Leg wird bei main-Push uebersprungen (Runner-Kollision mit Tag-Run hatte macOS-Jobs gecancelt -> Release ohne dmg), Cleanup behaelt neueste 3 Releases (erledigt, siehe CHANGELOG).
-- build.yml: matrix-Eintrag macOS hat `skip_on_main_push: true`, Job-`if` wertet das pro Leg aus; Releases nur bei Tags. Cleanup: `.[3:]` statt nur aktuelles Tag.
-- 28/28 Tests headless grün.
-- Titelleiste: `theme._apply_titlebar(root, dark)` mit `_titlebar_applied`-Flag, Retry 60×250 ms + `<Map>`-Binding; Hell↔Dunkel schaltet aktiv um. `_dark_titlebar_windows` bleibt als Wrapper (Tests).
-- „Alle" + Live-Suchfeld funktionieren laut Nutzer bereits (Log: `Alle geladen: 248 Titel`).
+**Stand v1.3.53 (erledigt):** Titelleiste (Rahmen-Neuzeichnen via `SWP_FRAMECHANGED` + `WM_NCACTIVATE`,
+richtiges Ordinal 135 = `SetPreferredAppMode`, Dialoge mit), Tray-Stop beim Beenden, Resume am Track-Ende,
+Type-Ahead-Dedupe über `event.time`, Tests laufen unter Windows (32/32). Details: CHANGELOG.
+
+**Nächste Aufgabe:** Qt-Prototyp (PySide6) auf Branch `wip/qt` — siehe §7.
+
+Technik-Kurzreferenz (aktueller Code):
+- Titelleiste: `theme._apply_titlebar(root, dark)` (Root, `_titlebar_applied`-Flag, Retry + `_tick`-Polling + einmaliges `<Map>`),
+  `theme.apply_titlebar_window(top)` für Dialoge (aus `style_toplevel`), Kern: `_set_window_dark(hwnd, dark)` + `_repaint_frame(hwnd)`.
+- Resume: `_resume_last` gibt True/False zurück, `_resume_last_retry` wiederholt bis 20×500 ms; Startup-Flow-Test deckt autoload+resume ab.
+- Bewertung: normale Text-Spalte, Hitbox `_stars_from_x` an gemessener Textbreite.
+- Test-Isolation: `SEPLAYER_CONFIG_DIR` (überschreibt das Konfig-Verzeichnis), `SEPLAYER_NO_TRAY`.
 
 ## 3b. Versucht und gescheitert (nicht wiederholen)
 
@@ -72,28 +70,31 @@
 - Custom app.manifest in die Windows-exe einbetten (v1.3.44, `manifest=` im spec): exe startet NICHT mehr — Win32-Fehler 14001 „side-by-side configuration is incorrect“ (SxS/Activation Context kaputt). Seit v1.3.49 wieder Default-Manifest; CI-Windows-Job parst RT_MANIFEST als Guard. Dark-Mode-Titelleiste nur noch Laufzeit (uxtheme 133/135/104 + DWM 20/19/34/35/36).
 - EQ-Visualizer (v1.3.40, ffmpeg→Goertzel auf Canvas): zu groß/langsam, Performance-Killer → in v1.3.41 wieder entfernt. Nicht wieder so umsetzen; falls gewünscht: klein (≤30 px), throttled, optional per Schalter.
 - v1.3.9-Type-Ahead ging durch Sandbox-Wipe verloren → immer in einem Schritt committen.
+- Stern-Grafik als Baumspalte #0 (v1.3.51): brach Klick-Setzen (Region „tree“ statt „cell“), Spalten-Drag und Spalten-Dialog → v1.3.52 revertiert.
+- 150-ms-Zeichensperre gegen doppelte Tastenverarbeitung (bis v1.3.52): verschluckte echte schnelle Wiederholungen → v1.3.53 Dedupe über `event.time`.
+- GUI-Tests nur über `XDG_CONFIG_HOME` isoliert: wirkt unter Windows nicht → Tests überschrieben die echte `state.json` des Nutzers. Seit v1.3.53 `SEPLAYER_CONFIG_DIR`. **Nie Tests gegen das echte Konfig-Verzeichnis laufen lassen.**
 
 ## 3c. Letzter bekannt guter Stand
 
-- **v1.3.45** (Tag + Release, CI prüfen — macOS-Leg sollte jetzt allein laufen und dmg liefern); vorher: v1.3.44 (`f221b9c`). Zurückgehen: `git checkout v1.3.45`.
-- OFFEN user-seitig: v1.3.41-macOS-Job in Actions per Web-UI „Re-run failed jobs“ neu starten (dmg fehlt im Release v1.3.41).
+- **v1.3.52** (Tag + Release mit exe/dmg/linux, CI grün). Zurückgehen: `git checkout v1.3.52`.
+- Release v1.3.49 hat keine exe (CI-Bug, in v1.3.50 gefixt) — ignorieren.
 
 ## 4. Prozess-Regeln (allgemeingültig — funktionieren mit jedem Werkzeug)
 
 1. Kleine, häufige Commits; **main bleibt immer lauffähig** — Unfertiges auf Branch `wip/<thema>`.
-2. Vor jedem Commit nur: **`python3 tools/check.py`** (py_compile + AST + Workflow-YAML + Unit-Tests; GUI-Test nur mit DISPLAY, sonst skip — Rezept in `tests/README.md`).
+2. Vor jedem Commit nur: **`python3 tools/check.py`** (py_compile + AST + Workflow-YAML + Unit-Tests; GUI-Tests laufen unter Windows/macOS direkt, unter Linux nur mit DISPLAY — Rezept in `tests/README.md`).
 3. Patch per grep im File verifizieren (nicht blind vertrauen).
 4. Version bumpen in `seplayer/__init__.py`; Commit `vX.Y.Z: …` auf Deutsch; push `main`; `git tag vX.Y.Z && git push origin vX.Y.Z`. **Nie Tags löschen/re-pushen.** Nie neue Repos anlegen.
 5. CI baut automatisch bei jedem Push auf `main` und jedem Tag `v*`; prüfen mit den Befehlen in §8.
 6. Offene Punkte/Bugs zusätzlich als **GitHub-Issues** tracken (brauchen Schreibzugriff) — in HANDOVER.md nur verlinken.
 7. Requirements sind gepinnt (`requirements.txt`, `requirements-build.txt`), Python-Version in `.python-version`.
 
-### Umgebungsnotizen (nur diese eine Sandbox-Umgebung — NICHT allgemeingültig; keine Credentials in öffentlichen Dateien)
+### Umgebungsnotizen (keine Credentials in öffentlichen Dateien)
 
-- Diese Sandbox wischt `/workspace` zwischen Nachrichten → immer zuerst `git fetch -q origin && git reset -q --hard origin/main`; Patch + `tools/check.py` + Commit + Push in **einem** bash-Kommando.
-- Push aus dieser Sandbox nur mit lokal hinterlegten Git-Credentials; das Umgebungs-Token erlaubt **keine mutierenden REST-Aufrufe** (Issues/PRs/Visibility/Merges gehen darüber nicht) und curl ist blockiert.
+- Frühere Bearbeitung lief in einer Linux-Sandbox, die das Arbeitsverzeichnis zwischen Nachrichten löschte und keine mutierenden REST-Aufrufe erlaubte. Falls man wieder in so einer Umgebung arbeitet: vor jedem Schritt `git fetch && git reset --hard origin/main`, Patch + Check + Commit + Push in einem Kommando.
+- Seit v1.3.53 wird auch direkt auf dem Windows-PC des Nutzers entwickelt und getestet (Python 3.12, GUI-Tests ohne Xvfb).
 
-## 5. GELÖST in v1.3.35: Type-Ahead auf Windows (Root Cause: dauerhaft gesetztes Alt/Mod1-Bit 0x8 in event.state)
+## 5. GELÖST in v1.3.35 (+ v1.3.53 Dedupe-Fix): Type-Ahead auf Windows (Root Cause: dauerhaft gesetztes Alt/Mod1-Bit 0x8 in event.state)
 
 - **Erwartung (abgesprochen):** Ordner im Baum markiert (z. B. „Funckarma - Solid State (Fall version)"), Taste „r" tippen → Sprung zum nächsten Geschwister-Ordner mit „r" („RJELEVEN - The Remixes Vol.5 - in dispute"). Puffer erscheint im linken Rahmen-Titel als „Ordner „r“" (900 ms). Case-insensitiv.
 - **Stand:** In headless Xvfb-Simulation (echte App, echte tkinter 8.6, `event_generate`) mit exakt diesen Ordnernamen verifiziert: Klick Funckarma → „r" → landet auf RJELEVEN. Log: `key='r' focus=Tk state=0x0 -> typeahead buf` / `typeahead buf='r' start='Funckarma...' target='RJELEVEN...'`. Nutzer testete zuletzt **v1.3.31** (Screenshot-Titel) und sah „nichts passiert".
@@ -101,7 +102,7 @@
   `state=0x8`-Zeilen = Alt-Bit gesetzt (jetzt harmlos), `ignoriert: Textfeld` = Suchfeld/Inline-Editor aktiv (korrekt).
   `key='r' panel=tree -> typeahead buf`, `typeahead buf='r' start=... target=...`.
 - **Log interpretieren:** `key='r' ... -> typeahead buf` + `target=...` = Taste kommt an und Sprung wird berechnet; **keine `key=`-Zeilen** = Tastendruck erreicht die App nicht (Fokus/Stale-Exe); `ignoriert: ...` = Grund steht dabei (Dialog offen / Textfeld / Strg+Alt); `FEHLER in _on_global_key:` + Traceback = echter Fehler auf seinem System.
-- Bekannte Tk-Fallen (bereits adressiert): root-Binding wird von Treeview-Klassen-Binding gebrochen → deshalb bind_all + root + Widget-Bindings mit Serial-Dedupe; programmatisches `open=True` feuert kein `<<TreeviewOpen>>` → `_ensure_populated` lädt Kinder beim Auswählen/Öffnen nach.
+- Bekannte Tk-Fallen (bereits adressiert): root-Binding wird von Treeview-Klassen-Binding gebrochen → deshalb bind_all + root + Widget-Bindings mit Dedupe (seit v1.3.53 über `event.time`+Keysym, synthetisch über Serial); programmatisches `open=True` feuert kein `<<TreeviewOpen>>` → `_ensure_populated` lädt Kinder beim Auswählen/Öffnen nach.
 
 ## 6. Headless-Test-Rezept (Xvfb) — jetzt versioniert in `tests/README.md`
 
@@ -109,20 +110,22 @@ Massgeblich: `tests/README.md` + `tests/test_gui_typeahead.py` (+ `tools/check.p
 
 Ohne root: `apt-get -o Dir::State::Lists=/tmp/apt/lists -o Dir::Cache=/tmp/apt/cache -o Dir::State::status=/tmp/apt/state/status -o APT::Get::AllowUnauthenticated=true update` und `... install --download-only -y xvfb libtk8.6 libtcl8.6 fontconfig-config fonts-dejavu-core`, dann alle debs mit `dpkg -x` nach `/tmp/xroot`. Xvfb-Binary patchen (`/usr/bin\0` → `/tmp/x\0\0\0`, xkbcomp nach `/tmp/x/xkbcomp`), starten: `LD_LIBRARY_PATH=/tmp/xroot/usr/lib/x86_64-linux-gnu /tmp/Xvfb :99 -screen 0 1280x800x24 -ac -xkbdir /tmp/xroot/usr/share/X11/xkb &`. Test-App mit: `DISPLAY=:99 LD_LIBRARY_PATH=/tmp/xroot/usr/lib/x86_64-linux-gnu TCL_LIBRARY=/tmp/xroot/usr/share/tcltk/tcl8.6 TK_LIBRARY=/tmp/xroot/usr/share/tcltk/tk8.6 FONTCONFIG_FILE=/tmp/fonts.conf python3 test.py` (fonts.conf mit `<dir>/tmp/xroot/usr/share/fonts</dir>` + `<cachedir>/tmp/fccache</cachedir>`). Events simulieren via `widget.event_generate("<KeyPress>", keysym="r")` bzw. `event_generate("<Button-1>", x=.., y=..)` auf `tree.bbox(item)`. pygame lokal ohne Audio → `available=False`, stört nicht; pystray meckert ohne Tray („Failed to dock icon") — harmlos, wird in gui gecatcht.
 
-## 7. Weitere offene Punkte (zusätzlich als GitHub-Issues anlegen — Schreibzugriff nötig)
+## 7. Offene Punkte
 
-- [ ] Issue anlegen: „Type-Ahead im Ordnerbaum funktioniert auf Windows nicht“ (siehe §5; Log auswerten, sobald vorhanden)
-
-
-- Nutzer muss noch ~97 alte Actions-Artefakte manuell löschen (Sandbox-Token darf nicht): Repo → Settings → Actions → General → Retention **1 Tag** (wirkt rückwirkend). Alte Releases werden bereits automatisch gelöscht.
+- [ ] **Qt-Prototyp (PySide6)** auf Branch `wip/qt`: Ordnerbaum, Titelliste mit Sterne-Delegate, Wiedergabe, Dark Mode.
+  Grund: die Dauer-Baustellen (dunkle Titelleiste, größere Sterne nur in der Liste, Type-Ahead) sind tkinter-Grenzen.
+  `tags.py`, `util.py`, `organize`-Logik, `convert.py`, `state.py` bleiben wiederverwendbar.
+- [ ] Größere Sterne nur in der Liste: unter tkinter nicht sauber machbar (s. §3b) — mit Qt per Delegate.
+- [ ] Dunkle Titelleiste v1.3.53 auf dem Windows-PC des Nutzers bestätigen lassen.
+- Nutzer-seitig (Web-UI): Actions-Artefakt-Retention auf 1 Tag stellen (Repo → Settings → Actions → General).
 - „Titel aus Dateiname übernehmen" (v1.3.29) ist genau dafür gedacht, die durch den Pre-v1.3.20-Multi-Edit-Bug überschriebenen Titel zu reparieren: alle Tracks markieren → Rechtsklick → „Titel aus Dateiname übernehmen".
 - macOS: erster Start nach Download einmalig Rechtsklick→Öffnen (ad-hoc signiert, nicht notarisiert). Linux: Tray braucht AppIndicator.
-- Immer dem Nutzer sagen: Version im **Dateinamen UND Fenstertitel** prüfen (z. B. „SePlayer 1.3.33“), nie alte Exe testen.
+- Immer dem Nutzer sagen: Version im **Dateinamen UND Fenstertitel** prüfen (z. B. „SePlayer 1.3.53“), nie alte Exe testen.
 
 ## 8. CI-/Release-Check (Copy&Paste)
 
 ```bash
 gh run list --repo thesepix/SePlayer --limit 2 --json databaseId,headBranch,status,conclusion
-gh api repos/thesepix/SePlayer/releases/tags/v1.3.33 --jq '"release \(.tag_name): " + ([.assets[].name]|join(", "))'
+gh api repos/thesepix/SePlayer/releases/tags/v1.3.53 --jq '"release \(.tag_name): " + ([.assets[].name]|join(", "))'
 ```
 Release-URL-Muster: https://github.com/thesepix/SePlayer/releases/tag/vX.Y.Z

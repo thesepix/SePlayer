@@ -1,4 +1,4 @@
-# SePlayer — Projekt-Zusammenfassung & Übergabe (Stand: v1.3.52)
+# SePlayer — Projekt-Zusammenfassung & Übergabe (Stand: v1.3.53)
 
 Diese Datei ist die **Einstiegs-Dokumentation für eine andere KI**, die hier weiterarbeiten soll.
 Details/aktuelle To-dos stehen in `HANDOVER.md`, Historie in `CHANGELOG.md`, Features in `README.md`.
@@ -22,8 +22,9 @@ manuelles Mergen und Bugs, die über Releases persistieren. GUI soll „sauber a
 - `seplayer/`: `gui.py` (App), `audio.py` (PlaybackEngine, `free_file` für Rename-while-playing),
   `tags.py` (Rating in ALLE Felder: POPM/TXXX RATING MM/FLAC+OGG RATING, RATING WMP, FMPS_RATING; Cover APIC/PICTURE),
   `state.py` (state.json unter XDG config), `theme.py` (Hell/Dunkel + Windows-Titelleiste via DWM),
-  `organize.py`, `search.py`, `convert.py`, `util.py`, `preferences.py`, `tray.py`, `columns.py`.
-- Tests: `tests/` + `tools/check.py` (py_compile + YAML + unittest; GUI-Tests nur mit DISPLAY, Xvfb-Rezept in tests/README.md).
+  `organize.py`, `search.py`, `convert.py`, `util.py`, `preferences.py`, `tray.py`, `properties.py`.
+- Tests: `tests/` + `tools/check.py` (py_compile + YAML + unittest; GUI-Tests laufen unter Windows/macOS direkt,
+  unter Linux mit DISPLAY/Xvfb — Rezept in tests/README.md). Test-Isolation über `SEPLAYER_CONFIG_DIR` + `SEPLAYER_NO_TRAY`.
 - CI: `.github/workflows/build.yml` — Jobs `build` (win+linux Matrix) + `build-macos` (nur Tags/Dispatch,
   `if` mit github-only!). Release via softprops/action-gh-release; Cleanup behält neueste 3 Releases.
   Windows-Job prüft RT_MANIFEST der exe (`tools/check_manifest.py`, pefile).
@@ -44,16 +45,19 @@ manuelles Mergen und Bugs, die über Releases persistieren. GUI soll „sauber a
 - v1.3.51: Stern-Grafik-Experiment (Spalte #0) + Resume-Retry — **v1.3.51 hatte Regressionen** →
 - v1.3.52: **Revert** auf normale verschiebbare Bewertungs-Spalte (Text-Sterne, Standard-Schrift, Hitbox an
   gemessener Textbreite); Resume-Retry bleibt.
+- v1.3.53: Titelleiste (Rahmen-Neuzeichnen + richtiges uxtheme-Ordinal, Dialoge mit), Tray-Stop beim Beenden,
+  Resume am Track-Ende, Type-Ahead verschluckt keine schnellen Wiederholungen mehr; GUI-Tests laufen unter Windows
+  und fassen die echte state.json nicht mehr an.
 - Repo-Standards: HANDOVER.md, AGENTS.md, CONTRIBUTING.md, PR/Issue-Templates, .editorconfig, .gitignore,
   CHANGELOG.md, tools/check.py, tests/, gepinnte Requirements, README.
 
 ## 4. Bekannte Bugs / offene Punkte
-- **Windows-Titelleiste im Dark Mode:** runtime-only (ohne Manifest, wg. SxS). Auf manchen Win11-Builds
-  evtl. weiterhin grau — dann bleibt als Ausweg eine eigene Titelleiste (overrideredirect), nicht umgesetzt.
-  Auf macOS folgt die Titelleiste dem Systemmodus (nicht färbbar).
+- **Windows-Titelleiste im Dark Mode:** runtime-only (ohne Manifest, wg. SxS); v1.3.53 zeichnet den Rahmen
+  jetzt aktiv neu — Bestätigung auf dem PC des Nutzers steht aus. Auf macOS folgt die Titelleiste dem Systemmodus.
+- **Geplant:** Qt-Prototyp (PySide6) auf Branch `wip/qt`, weil Titelleiste/Sterne/Type-Ahead tkinter-Grenzen sind.
 - **Sterne in der Liste** sind Text in Standard-Schrift (User wollte die GUI nicht größer skaliert haben).
   Größer-only-stars via Zell-Image wurde versucht (v1.3.51) und revertiert (brach Klick-Setzen/Spalten-Drag/Dialog).
-- Release **v1.3.49** hat keine exe (CI-Pwsh-Hereredoc-Bug, in v1.3.50 gefixt) — ignorieren, v1.3.52 nehmen.
+- Release **v1.3.49** hat keine exe (CI-Pwsh-Hereredoc-Bug, in v1.3.50 gefixt) — ignorieren, neueste nehmen.
 - SeAnimation: ggf. offene Dependabot-PRs in der Web-UI mergen; alte `vibe/*`-Branches aufräumen.
 - User-seitig (nicht im Code): Actions-Artefakt-Retention auf 1 Tag stellen; Repo-Beschreibung/Topics setzen.
 - SePlayer↔SeAnimation-Kopplung (OSC/UDP FFT) war mal im Gespräch, nie umgesetzt.
@@ -63,8 +67,7 @@ manuelles Mergen und Bugs, die über Releases persistieren. GUI soll „sauber a
   `python se_player.py`; Checks: `python3 tools/check.py` (GUI-Tests brauchen Xvfb, Rezept in tests/README.md).
 - Release: `python3 tools/check.py` grün → Commit auf `main` pushen → `git tag vX.Y.Z && git push origin vX.Y.Z`
   (Tags NIEMALS löschen/re-pushen!). CI baut exe/dmg/linux und erstellt das Release (Cleanup keep-3).
-- gh-Token in dieser Umgebung: Lesen + `git push` OK; **mutierende REST-Calls (PR/Merge/Re-run) sind geblockt (403)** —
-  dafür User in der Web-UI fragen.
+- Je nach Umgebung kann das gh-Token mutierende REST-Calls (PR/Merge/Re-run) blockieren — dann den Nutzer in der Web-UI fragen.
 - Branches: direkt auf `main` pushen geht als Owner (Ruleset-Bypass-Warnung ist OK).
 
 ## 6. Gelernte Fallstricke (nicht wiederholen! — Details in HANDOVER.md §3b)
@@ -76,4 +79,7 @@ manuelles Mergen und Bugs, die über Releases persistieren. GUI soll „sauber a
 - Treeview-Spalte #0 (tree) meldet Region „tree“, nicht „cell“ — Klick-Handler müssen das abfangen (war der v1.3.51-Bug).
 - Sandbox dieser Umgebung wird zwischen Nachrichten gewiped: immer re-clone + `git fetch/reset --hard origin/main`,
   Patch+Verify+Commit+Push in EINER bash-Session; pip-Pakete danach evtl. neu installieren.
-- DWM-Titelleiste: nur bei HRESULT==S_OK als erfolgreich werten, sonst Retry (sonst grau trotz „Erfolg“).
+- DWM-Titelleiste: nur bei HRESULT==S_OK als erfolgreich werten, sonst Retry; danach Rahmen neu zeichnen
+  (`SWP_FRAMECHANGED` + `WM_NCACTIVATE`), sonst bleibt sie grau bis zum Fokuswechsel. uxtheme-Ordinal 135 =
+  `SetPreferredAppMode`, 139 ist nur eine Abfrage.
+- **GUI-Tests nie gegen das echte Konfig-Verzeichnis**: `XDG_CONFIG_HOME` wirkt unter Windows nicht → `SEPLAYER_CONFIG_DIR`.

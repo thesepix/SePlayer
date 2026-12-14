@@ -26,6 +26,10 @@ DEFAULT_STATE = {
 
 
 def config_dir():
+    override = os.environ.get("SEPLAYER_CONFIG_DIR")  # Tests: nie die echte state.json anfassen
+    if override:
+        os.makedirs(override, exist_ok=True)
+        return override
     if sys.platform == "win32":
         base = os.environ.get("APPDATA") or os.path.join(os.path.expanduser("~"), "AppData", "Roaming")
     elif sys.platform == "darwin":

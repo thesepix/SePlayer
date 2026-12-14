@@ -4,6 +4,26 @@ Format: pro Version ein Abschnitt; neueste oben. Release-Regel: Version in `sepl
 Commit `vX.Y.Z: …`, push `main`, dann `git tag vX.Y.Z && git push origin vX.Y.Z` (CI baut + released;
 Tags nie löschen/re-pushen). Nie unfertiges auf `main` — WIP auf Branch `wip/<thema>`.
 
+## v1.3.53 — Titelleiste, Tray, Resume, Type-Ahead; Tests laufen jetzt auch unter Windows
+- **Dunkle Titelleiste (Windows):** Hauptursache für „bleibt grau bis zum Fokuswechsel“: Windows
+  zeichnet den Fensterrahmen nach `DwmSetWindowAttribute` nicht selbst neu → jetzt
+  `SetWindowPos(SWP_FRAMECHANGED)` + `WM_NCACTIVATE`-Toggle. Außerdem: uxtheme-Ordinal 135 ist
+  `SetPreferredAppMode` (2 = ForceDark, 3 = ForceLight) — v1.3.51 rief fälschlich 139
+  (`IsDarkModeAllowedForApp`, nur Abfrage) auf. `DarkMode_Explorer` nur noch im Dunkel-Modus (wurde auch
+  im Hell-Modus gesetzt). HWND über `GetParent(winfo_id())`. Dialoge (Eigenschaften, Suche, …) bekommen
+  dieselbe Titelleiste (`theme.apply_titlebar_window`). `<Map>`-Binding nur noch einmal statt bei jedem Theme-Wechsel.
+- **Tray:** Beenden stoppt das Tray-Icon (vorher blieb unter Windows ein Geister-Icon im Infobereich).
+- **Resume:** gespeicherte Position am/über dem Track-Ende → Track startet von vorn statt sofort zum
+  nächsten Titel zu springen.
+- **Type-Ahead:** Doppel-Erkennung über den Zeitstempel des Tastendrucks statt 150-ms-Sperre pro Zeichen —
+  schnell getippte gleiche Buchstaben („r, r“ = zum nächsten R-Ordner) gehen nicht mehr verloren.
+- **Tests:** GUI-Tests laufen jetzt auch unter Windows/macOS ohne DISPLAY (vorher immer übersprungen).
+  Eigenes Konfig-Verzeichnis per `SEPLAYER_CONFIG_DIR` (vorher schrieben GUI-Tests unter Windows in die
+  echte `%APPDATA%\SePlayer\state.json`!), frisches Verzeichnis pro Test, kein Tray (`SEPLAYER_NO_TRAY`),
+  kein hörbares Audio. Neue Tests für Resume-am-Ende, Tasten-Dedupe, Tray-Stop, echte DWM-Titelleiste.
+- Doku aufgeräumt: HANDOVER.md/PROJECT_SUMMARY.md widerspruchsfrei auf aktuellem Stand.
+- Tests: 32/32 grün unter Windows (inkl. 27 GUI-Tests).
+
 ## v1.3.52 — Revert des Stern-Grafik-Experiments (v1.3.51 hat Bugs eingebaut)
 - **Bewertung ist wieder eine normale, verschiebbare Text-Spalte** (wie vor v1.3.51): im Spalten-Dialog
   sichtbar, per Drag verschiebbar, nicht mehr fix an Position 1. Standard-Schrift in der Liste

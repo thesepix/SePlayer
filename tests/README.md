@@ -7,11 +7,16 @@ Vor jedem Commit reicht: **`python3 tools/check.py`** (Syntax + AST + Workflow-Y
 - `test_util.py` — Dateinamen-Parsing (`title_from_filename`, `apply_filename_pattern`)
 - `test_tags.py` — Tag/Rating-Roundtrip auf temporaerer WAV-Datei (mutagen)
 
-## GUI-Test (headless mit Xvfb)
+## GUI-Tests
 
-`test_gui_typeahead.py` laeuft nur, wenn `DISPLAY` gesetzt und tkinter importierbar ist (sonst `skip`).
+`test_gui_typeahead.py` laeuft unter **Windows und macOS direkt** (`python tools/check.py`), unter Linux
+nur mit `DISPLAY` (sonst `skip`). Die Tests nutzen ein eigenes Konfig-Verzeichnis
+(`SEPLAYER_CONFIG_DIR`, frisch pro Test), starten kein Tray-Icon (`SEPLAYER_NO_TRAY`) und spielen nichts
+hoerbar ab (`SDL_AUDIODRIVER=dummy`) — die echte `state.json` des Nutzers wird nie angefasst.
+Unter Windows bekommt ein Testfenster nicht automatisch Tastaturfokus: Tests, die Tastendruecke per
+`event_generate` schicken, muessen vorher `root.focus_force()` + `widget.focus_set()` aufrufen.
 
-Rezept (Debian/Ubuntu-Sandbox ohne root, Pakete nach /tmp entpacken):
+Linux headless mit Xvfb — Rezept (Debian/Ubuntu-Sandbox ohne root, Pakete nach /tmp entpacken):
 
 ```bash
 apt-get -o Dir::State::Lists=/tmp/apt/lists -o Dir::Cache=/tmp/apt/cache \

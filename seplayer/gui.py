@@ -196,7 +196,7 @@ class SePlayerApp:
         self._show_all = False      # True, wenn die Listenansicht ein "Alle"-Knoten ist
         self._all_label = ""
         self._last_panel = "tree"   # zuletzt benutztes Panel (tree/list/fav) fuer Type-Ahead
-        self._last_key = None       # (serial, char, keysym, monotonic) gegen Doppelverarbeitung
+        self._last_key = None       # (event.time, keysym) bzw. Serial gegen Doppelverarbeitung
         self._load_token = 0        # Token gegen Rennaennen beim asynchronen "Alle"-Laden
         self._status_left = None
         self._status_right = None
@@ -220,7 +220,8 @@ class SePlayerApp:
         self.root.after(700, lambda: self._resume_last_retry(0))
         self._tick()
         try:
-            self.tray = start_tray(self)
+            # SEPLAYER_NO_TRAY: Tests starten viele App-Instanzen — dort kein echtes Tray-Icon
+            self.tray = None if os.environ.get("SEPLAYER_NO_TRAY") else start_tray(self)
         except Exception:
             self.tray = None
 
@@ -255,6 +256,19 @@ class SePlayerApp:
 
     def _on_close(self):
         self._save_state()
+        # Tray-Icon sauber entfernen — sonst bleibt unter Windows ein „Geister-Icon“ im
+        # Infobereich stehen, bis man mit der Maus drüberfährt.
+        tray = getattr(self, "tray", None)
+        if tray is not None:
+            try:
+                tray.stop()
+            except Exception:
+                pass
+            self.tray = None
+        try:
+            self.engine.stop()
+        except Exception:
+            pass
         self.root.destroy()
 
     def _apply_layout(self):
@@ -1002,20 +1016,21 @@ class SePlayerApp:
         Jeder Schritt wird ins typeahead.log geschrieben (Diagnose).
 
         Doppelverarbeitung desselben Tastendrucks ueber mehrere Bindings wird verhindert:
-        per Event-Serial UND zusaetzlich plattformunabhaengig per Zeichen+Keysym innerhalb
-        von 150 ms (die Serial ist nicht auf jeder Plattform pro Binding gleich)."""
+        alle Bindings eines Tastendrucks sehen denselben Event-Zeitstempel (event.time, ms) —
+        derselbe Zeitstempel + Keysym = derselbe Druck. Synthetische Events (time=0) werden
+        über die Serial unterschieden. (Bis v1.3.52 wurde zusätzlich jedes gleiche Zeichen
+        innerhalb von 150 ms verworfen — dadurch gingen schnell getippte Doppelbuchstaben
+        und schnelles „r, r“ zum Weiterspringen verloren.)"""
         serial = getattr(event, "serial", None)
-        ch = event.char or ""
         ks = getattr(event, "keysym", "") or ""
-        now = time.monotonic()
-        last = getattr(self, "_last_key", None)
-        if last is not None:
-            lserial, lch, lks, ltime = last
-            if serial is not None and lserial is not None and serial == lserial:
-                return
-            if ch and ch == lch and ks == lks and (now - ltime) < 0.15:
-                return  # derselbe Tastendruck kam schon ueber ein anderes Binding herein
-        self._last_key = (serial, ch, ks, now)
+        try:
+            etime = int(getattr(event, "time", 0) or 0)
+        except (TypeError, ValueError):
+            etime = 0
+        key_id = (etime, ks) if etime else ("synthetic", serial, ks)
+        if key_id == getattr(self, "_last_key", None):
+            return  # derselbe Tastendruck kam schon über ein anderes Binding herein
+        self._last_key = key_id
         try:
             self._global_key_body(event)
         except Exception:
@@ -2097,6 +2112,11 @@ class SePlayerApp:
                         break
             if idx is None:
                 return True
+            duration = float(self.tracks[idx].get("duration") or 0.0)
+            if pos < 0 or (duration > 0 and pos >= duration - 1.0):
+                # Position am/über dem Track-Ende (z. B. beim Beenden genau am Schluss gespeichert):
+                # sonst feuert sofort Track-Ende und der Player springt beim Start zum nächsten Titel.
+                pos = 0.0
             self.queue = list(self.tracks)
             self.current_index = idx
             self.listbox.selection_set(str(idx))
