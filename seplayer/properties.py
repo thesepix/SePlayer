@@ -33,8 +33,10 @@ def plan_save(tracks, field_values, prefill, stars, prefill_stars):
 
 
 RATING_WRITE_HINT = (
-    "Beim Speichern wird die Bewertung in alle bekannten Felder geschrieben:\n"
-    "MP3: POPM (POPULARIMETER) + TXXX „RATING MM“  ·  FLAC/OGG: RATING, RATING WMP, FMPS_RATING"
+    "Beim Speichern wird die Bewertung nach RATING_SPEC.md geschrieben:\n"
+    "MP3/WAV/AIFF: POPM „Windows Media Player 9 Series“ + POPM „traktor@native-instruments.de“ "
+    "(andere POPM und TXXX:RATING MM werden entfernt)  ·  FLAC/OGG: RATING + RATING WMP "
+    "(FMPS_RATING wird entfernt)  ·  M4A: noch nicht unterstützt"
 )
 
 COVER_MAX = 256
@@ -115,7 +117,7 @@ class PropertiesDialog(tk.Toplevel):
         fields = taglib.read_rating_fields(track["path"])
         if fields:
             for r, (name, stars) in enumerate(fields.items()):
-                ttk.Label(rating_frame, text=name, width=24, anchor=tk.W).grid(
+                ttk.Label(rating_frame, text=name, width=46, anchor=tk.W).grid(
                     row=r, column=0, sticky=tk.W, pady=2)
                 ttk.Label(rating_frame, text=stars_text(stars) if stars else "keine").grid(
                     row=r, column=1, sticky=tk.W, pady=2, padx=(8, 0))

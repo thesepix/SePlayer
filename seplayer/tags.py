@@ -1,9 +1,11 @@
 """Lesen/Schreiben von Audio-Tags: Metadaten, Sternebewertungen (mehrere Felder), Cover.
 
-Bewertungsfelder (Rating), die gelesen UND geschrieben werden:
-  MP3 (ID3):   POPM (= "POPULARIMETER", Traktor / MediaMonkey neu, Skala 0-255)
-               TXXX "RATING MM" (MediaMonkey alt, Skala 0-100)
-  FLAC/OGG:    RATING (MediaMonkey, 0-100), RATING WMP (Traktor), FMPS_RATING (0-5)
+Bewertungen folgen RATING_SPEC.md (gemeinsame Regel mit SeNMLsync):
+  ID3 (MP3/WAV/AIFF): schreibt POPM „Windows Media Player 9 Series“ (1/64/128/196/255) +
+                      POPM „traktor@native-instruments.de“ (51/102/153/204/255);
+                      liest alle POPM (eine 0–255-Bereichstabelle) + TXXX:RATING MM (0–100)
+  FLAC/OGG:           schreibt RATING (20–100) + RATING WMP (51–255); liest zusätzlich FMPS_RATING
+  M4A/MP4:            vorerst nicht unterstützt
 
 Robustheit: letzter Fehler landet in `last_error`; Windows-Pfade > 259 Zeichen bekommen
 automatisch den \\\\?\\-Präfix; read-only-Dateien werden einmalig schreibbar gemacht.
@@ -15,14 +17,23 @@ import time
 
 from mutagen import File as MutagenFile
 from mutagen.id3 import (APIC, COMM, ID3, POPM, TALB, TCOM, TCON, TDRC, TIT2,
-                         TPE1, TPE2, TPOS, TRCK, TXXX)
+                         TPE1, TPE2, TPOS, TRCK)
 
 AUDIO_EXTENSIONS = {
     ".mp3", ".flac", ".ogg", ".oga", ".wav", ".opus",
     ".m4a", ".aac", ".wma", ".aif", ".aiff",
 }
 
-STAR_TO_POPM = {0: 0, 1: 51, 2: 102, 3: 153, 4: 204, 5: 255}
+# Rating-Skalen nach RATING_SPEC.md (gemeinsam mit SeNMLsync — Änderungen in beiden Repos!)
+STARS_TO_WMP = {1: 1, 2: 64, 3: 128, 4: 196, 5: 255}        # POPM „Windows Media Player 9 Series“
+STARS_TO_TRAKTOR = {1: 51, 2: 102, 3: 153, 4: 204, 5: 255}  # POPM traktor@…, RATING WMP, NML RANKING
+STARS_TO_100 = {1: 20, 2: 40, 3: 60, 4: 80, 5: 100}         # Vorbis RATING
+STAR_TO_POPM = STARS_TO_TRAKTOR  # Abwärtskompatibilität
+
+POPM_WMP = "Windows Media Player 9 Series"
+POPM_TRAKTOR = "traktor@native-instruments.de"
+# Lese-Priorität der POPM-E-Mails (kleiner = wichtiger); nicht gelistete -> nach "" (leer)
+POPM_PRIORITY = [POPM_WMP.lower(), POPM_TRAKTOR, "no@email", "musicbee", ""]
 
 TEXT_FIELDS = {
     "title": (["TIT2"], "title"),
@@ -69,12 +80,21 @@ def _ensure_tags(audio):
     return audio.tags
 
 
-def _save_audio(audio, path):
+def _id3_save_kwargs(tags, had_tag=True):
+    """ID3-Version erhalten: v2.3 bleibt v2.3, v2.4 bleibt v2.4, neu angelegt -> v2.3
+    (mutagen speichert sonst immer v2.4). Für Nicht-ID3-Tags: keine Argumente."""
+    if tags is None or not hasattr(tags, "getall"):
+        return {}
+    version = getattr(tags, "version", (2, 4, 0)) if had_tag else (2, 3, 0)
+    return {"v2_version": 3 if tuple(version) < (2, 4, 0) else 4}
+
+
+def _save_audio(audio, path, **kwargs):
     """audio.save() mit Retry bei Windows-Sperre (WinError 32) und read-only-Attribut."""
     last_exc = None
     for attempt in range(3):
         try:
-            audio.save()
+            audio.save(**kwargs)
             return True
         except PermissionError as exc:
             last_exc = exc
@@ -88,12 +108,14 @@ def _save_audio(audio, path):
     return _err(last_exc)
 
 
-def _save_tag(tag, path):
-    """ID3-Tag speichern, mit Retry bei Sperre."""
+def _save_tag(tag, path, **kwargs):
+    """ID3-Tag speichern, mit Retry bei Sperre. (Bis v1.3.53 rief sich die Funktion selbst
+    auf -> Endlosrekursion; war nur ungenutzt.)"""
     last_exc = None
     for attempt in range(3):
         try:
-            return _save_tag(tag, path)
+            tag.save(_open_path(path), **kwargs)
+            return True
         except PermissionError as exc:
             last_exc = exc
             try:
@@ -114,19 +136,106 @@ def _ceil_div(a, b):
     return -(-a // b)
 
 
-def _normalize_stars(raw):
-    """Rohwert eines Rating-Felds auf 0-5 Sterne normieren (Skalen 0-5, 0-100, 0-255)."""
+def _raw_number(raw):
     try:
-        v = float(str(raw).split("/")[0])
+        return float(str(raw).strip().split("/")[0].replace(",", "."))
     except (TypeError, ValueError):
+        return None
+
+
+def stars_from_255(raw):
+    """0–255-Rohwert (POPM, RATING WMP, NML RANKING) -> Sterne. Eine Bereichstabelle für
+    BEIDE 0–255-Skalen (WMP 1/64/128/196/255 und Traktor 51/102/153/204/255).
+    Niemals die Skala aus der Größe raten (POPM 64 = 2 Sterne, nicht 4)."""
+    v = _raw_number(raw)
+    if v is None or v <= 0:
         return 0
-    if v <= 0:
+    v = int(round(v))
+    if v <= 54:
+        return 1
+    if v <= 115:
+        return 2
+    if v <= 175:
+        return 3
+    if v <= 229:
+        return 4
+    return 5
+
+
+def stars_from_100(raw):
+    """0–100-Rohwert (Vorbis RATING, TXXX:RATING MM) -> Sterne; 1–5 gilt direkt als Sterne."""
+    v = _raw_number(raw)
+    if v is None or v <= 0:
+        return 0
+    v = int(round(v))
+    if v <= 5:
+        return v
+    if v <= 29:
+        return 1
+    if v <= 49:
+        return 2
+    if v <= 69:
+        return 3
+    if v <= 89:
+        return 4
+    return 5
+
+
+def stars_from_fmps(raw):
+    """FMPS_RATING: 0.0–1.0 (Spec) -> ×5 gerundet; ältere SePlayer schrieben 0–5."""
+    text = str(raw).strip()
+    v = _raw_number(text)
+    if v is None or v <= 0:
+        return 0
+    if "." in text or "," in text or v <= 1.0:
+        return max(0, min(5, int(round(v * 5))))
+    return max(0, min(5, int(v)))
+
+
+def _normalize_stars(raw):
+    """Veraltet (rät die Skala aus der Größe) — nur noch für Abwärtskompatibilität.
+    Neue Logik: stars_from_255 / stars_from_100 / stars_from_fmps je nach Feld."""
+    v = _raw_number(raw)
+    if v is None or v <= 0:
         return 0
     if v > 100:
-        return max(1, min(5, _ceil_div(int(v), 51)))
-    if v > 5:
-        return max(1, min(5, _ceil_div(int(v), 20)))
-    return max(1, min(5, int(v)))
+        return stars_from_255(v)
+    return stars_from_100(v)
+
+
+def _popm_rank(email):
+    e = (email or "").strip().lower()
+    return POPM_PRIORITY.index(e) if e in POPM_PRIORITY else len(POPM_PRIORITY)
+
+
+def _rating_candidates(audio):
+    """Alle Rating-Felder in Lese-Priorität: Liste (Anzeigename, Rohwert, Sterne)."""
+    out = []
+    tags = getattr(audio, "tags", None)
+    if tags is None:
+        return out
+    if hasattr(tags, "getall"):  # ID3 (MP3/WAV/AIFF)
+        popms = sorted(tags.getall("POPM"), key=lambda f: _popm_rank(f.email))
+        for f in popms:
+            label = f"POPM „{f.email}“" if f.email else "POPM (leere E-Mail)"
+            out.append((label, f.rating, stars_from_255(f.rating)))
+        for txxx in tags.getall("TXXX"):
+            if txxx.desc.upper().replace("_", " ") == "RATING MM":
+                raw = txxx.text[0] if txxx.text else ""
+                out.append(("TXXX:RATING MM (veraltet)", raw, stars_from_100(raw)))
+        return out
+    if _is_mp4(audio):
+        return out  # M4A: laut Spec vorerst nicht unterstützt
+    for key, conv in (("RATING", stars_from_100), ("RATING WMP", stars_from_255),
+                      ("FMPS_RATING", stars_from_fmps)):
+        values = tags.get(key)
+        if values:
+            out.append((key, values[0], conv(values[0])))
+    return out
+
+
+def _is_mp4(audio):
+    return type(audio).__name__ in ("MP4", "EasyMP4") or "mp4" in type(audio).__module__
 
 
 def _frame_text(frame):
@@ -149,93 +258,91 @@ def _read_text(tags, field):
 
 
 def read_rating_fields(path):
-    """Alle erkannten Rating-Felder der Datei als {Anzeigename: Sterne 0-5}."""
-    result = {}
+    """Alle erkannten Rating-Felder in Lese-Priorität als {Anzeigename (Rohwert): Sterne 0-5}
+    (für den Reiter „Bewertungsfelder“)."""
     try:
         audio = MutagenFile(_open_path(path))
     except Exception:
-        return result
-    if audio is None or audio.tags is None:
-        return result
-    tags = audio.tags
-    if hasattr(tags, "getall"):
-        for popm in tags.getall("POPM"):
-            result["POPM (POPULARIMETER)"] = _normalize_stars(popm.rating)
-            break
-        for txxx in tags.getall("TXXX"):
-            if txxx.desc.upper().replace("_", " ") == "RATING MM":
-                result["RATING MM"] = _normalize_stars(txxx.text[0] if txxx.text else "")
-    else:
-        for key in VORBIS_RATING_FIELDS:
-            values = tags.get(key)
-            if values:
-                result[key] = _normalize_stars(values[0])
-    return result
+        return {}
+    if audio is None:
+        return {}
+    return {f"{label} = {raw}": stars for label, raw, stars in _rating_candidates(audio)}
 
 
 def read_rating(path):
-    """Bewertung 0-5: erstes gesetzte Feld gemäß Priorität (ID3: POPM, RATING MM; Vorbis: RATING, RATING WMP, FMPS_RATING)."""
-    fields = read_rating_fields(path)
-    for key in ("POPM (POPULARIMETER)", "RATING MM") + tuple(VORBIS_RATING_FIELDS):
-        if fields.get(key):
-            return fields[key]
+    """Bewertung 0-5 nach RATING_SPEC.md: erstes Feld mit Wert > 0 in Lese-Priorität
+    (ID3: POPM WMP9 > traktor > no@email > MusicBee > leere E-Mail > übrige > TXXX:RATING MM;
+    Vorbis: RATING > RATING WMP > FMPS_RATING; M4A: 0)."""
+    try:
+        audio = MutagenFile(_open_path(path))
+    except Exception:
+        return 0
+    if audio is None:
+        return 0
+    for _label, _raw, stars in _rating_candidates(audio):
+        if stars > 0:
+            return stars
     return 0
 
 
-def write_rating(path, stars):
-    """Bewertung 0-5 in ALLE bekannten Rating-Felder des Formats schreiben. True bei Erfolg.
+def _set_id3_rating(tags, stars):
+    """POPM WMP9 + POPM traktor setzen, alle anderen POPM + TXXX:RATING MM entfernen;
+    höchsten Wiedergabezähler übernehmen. Andere Frames (PRIV:TRAKTOR4 …) bleiben."""
+    count = 0
+    for f in tags.getall("POPM"):
+        count = max(count, int(getattr(f, "count", 0) or 0))
+    tags.delall("POPM")
+    for key in [k for k in tags.keys() if k.upper().startswith("TXXX:")]:
+        if key[5:].upper().replace("_", " ") == "RATING MM":
+            del tags[key]
+    if stars > 0:
+        tags.add(POPM(email=POPM_WMP, rating=STARS_TO_WMP[stars], count=count))
+        tags.add(POPM(email=POPM_TRAKTOR, rating=STARS_TO_TRAKTOR[stars], count=count))
+    elif count > 0:
+        tags.add(POPM(email=POPM_WMP, rating=0, count=count))  # Zähler nicht verlieren
 
-    MP3: ID3 (POPM + TXXX RATING MM) — direkt via ID3, damit auch tag-lose MP3s gehen.
-    WAV/AIFF (ID3-in-RIFF, z. B. von MediaMonkey beschrieben): ebenfalls POPM + RATING MM.
-    FLAC/OGG: Vorbis-Comments RATING, RATING WMP, FMPS_RATING.
+
+def _set_vorbis_rating(tags, stars):
+    for key in ("RATING", "RATING WMP", "FMPS_RATING"):
+        if key in tags:
+            del tags[key]
+    if stars > 0:
+        tags["RATING"] = str(STARS_TO_100[stars])
+        tags["RATING WMP"] = str(STARS_TO_TRAKTOR[stars])
+
+
+def write_rating(path, stars):
+    """Bewertung 0-5 nach RATING_SPEC.md in alle Rating-Felder des Formats schreiben.
+    True bei Erfolg.
+
+    MP3/WAV/AIFF (ID3): POPM „Windows Media Player 9 Series“ (1/64/128/196/255) +
+      POPM „traktor@native-instruments.de“ (51/102/153/204/255); ID3-Version bleibt erhalten.
+    FLAC/OGG: RATING (20–100) + RATING WMP (51–255); FMPS_RATING wird entfernt.
+    M4A/MP4: vorerst nicht unterstützt (False + last_error).
     """
     global last_error
     last_error = None
     stars = max(0, min(5, int(stars)))
     try:
         if path.lower().endswith(".mp3"):
+            had_tag = True
             try:
                 tag = ID3(_open_path(path))
             except Exception:
-                tag = ID3()
-            try:
-                tag.delall("POPM")
-            except KeyError:
-                pass
-            try:
-                tag.delall("TXXX:RATING MM")
-            except KeyError:
-                pass
-            if stars > 0:
-                tag.add(POPM(email="", rating=STAR_TO_POPM[stars], playcount=0))
-                tag.add(TXXX(encoding=3, desc="RATING MM", text=[str(stars * 20)]))
-            tag.save(_open_path(path))
-            return True
+                tag, had_tag = ID3(), False
+            _set_id3_rating(tag, stars)
+            return _save_tag(tag, path, **_id3_save_kwargs(tag, had_tag))
         audio = MutagenFile(_open_path(path))
         if audio is None:
             return _err(RuntimeError("Datei nicht lesbar"))
+        if _is_mp4(audio):
+            return _err(RuntimeError("Bewertung für M4A/MP4 wird noch nicht unterstützt"))
+        had_tag = audio.tags is not None
         tags = _ensure_tags(audio)
-        if hasattr(tags, "getall"):
-            # WAV/AIFF mit ID3
-            try:
-                tags.delall("POPM")
-            except KeyError:
-                pass
-            try:
-                tags.delall("TXXX:RATING MM")
-            except KeyError:
-                pass
-            if stars > 0:
-                tags.add(POPM(email="", rating=STAR_TO_POPM[stars], playcount=0))
-                tags.add(TXXX(encoding=3, desc="RATING MM", text=[str(stars * 20)]))
-            return _save_audio(audio, path)
-        for key in VORBIS_RATING_FIELDS:
-            if key in tags:
-                del tags[key]
-        if stars > 0:
-            tags["RATING"] = str(stars * 20)
-            tags["RATING WMP"] = str(stars * 20)
-            tags["FMPS_RATING"] = str(stars)
+        if hasattr(tags, "getall"):  # WAV/AIFF mit ID3
+            _set_id3_rating(tags, stars)
+            return _save_audio(audio, path, **_id3_save_kwargs(tags, had_tag))
+        _set_vorbis_rating(tags, stars)
         return _save_audio(audio, path)
     except Exception as exc:
         return _err(exc)
@@ -373,16 +480,12 @@ def write_metadata(path, fields):
             return _err(RuntimeError("Datei nicht lesbar"))
         if audio.tags is not None and hasattr(audio.tags, "getall"):
             _write_id3(audio.tags, fields)
-            return _save_audio(audio, path)
-        if path.lower().endswith(".mp3"):
-            tag = ID3()
-            _write_id3(tag, fields)
-            audio.add_tags(tag)
-            return _save_audio(audio, path)
-        tags = _ensure_tags(audio)
+            return _save_audio(audio, path, **_id3_save_kwargs(audio.tags))
+        had_tag = audio.tags is not None
+        tags = _ensure_tags(audio)  # MP3/WAV ohne Tag: legt ID3 an
         if hasattr(tags, "getall"):
             _write_id3(tags, fields)
-            return _save_audio(audio, path)
+            return _save_audio(audio, path, **_id3_save_kwargs(tags, had_tag))
         _write_vorbis(tags, fields)
         return _save_audio(audio, path)
     except Exception as exc:
@@ -421,22 +524,30 @@ def write_cover(path, image_bytes, mime="image/png"):
     last_error = None
     try:
         ext = os.path.splitext(path)[1].lower()
-        if ext == ".mp3" or ext == ".wav":
+        if ext == ".mp3":
+            had_tag = True
             try:
                 tag = ID3(_open_path(path))
             except Exception:
-                tag = ID3()
-            try:
-                tag.delall("APIC")
-            except KeyError:
-                pass
+                tag, had_tag = ID3(), False
+            tag.delall("APIC")
             if image_bytes:
                 tag.add(APIC(encoding=3, mime=mime, type=3, desc="Cover", data=image_bytes))
-            tag.save(_open_path(path))
-            return True
+            return _save_tag(tag, path, **_id3_save_kwargs(tag, had_tag))
         audio = MutagenFile(_open_path(path))
         if audio is None:
             return _err(RuntimeError("Datei nicht lesbar"))
+        if _is_mp4(audio):
+            return _err(RuntimeError("Cover für M4A/MP4 wird noch nicht unterstützt"))
+        if ext in (".wav", ".aif", ".aiff"):
+            # ID3 im RIFF/AIFF-Container über mutagen — NICHT ID3(path) direkt, das würde
+            # einen ID3-Kopf vor den RIFF-Header schreiben (bis v1.3.53).
+            had_tag = audio.tags is not None
+            tags = _ensure_tags(audio)
+            tags.delall("APIC")
+            if image_bytes:
+                tags.add(APIC(encoding=3, mime=mime, type=3, desc="Cover", data=image_bytes))
+            return _save_audio(audio, path, **_id3_save_kwargs(tags, had_tag))
         if ext in (".ogg", ".oga"):
             tags = _ensure_tags(audio)
             if image_bytes:

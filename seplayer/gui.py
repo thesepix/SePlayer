@@ -352,7 +352,7 @@ class SePlayerApp:
             "Über SePlayer",
             f"SePlayer {__version__}\n\nDesktop-Player für MP3, FLAC, OGG, WAV u. a.\n"
             "Ordner-Navigation & Favoriten, konfigurierbare Spalten, Tags bearbeiten,\n"
-            "Sternebewertungen in mehreren Rating-Feldern (POPM, RATING MM, RATING, RATING WMP …), Album-Cover."))
+            "Sternebewertungen nach RATING_SPEC.md (POPM WMP9 + Traktor, RATING, RATING WMP), Album-Cover."))
         menubar.add_cascade(label="Hilfe", menu=help_menu)
         # KEINE klassische Menüleiste (grauer Balken) mehr — Menüs hängen am ☰-Button der
         # Toolbar (saubere Kanten wie MediaMonkey), siehe _open_main_menu.
