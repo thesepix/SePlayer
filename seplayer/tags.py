@@ -108,13 +108,63 @@ def _save_audio(audio, path, **kwargs):
     return _err(last_exc)
 
 
+def _load_mp3_id3(path):
+    """ID3v2 einer MP3 zum Bearbeiten laden -> (tag, had_tag).
+    load_v1=False: sonst übernimmt mutagen Felder aus dem ID3v1-Tag am Dateiende (Kommentar,
+    Jahr …) ins ID3v2-Tag, und sie landen beim Speichern dauerhaft dort."""
+    try:
+        return ID3(_open_path(path), load_v1=False), True
+    except Exception:
+        return ID3(), False
+
+
+def _id3v1_tail(path):
+    """Vorhandenes ID3v1-Tag am Dateiende (128 Bytes, ggf. mit erweitertem TAG+-Block davor)."""
+    with open(_open_path(path), "rb") as fh:
+        fh.seek(0, os.SEEK_END)
+        size = fh.tell()
+        if size < 128:
+            return b""
+        fh.seek(-128, os.SEEK_END)
+        last = fh.read(128)
+        if last[:3] != b"TAG":
+            return b""
+        if size >= 355:
+            fh.seek(-355, os.SEEK_END)
+            ext = fh.read(227)
+            if ext[:4] == b"TAG+":
+                return ext + last
+        return last
+
+
+def _restore_id3v1_tail(path, tail):
+    """Original-ID3v1 nach dem Speichern Byte für Byte wieder anhängen."""
+    if not tail:
+        return
+    with open(_open_path(path), "rb+") as fh:
+        fh.seek(0, os.SEEK_END)
+        size = fh.tell()
+        ext = tail[:-128]
+        if ext and size >= len(ext):
+            fh.seek(-len(ext), os.SEEK_END)
+            if fh.read(len(ext)) == ext:  # TAG+ blieb stehen -> nur den 128-Byte-Teil anhängen
+                tail = tail[-128:]
+        fh.seek(0, os.SEEK_END)
+        fh.write(tail)
+
+
 def _save_tag(tag, path, **kwargs):
-    """ID3-Tag speichern, mit Retry bei Sperre. (Bis v1.3.53 rief sich die Funktion selbst
-    auf -> Endlosrekursion; war nur ungenutzt.)"""
+    """ID3v2 einer MP3 speichern, mit Retry bei Sperre. Ein vorhandenes ID3v1-Tag bleibt
+    byte-identisch: mutagen würde es sonst aus den v2-Daten neu erzeugen (v1=UPDATE) und z. B.
+    den v1-Kommentar verlieren -> mit v1=REMOVE speichern und das Original wieder anhängen.
+    (Bis v1.3.53 rief sich die Funktion selbst auf -> Endlosrekursion; war ungenutzt.)"""
+    from mutagen.id3 import ID3v1SaveOptions
     last_exc = None
+    tail = _id3v1_tail(path)
     for attempt in range(3):
         try:
-            tag.save(_open_path(path), **kwargs)
+            tag.save(_open_path(path), v1=ID3v1SaveOptions.REMOVE, **kwargs)
+            _restore_id3v1_tail(path, tail)
             return True
         except PermissionError as exc:
             last_exc = exc
@@ -325,11 +375,7 @@ def write_rating(path, stars):
     stars = max(0, min(5, int(stars)))
     try:
         if path.lower().endswith(".mp3"):
-            had_tag = True
-            try:
-                tag = ID3(_open_path(path))
-            except Exception:
-                tag, had_tag = ID3(), False
+            tag, had_tag = _load_mp3_id3(path)
             _set_id3_rating(tag, stars)
             return _save_tag(tag, path, **_id3_save_kwargs(tag, had_tag))
         audio = MutagenFile(_open_path(path))
@@ -475,6 +521,11 @@ def write_metadata(path, fields):
     global last_error
     last_error = None
     try:
+        if path.lower().endswith(".mp3"):
+            # direkt über ID3 (ohne v1-Übernahme, v1 bleibt byte-identisch) — wie write_rating
+            tag, had_tag = _load_mp3_id3(path)
+            _write_id3(tag, fields)
+            return _save_tag(tag, path, **_id3_save_kwargs(tag, had_tag))
         audio = MutagenFile(_open_path(path))
         if audio is None:
             return _err(RuntimeError("Datei nicht lesbar"))
@@ -525,11 +576,7 @@ def write_cover(path, image_bytes, mime="image/png"):
     try:
         ext = os.path.splitext(path)[1].lower()
         if ext == ".mp3":
-            had_tag = True
-            try:
-                tag = ID3(_open_path(path))
-            except Exception:
-                tag, had_tag = ID3(), False
+            tag, had_tag = _load_mp3_id3(path)
             tag.delall("APIC")
             if image_bytes:
                 tag.add(APIC(encoding=3, mime=mime, type=3, desc="Cover", data=image_bytes))

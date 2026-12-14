@@ -4,6 +4,18 @@ Format: pro Version ein Abschnitt; neueste oben. Release-Regel: Version in `sepl
 Commit `vX.Y.Z: …`, push `main`, dann `git tag vX.Y.Z && git push origin vX.Y.Z` (CI baut + released;
 Tags nie löschen/re-pushen). Nie unfertiges auf `main` — WIP auf Branch `wip/<thema>`.
 
+## v1.3.55 — ID3v1-Tags bleiben beim Schreiben unangetastet (MP3)
+- mutagen lud beim Bearbeiten auch das ID3v1-Tag am Dateiende und übernahm dessen Felder
+  (Kommentar, Jahr …) ins ID3v2-Tag, wo sie beim Speichern dauerhaft landeten. Jetzt
+  `ID3(path, load_v1=False)`.
+- mutagen erzeugte ein vorhandenes ID3v1-Tag beim Speichern aus den v2-Daten neu — dabei ging z. B.
+  der v1-Kommentar verloren. Jetzt wird mit `v1=REMOVE` gespeichert und das Original-ID3v1
+  (inkl. erweitertem TAG+-Block) Byte für Byte wieder angehängt.
+- Gilt für alle MP3-Schreibwege: Bewertung, Tags (Eigenschaften/Inline-Edit/Titel aus Dateiname),
+  Cover. Gefunden von der SeNMLsync-Sitzung an Kopien echter Dateien, Logik identisch übernommen.
+- Tests: ID3v1 und TAG+ bleiben nach allen Schreibvorgängen byte-identisch, kein v1-Feld im v2-Tag,
+  Datei nur mit ID3v1 bekommt v2.3. Gegenprobe: mit mutagen-Standardverhalten schlagen sie fehl.
+
 ## v1.3.54 — Bewertungen nach gemeinsamer RATING_SPEC.md (mit SeNMLsync/Traktor)
 - **Neue Datei `RATING_SPEC.md`** (identische Kopie im SeNMLsync-Repo): verbindliche Regel für
   Lesen/Schreiben von Ratings in Dateien und Traktors collection.nml.

@@ -159,6 +159,79 @@ class TestId3(unittest.TestCase):
         self.assertEqual(taglib.read_metadata(self.mp3)["title"], "Neu")
 
 
+def _v1_tag(comment=b"Braindance All", year=b"1997"):
+    pad = lambda b, n: b[:n].ljust(n, b"\x00")  # noqa: E731
+    return (b"TAG" + pad(b"V1 Titel", 30) + pad(b"V1 Artist", 30) + pad(b"V1 Album", 30)
+            + pad(year, 4) + pad(comment, 30) + b"\x0c")
+
+
+def _v1_ext():
+    pad = lambda b, n: b[:n].ljust(n, b"\x00")  # noqa: E731
+    return (b"TAG+" + pad(b"Langer Titel", 60) + pad(b"Langer Artist", 60)
+            + pad(b"Langes Album", 60) + b"\x00" + pad(b"IDM", 30) + b"000:00" + b"004:10")
+
+
+class TestId3v1Kept(unittest.TestCase):
+    """Nachtrag (SeNMLsync-Fund an echten Dateien): ID3v1 darf weder ins v2-Tag wandern
+    noch beim Speichern neu erzeugt werden — es bleibt byte-identisch."""
+
+    def setUp(self):
+        self.dir = tempfile.mkdtemp(prefix="seplayer_v1_")
+        self.mp3 = os.path.join(self.dir, "t.mp3")
+        _make_mp3(self.mp3)
+        t = ID3()
+        t.add(TIT2(encoding=3, text=["V2 Titel"]))
+        t.save(self.mp3, v2_version=3, v1=0)  # v1=REMOVE: v1 hängen wir selbst an
+
+    def tearDown(self):
+        shutil.rmtree(self.dir, ignore_errors=True)
+
+    def _append(self, data):
+        with open(self.mp3, "ab") as fh:
+            fh.write(data)
+
+    def _tail(self, n):
+        with open(self.mp3, "rb") as fh:
+            fh.seek(-n, os.SEEK_END)
+            return fh.read(n)
+
+    def _check_all_writers(self, tail):
+        for action in (lambda: taglib.write_rating(self.mp3, 4),
+                       lambda: taglib.write_metadata(self.mp3, {"artist": "Neu"}),
+                       lambda: taglib.write_cover(self.mp3, b"\x89PNG fake"),
+                       lambda: taglib.write_rating(self.mp3, 0)):
+            self.assertTrue(action(), taglib.last_error)
+            self.assertEqual(self._tail(len(tail)), tail)  # v1 byte-identisch
+            with open(self.mp3, "rb") as fh:
+                data = fh.read()
+            self.assertEqual(data.count(b"TAG" + b"V1 Titel"), 1)  # nicht doppelt angehängt
+            t = ID3(self.mp3, load_v1=False)
+            self.assertEqual(t.getall("COMM"), [])  # v1-Kommentar nicht ins v2 übernommen
+            self.assertEqual(t.getall("TDRC") + t.getall("TYER"), [])
+            self.assertEqual(str(t["TIT2"]), "V2 Titel")
+            self.assertEqual(_id3_major(self.mp3), 3)
+
+    def test_plain_v1_kept_byte_identical(self):
+        tail = _v1_tag()
+        self._append(tail)
+        self._check_all_writers(tail)
+
+    def test_v1_with_tag_plus_kept(self):
+        tail = _v1_ext() + _v1_tag()
+        self._append(tail)
+        self._check_all_writers(tail)
+
+    def test_v1_only_file(self):
+        """Datei nur mit ID3v1: v2.3 wird angelegt, v1 bleibt."""
+        _make_mp3(self.mp3)
+        tail = _v1_tag()
+        self._append(tail)
+        self.assertTrue(taglib.write_rating(self.mp3, 3), taglib.last_error)
+        self.assertEqual(self._tail(128), tail)
+        self.assertEqual(_id3_major(self.mp3), 3)
+        self.assertEqual(taglib.read_rating(self.mp3), 3)
+
+
 class TestWav(unittest.TestCase):
     def setUp(self):
         self.dir = tempfile.mkdtemp(prefix="seplayer_rating_wav_")
