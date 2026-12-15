@@ -31,3 +31,12 @@ jobs:
         env:
           QT_QPA_PLATFORM: offscreen
         run: python -m unittest tests.test_qt tests.test_rating_spec tests.test_util -v
+      - name: Wiedergabe oft wiederholen (findet seltene Hänger)
+        if: always()
+        shell: bash
+        env:
+          QT_QPA_PLATFORM: offscreen
+        run: |
+          for i in $(seq 1 25); do
+            python -m unittest tests.test_qt.TestTree.test_arrows_never_change_playback tests.test_qt.TestTree.test_enter_plays_and_moves_to_list tests.test_qt.TestList.test_rating_syncs_with_player_bar || exit 1
+          done

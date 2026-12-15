@@ -1,6 +1,7 @@
 """Qt-Oberfläche (seplayer_qt) — offscreen, isolierte Konfiguration; skip ohne PySide6.
 
 Tasten und Klicks laufen als echte Qt-Ereignisse durch die Widgets."""
+import faulthandler
 import os
 import shutil
 import sys
@@ -44,6 +45,9 @@ class QtCase(unittest.TestCase):
     """base/{Aaron, AK1200, Music/{Album1, Album2}, zebra}; je zwei Titel in Aaron, AK1200, Album1/2."""
 
     def setUp(self):
+        # hängt ein Test, zeigt das die Stelle in allen Threads, statt endlos zu warten
+        faulthandler.dump_traceback_later(60, exit=True)
+        self.addCleanup(faulthandler.cancel_dump_traceback_later)
         self.app = QApplication.instance() or QApplication([])
         cfg = tempfile.mkdtemp(prefix="seplayer_qtcfg_")
         self.addCleanup(shutil.rmtree, cfg, True)
