@@ -125,6 +125,45 @@ class TestStarColumn(_FreshConfig, unittest.TestCase):
         self.assertEqual(self.taglib.read_rating(self.wav), 5)
         self.check_matches()
 
+    def wait(self, ms):
+        done = []
+        self.root.after(ms, lambda: done.append(1))
+        while not done:
+            self.root.update()
+
+    def test_click_on_current_rating_clears(self):
+        self.app.tracks = [dict(t, path=self.wav if i == 3 else t["path"] + str(i))
+                           for i, t in enumerate(self.app.tracks)]
+        self.taglib.write_rating(self.wav, 3)
+        self.click(3, star=3, time=1000)   # auswählen
+        self.click(3, star=3, time=5000)   # gleicher Stern -> löschen
+        self.wait(400)
+        self.assertEqual(self.app.tracks[3]["rating"], 0)
+        self.assertEqual(self.taglib.read_rating(self.wav), 0)
+        self.check_matches()
+
+    def test_double_click_on_selected_row_keeps_rating(self):
+        self.click(3, star=3, time=1000)
+        with mock.patch.object(self.app, "play_index") as play:
+            self.click(3, star=3, time=5000)
+            self.click(3, star=3, time=5100)
+        self.wait(400)
+        play.assert_called_once_with(3)
+        self.assertEqual(self.app.tracks[3]["rating"], 3)
+
+    def test_star_field_drag_zones(self):
+        from types import SimpleNamespace as Event
+        app, frame, bar = self.app, self.app.star_frame, self.app.toolbar
+        start = app._open_button.winfo_x() + app._open_button.winfo_width()
+        end = app._search_label.winfo_x() - frame.winfo_width()
+        for zone, target in (("right", end), ("center", (start + end) // 2), ("left", start)):
+            app._star_drag_start(Event(x_root=frame.winfo_rootx() + 3))
+            move = Event(x_root=bar.winfo_rootx() + target + 3)
+            app._star_drag_motion(move)
+            app._star_drag_end(move)
+            self.settle()
+            self.assertEqual(app._star_zone, zone)
+
     def test_shift_drag_and_context_menu(self):
         self.click(1)
         self.click(4, state=0x1, time=5000)

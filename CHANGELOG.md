@@ -14,6 +14,9 @@ Tags nie löschen/re-pushen). Nie unfertiges auf `main` — WIP auf Branch `wip/
   das Bild unscharf hoch. Alle Pixelmaße laufen über `px()`; `state.json` speichert weiter unskaliert.
 - **Liste schneller:** `_mark_playing` setzte alle 200 ms die Markierung aller Zeilen neu und erzwang
   damit ein komplettes Neuzeichnen — jetzt nur noch bei Titelwechsel.
+- **Bewertung in der Liste löschen:** Klick auf den letzten goldenen Stern setzt 0 Sterne (vorher nur über ✕ oben
+  oder Rechtsklick). Ein Doppelklick spielt weiterhin ab und löscht nicht.
+- Sternefeld in der Toolbar bleibt rechts, wenn man es dorthin zieht (sprang in die Mitte).
 - Eigenschaften-, Einstellungs- und Spalten-Dialog etwas breiter (rechts war Text abgeschnitten).
 - Tests: `tests/test_star_column.py` (Klick, Doppelklick, Shift, Ziehen, Kontextmenü, Mausrad, Spalten,
   Theme — jeweils bei 100 % und 175 %).

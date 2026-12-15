@@ -424,7 +424,8 @@ class SePlayerApp:
         self.search_var = tk.StringVar()
         self.search_entry = ttk.Entry(self.toolbar, textvariable=self.search_var, width=28)
         self.search_entry.pack(side=tk.RIGHT, padx=px((4, 0)))
-        ttk.Label(self.toolbar, text="Suchen:").pack(side=tk.RIGHT)
+        self._search_label = ttk.Label(self.toolbar, text="Suchen:")
+        self._search_label.pack(side=tk.RIGHT)
         self.search_entry.bind("<KeyRelease>", self._on_search_key)
         self.search_entry.bind("<Escape>", lambda _e: (self.search_var.set(""), self._set_filter("")))
 
@@ -656,11 +657,15 @@ class SePlayerApp:
         if not getattr(self, "_star_dragging", False):
             return
         self._star_dragging = False
-        tw = max(1, self.toolbar.winfo_width())
-        frac = (event.x_root - self.toolbar.winfo_rootx()) / tw
-        if frac < 0.30:
+        # Lage des Feldes im freien Platz zwischen „Ordner öffnen“ und Suche, nicht die Mausposition
+        # im ganzen Fenster: der Griff sitzt links am Feld und erreichte „rechts“ fast nie.
+        first = self._open_button.winfo_x() + self._open_button.winfo_width()
+        last = self._search_label.winfo_x() - self.star_frame.winfo_width()
+        left = event.x_root - self.toolbar.winfo_rootx() - self._star_drag_offset
+        frac = (left - first) / max(1, last - first)
+        if frac < 1 / 3:
             zone = "left"
-        elif frac > 0.70:
+        elif frac > 2 / 3:
             zone = "right"
         else:
             zone = "center"
@@ -845,6 +850,18 @@ class SePlayerApp:
             self._sync_columns_from_display()
         self._drag_anchor = None
 
+    def _cancel_pending_clear(self):
+        if getattr(self, "_clear_after_id", None):
+            self.root.after_cancel(self._clear_after_id)
+            self._clear_after_id = None
+
+    def _clear_rating(self, path):
+        """Bewertung löschen; über den Pfad, falls die Liste inzwischen neu sortiert wurde."""
+        self._clear_after_id = None
+        indices = [i for i, t in enumerate(self.tracks) if t["path"] == path]
+        if indices:
+            self._set_rating(0, indices=indices[:1])
+
     def _cancel_pending_edit(self):
         if getattr(self, "_edit_after_id", None):
             try:
@@ -874,12 +891,20 @@ class SePlayerApp:
         if not 0 <= index < len(ids):
             return
         self._cancel_pending_edit()
+        self._cancel_pending_clear()
         if ids[index] == "rating":
             # Sterne per Klick nur bei Einfachauswahl; bei Mehrfachauswahl über Rechtsklick-Menü
             if len(self._selected_indices()) <= 1:
                 bbox = self.listbox.bbox(row, "rating")
                 if bbox:
-                    self._set_rating(stars_from_x(event.x, bbox[0], bbox[2]))
+                    stars = stars_from_x(event.x, bbox[0], bbox[2])
+                    if stars == (self.tracks[int(row)].get("rating") or 0):
+                        # Klick auf den letzten goldenen Stern löscht die Bewertung. Verzögert, damit
+                        # ein Doppelklick (= Abspielen) nicht versehentlich löscht.
+                        path = self.tracks[int(row)]["path"]
+                        self._clear_after_id = self.root.after(300, lambda: self._clear_rating(path))
+                    else:
+                        self._set_rating(stars)
             return
         field = EDITABLE_COLUMNS.get(ids[index])
         if field is None:
@@ -1620,6 +1645,7 @@ class SePlayerApp:
 
     def _on_play_selected(self, _event):
         self._cancel_pending_edit()
+        self._cancel_pending_clear()
         indices = self._selected_indices()
         if indices:
             self.play_index(indices[0])

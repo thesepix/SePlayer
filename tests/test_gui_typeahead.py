@@ -450,14 +450,16 @@ class TestV137Features(_FreshConfig, unittest.TestCase):
             root.update()
             tw = app.toolbar.winfo_width()
             tx = app.toolbar.winfo_rootx()
-            app._star_dragging = True
-            app._star_drag_end(_FakeEv(x_root=tx + int(tw * 0.5)))  # Mitte
+            app._star_drag_start(_FakeEv(x_root=app.star_frame.winfo_rootx()))
+            first = app._open_button.winfo_x() + app._open_button.winfo_width()
+            last = app._search_label.winfo_x() - app.star_frame.winfo_width()
+            app._star_drag_end(_FakeEv(x_root=tx + (first + last) // 2))  # Mitte des freien Platzes
             self.assertEqual(app._star_zone, "center")
             self.assertEqual(app._state.get("toolbar_star_zone"), "center")
-            app._star_dragging = True
+            app._star_drag_start(_FakeEv(x_root=app.star_frame.winfo_rootx()))
             app._star_drag_end(_FakeEv(x_root=tx + int(tw * 0.1)))  # links
             self.assertEqual(app._star_zone, "left")
-            app._star_dragging = True
+            app._star_drag_start(_FakeEv(x_root=app.star_frame.winfo_rootx()))
             app._star_drag_end(_FakeEv(x_root=tx + int(tw * 0.9)))  # rechts
             self.assertEqual(app._star_zone, "right")
         finally:
