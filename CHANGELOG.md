@@ -4,6 +4,20 @@ Format: pro Version ein Abschnitt; neueste oben. Release-Regel: Version in `sepl
 Commit `vX.Y.Z: …`, push `main`, dann `git tag vX.Y.Z && git push origin vX.Y.Z` (CI baut + released;
 Tags nie löschen/re-pushen). Nie unfertiges auf `main` — WIP auf Branch `wip/<thema>`.
 
+## v1.3.56 — Goldene Sterne in der Liste, scharfe Darstellung bei Windows-Skalierung
+- **Sterne in der Titelliste** sind jetzt gezeichnet: größer, gold, leere Sterne dunkelgrau gefüllt; die
+  Zeilenhöhe bleibt. Neu: `seplayer/star_column.py` (`StarTreeview`) — die Spalte bleibt eine normale,
+  verschiebbare Textspalte, darüber liegt ein Canvas mit den Sternen der sichtbaren Zeilen, der
+  Mausereignisse an die Liste weiterreicht.
+- **Scharfe Darstellung:** Der Prozess meldet sich bei Windows als skalierungsfähig an (`seplayer/dpi.py`,
+  zur Laufzeit, ohne Manifest). Vorher zeichnete SePlayer z. B. bei 175 % nur mit 96 dpi und Windows zog
+  das Bild unscharf hoch. Alle Pixelmaße laufen über `px()`; `state.json` speichert weiter unskaliert.
+- **Liste schneller:** `_mark_playing` setzte alle 200 ms die Markierung aller Zeilen neu und erzwang
+  damit ein komplettes Neuzeichnen — jetzt nur noch bei Titelwechsel.
+- Eigenschaften-, Einstellungs- und Spalten-Dialog etwas breiter (rechts war Text abgeschnitten).
+- Tests: `tests/test_star_column.py` (Klick, Doppelklick, Shift, Ziehen, Kontextmenü, Mausrad, Spalten,
+  Theme — jeweils bei 100 % und 175 %).
+
 ## v1.3.55 — ID3v1-Tags bleiben beim Schreiben unangetastet (MP3)
 - mutagen lud beim Bearbeiten auch das ID3v1-Tag am Dateiende und übernahm dessen Felder
   (Kommentar, Jahr …) ins ID3v2-Tag, wo sie beim Speichern dauerhaft landeten. Jetzt

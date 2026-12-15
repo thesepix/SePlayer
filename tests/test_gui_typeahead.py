@@ -520,21 +520,14 @@ class TestV140Features(_FreshConfig, unittest.TestCase):
             root.destroy()
 
     def test_stars_hitbox(self):
-        """Hitbox: Klick auf sichtbaren Stern-Text -> richtiger Stern (auch 4/5)."""
-        root, app = self._make_app()
-        try:
-            bbox = (0, 0, 130, 20)
-            shown = "★★★☆☆"
-            text_w = app._list_font.measure(shown)
-            x0 = bbox[0] + (bbox[2] - text_w) / 2.0
-            # Mitte jedes der 5 Sterne
-            got = [app._stars_from_x(x0 + (i + 0.5) / 5 * text_w, bbox, shown) for i in range(5)]
-            self.assertEqual(got, [1, 2, 3, 4, 5], got)
-            # außerhalb rechts -> 5, ganz links -> 1
-            self.assertEqual(app._stars_from_x(x0 + text_w + 30, bbox, shown), 5)
-            self.assertEqual(app._stars_from_x(x0 - 30, bbox, shown), 1)
-        finally:
-            root.destroy()
+        """Hitbox: Klick auf die Mitte jedes gezeichneten Sterns -> richtiger Stern."""
+        from seplayer import star_column as sc
+        step = sc.px(sc.STAR_SIZE) + sc.px(sc.STAR_GAP)
+        x0 = 10 + (130 - sc.stars_width()) // 2
+        got = [sc.stars_from_x(x0 + i * step + sc.px(sc.STAR_SIZE) // 2, 10, 130) for i in range(5)]
+        self.assertEqual(got, [1, 2, 3, 4, 5])
+        self.assertEqual(sc.stars_from_x(139, 10, 130), 5)
+        self.assertEqual(sc.stars_from_x(11, 10, 130), 1)
 
 @unittest.skipUnless(_tk_available(), "braucht DISPLAY + tkinter (Xvfb siehe tests/README.md)")
 class TestV141Resume(_FreshConfig, unittest.TestCase):

@@ -5,7 +5,8 @@ import time
 import tkinter as tk
 from tkinter import messagebox, ttk
 
-from . import theme
+from . import dpi, theme
+from .dpi import px
 from .util import apply_filename_pattern
 
 DEFAULT_PATTERN = "## - artist - title"
@@ -19,7 +20,7 @@ class AutoOrganizeDialog(tk.Toplevel):
         self.on_done = on_done
         self.guard = guard or (lambda *a, **k: contextlib.nullcontext())
         self.title(f"Auto-Organize — {len(tracks)} Datei(en) umbenennen")
-        self.geometry("720x460")
+        self.geometry(dpi.geometry("720x460"))
         self.transient(master)
 
         top = ttk.Frame(self, padding=8)
@@ -27,19 +28,19 @@ class AutoOrganizeDialog(tk.Toplevel):
         ttk.Label(top, text="Muster:").pack(side=tk.LEFT)
         self.pattern_var = tk.StringVar(value=DEFAULT_PATTERN)
         entry = ttk.Entry(top, textvariable=self.pattern_var)
-        entry.pack(side=tk.LEFT, fill=tk.X, expand=True, padx=6)
+        entry.pack(side=tk.LEFT, fill=tk.X, expand=True, padx=px(6))
         entry.bind("<KeyRelease>", lambda _e: self._refresh_preview())
         ttk.Label(top, text="## = Track-Nr. zweistellig, # = Track-Nr., <feld> oder Feldname = Tag-Wert"
-                  ).pack(side=tk.LEFT, padx=6)
+                  ).pack(side=tk.LEFT, padx=px(6))
 
         self.preview = tk.Listbox(self, font=("TkDefaultFont", 9))
         theme.style_tk_widget(self.preview)
-        self.preview.pack(fill=tk.BOTH, expand=True, padx=8, pady=4)
+        self.preview.pack(fill=tk.BOTH, expand=True, padx=px(8), pady=px(4))
 
         buttons = ttk.Frame(self)
-        buttons.pack(fill=tk.X, padx=8, pady=(0, 8))
+        buttons.pack(fill=tk.X, padx=px(8), pady=px((0, 8)))
         ttk.Button(buttons, text="Umbenennen", command=self._do_rename).pack(side=tk.RIGHT)
-        ttk.Button(buttons, text="Abbrechen", command=self.destroy).pack(side=tk.RIGHT, padx=(0, 6))
+        ttk.Button(buttons, text="Abbrechen", command=self.destroy).pack(side=tk.RIGHT, padx=px((0, 6)))
 
         self._refresh_preview()
         self.grab_set()
