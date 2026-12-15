@@ -51,7 +51,17 @@
 richtiges Ordinal 135 = `SetPreferredAppMode`, Dialoge mit), Tray-Stop beim Beenden, Resume am Track-Ende,
 Type-Ahead-Dedupe über `event.time`, Tests laufen unter Windows (32/32). Details: CHANGELOG.
 
-**Nächste Aufgabe:** Qt-Prototyp (PySide6) auf Branch `wip/qt` — siehe §7.
+**Nächste Aufgabe:** Qt-Version auf Branch `wip/qt` fertigstellen. Das Layout (eine obere Zeile, Seitenleiste,
+Player-Leiste, Mini-Player) hat der Nutzer als Entwurf gesehen und freigegeben. Main bleibt tkinter, bis er umsteigen will.
+
+- Start: `python se_player_qt.py` (`requirements-qt.txt`), exe: `se_player_qt.spec`, Tests: `tests/test_qt.py`
+  (laufen per `.github/workflows/qt-tests.yml` auf allen drei Systemen).
+- `theme.py` Farben/Icons/Stylesheet · `widgets.py` obere Zeile, Regler, Cover · `library.py` Favoriten + Baum ·
+  `models.py` Daten, Filter/Sortierung, Laden · `tracklist.py` Liste + Sterne · `dialogs.py` · `window.py` Hauptfenster.
+- `seplayer/fileops.py` (Umbenennen, Konvertieren, Speicherplan) teilen sich beide Oberflächen.
+- `TrackView` ist bewusst kein QSortFilterProxyModel: das brauchte bei 60.000 Titeln rund 30 s pro Sortierung.
+- Windows-Titelleiste: `_own_title_bar()` — Qt malt sonst Logo/Titel/Knöpfe über die obere Zeile.
+- Signale aus Hintergrund-Threads nur mit Methoden verbinden, nicht mit lambdas (GUI-Thread).
 
 Technik-Kurzreferenz (aktueller Code):
 - Titelleiste: `theme._apply_titlebar(root, dark)` (Root, `_titlebar_applied`-Flag, Retry + `_tick`-Polling + einmaliges `<Map>`),
@@ -120,7 +130,8 @@ Ohne root: `apt-get -o Dir::State::Lists=/tmp/apt/lists -o Dir::Cache=/tmp/apt/c
 
 ## 7. Offene Punkte
 
-- [ ] **Qt-Prototyp (PySide6)** auf Branch `wip/qt`: Ordnerbaum, Titelliste mit Sterne-Delegate, Wiedergabe, Dark Mode.
+- [x] **Qt-Oberfläche** nach Entwurf auf Branch `wip/qt`, Funktionsumfang wie tkinter-Version.
+- [ ] Qt-Version: Nutzer-Test unter Windows, echter Test unter macOS/Linux, CI-Build umstellen, dann erst nach main.
   Grund: die Dauer-Baustellen (Titelleiste, Sterne, Type-Ahead) brauchen unter tkinter Umwege (inzwischen alle gelöst).
   `tags.py`, `util.py`, `organize`-Logik, `convert.py`, `state.py` bleiben wiederverwendbar.
 - [x] Größere Sterne nur in der Liste: seit v1.3.56 per Canvas über der Spalte.

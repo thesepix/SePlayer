@@ -1,0 +1,586 @@
+"""Qt-Oberfläche (seplayer_qt) — offscreen, isolierte Konfiguration; skip ohne PySide6.
+
+Tasten und Klicks laufen als echte Qt-Ereignisse durch die Widgets."""
+import os
+import shutil
+import sys
+import tempfile
+import time
+import unittest
+import wave
+from unittest import mock
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+os.environ["SEPLAYER_NO_TRAY"] = "1"
+
+try:
+    from PySide6.QtCore import QEvent, QPoint, Qt
+    from PySide6.QtTest import QTest
+    from PySide6.QtWidgets import QApplication, QMessageBox
+    from seplayer_qt import dialogs, models, window
+    from seplayer_qt.library import PATH
+    from seplayer_qt.models import COLUMN_IDS, RATING_COL, TITLE_COL
+    from seplayer_qt.stars import STAR_GAP, STAR_SIZE, stars_rect
+    HAVE_QT = True
+except ImportError:
+    HAVE_QT = False
+
+from seplayer import fileops
+from seplayer import state as statelib
+from seplayer import tags as taglib
+
+
+def _wav(path, seconds=30):
+    with wave.open(path, "wb") as w:
+        w.setnchannels(1)
+        w.setsampwidth(2)
+        w.setframerate(8000)
+        w.writeframes(b"\0\0" * int(8000 * seconds))
+
+
+@unittest.skipUnless(HAVE_QT, "PySide6 nicht installiert")
+class QtCase(unittest.TestCase):
+    """base/{Aaron, AK1200, Music/{Album1, Album2}, zebra}; je zwei Titel in Aaron, AK1200, Album1/2."""
+
+    def setUp(self):
+        self.app = QApplication.instance() or QApplication([])
+        cfg = tempfile.mkdtemp(prefix="seplayer_qtcfg_")
+        self.addCleanup(shutil.rmtree, cfg, True)
+        patcher = mock.patch.dict(os.environ, {"SEPLAYER_CONFIG_DIR": cfg})
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        self.base = os.path.realpath(tempfile.mkdtemp(prefix="seplayer_qt_"))
+        self.addCleanup(shutil.rmtree, self.base, True)
+        for d in ("Music/Album2", "Music/Album1", "AK1200", "Aaron", "zebra"):
+            path = os.path.join(self.base, *d.split("/"))
+            os.makedirs(path)
+            if d != "zebra":
+                for n, name in ((1, "Alpha"), (2, "Beta")):
+                    f = os.path.join(path, f"{n:02d} - {name}.wav")
+                    _wav(f)
+                    taglib.write_metadata(f, {"title": name, "track": str(n), "artist": "Band"})
+        # kein Test darf in einem unerwarteten Dialog hängen bleiben
+        self.warnings = []
+        for name in ("warning", "information"):
+            p = mock.patch.object(QMessageBox, name, side_effect=lambda *a, **k: self.warnings.append(a[-1]))
+            p.start()
+            self.addCleanup(p.stop)
+
+    def path(self, *parts):
+        return os.path.join(self.base, *parts)
+
+    def wait(self, cond, timeout=8.0, msg=""):
+        end = time.monotonic() + timeout
+        while time.monotonic() < end:
+            self.app.processEvents()
+            if cond():
+                return
+            time.sleep(0.005)
+        self.fail(f"Zeitüberschreitung {msg}")
+
+    def settle(self, ms=30):
+        end = time.monotonic() + ms / 1000
+        while time.monotonic() < end:
+            self.app.processEvents()
+            time.sleep(0.002)
+
+    def open(self, *folder, **state):
+        if state:
+            window.save_state(state)
+        win = window.MainWindow(self.app)
+        self.addCleanup(self._discard, win)
+        self.win, self.tree, self.table = win, win.tree, win.table
+        win.show()
+        win.activateWindow()
+        if folder:
+            self.go(*folder)
+        self.settle()
+        return win
+
+    def _discard(self, win):
+        win.close()
+        win.deleteLater()
+        self.app.sendPostedEvents(None, QEvent.DeferredDelete)
+
+    def go(self, *parts):
+        self.win.goto_folder(self.path(*parts))
+        self.loaded()
+        self.tree.setFocus()
+
+    def loaded(self):
+        self.wait(lambda: self.win._loader is None, msg="beim Laden")
+
+    def key(self, key, widget=None, mods=Qt.NoModifier, wait=0):
+        QTest.keyClick(widget or self.tree, key, mods)
+        self.settle(wait or 5)
+
+    def current(self, view=None):
+        return (view or self.tree).currentIndex().data()
+
+    def names(self, index):
+        m = self.tree.folders
+        return [m.index(r, 0, index).data() for r in range(m.rowCount(index))]
+
+    def playing(self):
+        return self.win.player.current["path"] if self.win.player.current else None
+
+    def star_pos(self, row, star):
+        rect = stars_rect(self.table.visualRect(self.win.proxy.index(row, RATING_COL)))
+        return QPoint(round(rect.x() + (star - 1) * (STAR_SIZE + STAR_GAP) + STAR_SIZE / 2), round(rect.center().y()))
+
+
+class TestTree(QtCase):
+    def test_alphabetical_ignoring_case(self):
+        self.open("Music", "Album2")
+        music = self.tree.currentIndex().parent()
+        self.assertEqual(self.names(music), ["Alle", "Album1", "Album2"])
+        self.assertEqual(self.names(music.parent()), ["Alle", "Aaron", "AK1200", "Music", "zebra"])
+
+    def test_arrows_never_change_playback(self):
+        self.open("Aaron")
+        self.win.play_row(0)
+        with mock.patch.object(self.win.player, "_load") as load:
+            for k in (Qt.Key_Right, Qt.Key_Down, Qt.Key_Left, Qt.Key_Up):
+                self.key(k)
+            self.win.search.setFocus()
+            for k in (Qt.Key_Left, Qt.Key_Right, Qt.Key_Space):
+                self.key(k, self.win.search)
+            self.settle(250)
+            load.assert_not_called()
+        self.assertEqual(self.win.search.text(), " ")
+
+    def test_fast_walk_loads_only_last_folder(self):
+        self.open("Aaron")
+        with mock.patch.object(window, "load_async", wraps=window.load_async) as load:
+            for _ in range(3):
+                self.key(Qt.Key_Down)
+            load.assert_not_called()
+            self.settle(300)
+            self.assertEqual([c.args[0] for c in load.call_args_list], [[self.path("zebra")]])
+
+    def test_later_choice_beats_pending_load(self):
+        self.open("Aaron")
+        self.key(Qt.Key_Down)
+        self.win.show_folder(self.path("Music", "Album1"))
+        self.settle(400)
+        self.assertEqual(self.win._folder, self.path("Music", "Album1"))
+
+    def test_passing_alle_does_not_scan(self):
+        self.open("Aaron")
+        with mock.patch.object(self.win, "show_folder") as show:
+            self.key(Qt.Key_Up, wait=250)
+            self.assertEqual(self.current(), "Alle")
+            show.assert_not_called()
+            self.settle(600)
+            show.assert_called_once_with(self.base, True)
+
+    def test_enter_plays_and_moves_to_list(self):
+        self.open("Aaron")
+        self.key(Qt.Key_Down)
+        self.key(Qt.Key_Return)
+        self.loaded()
+        self.assertEqual(self.playing(), self.path("AK1200", "01 - Alpha.wav"))
+        self.assertTrue(self.table.hasFocus())
+        self.key(Qt.Key_Down, self.table)
+        self.key(Qt.Key_Return, self.table)
+        self.assertEqual(self.playing(), self.path("AK1200", "02 - Beta.wav"))
+        self.key(Qt.Key_Left, self.table)
+        self.assertTrue(self.tree.hasFocus())
+        self.assertEqual(self.current(), "AK1200")
+
+    def test_enter_without_own_tracks_opens_folder(self):
+        self.open("Music")
+        self.key(Qt.Key_Return)
+        self.assertEqual(self.current(), "Album1")
+        self.assertIsNone(self.playing())
+        self.key(Qt.Key_Return)
+        self.loaded()
+        self.assertEqual(self.playing(), self.path("Music", "Album1", "01 - Alpha.wav"))
+
+    def test_enter_on_alle_plays_everything(self):
+        self.open("Music", "Album1")
+        self.key(Qt.Key_Up)
+        self.key(Qt.Key_Return)
+        self.loaded()
+        self.assertEqual(self.win.model.rowCount(), 4)
+        self.assertIsNotNone(self.playing())
+
+    def test_backspace_goes_up_and_folds(self):
+        self.open("Music", "Album1")
+        music = self.tree.currentIndex().parent()
+        self.key(Qt.Key_Backspace)
+        self.assertEqual(self.current(), "Music")
+        self.key(Qt.Key_Backspace)
+        self.assertEqual(self.tree.currentIndex().data(PATH), self.base)
+        self.assertTrue(self.tree.isExpanded(self.tree.currentIndex()))
+        self.assertFalse(self.tree.isExpanded(music))
+
+    def test_click_on_ancestor_folds(self):
+        self.open("Music", "Album1")
+        music = self.tree.currentIndex().parent()
+        self.tree.scrollTo(music.parent())
+        QTest.mouseClick(self.tree.viewport(), Qt.LeftButton,
+                         pos=self.tree.visualRect(music.parent()).center())
+        self.settle()
+        self.loaded()
+        self.assertFalse(self.tree.isExpanded(music))
+        self.assertEqual(self.win._folder, self.base)
+
+    def test_collapse_keeps_selection_visible(self):
+        self.open("Music", "Album1")
+        self.tree.collapse(self.tree.currentIndex().parent())
+        self.assertEqual(self.current(), "Music")
+
+    def test_typing_jumps(self):
+        self.open("Aaron")
+        self.key(Qt.Key_Z)
+        self.assertEqual(self.current(), "zebra")
+        self.tree._typed_at = 0
+        self.key(Qt.Key_M)
+        self.key(Qt.Key_U)
+        self.assertEqual(self.current(), "Music")
+        self.tree._typed_at = 0
+        self.key(Qt.Key_A)  # erst in die Unterordner des aktuellen
+        self.assertEqual(self.current(), "Alle")
+        self.tree._typed_at = 0
+        self.key(Qt.Key_A)
+        self.assertEqual(self.current(), "Album1")
+
+    def test_hidden_folders_not_listed(self):
+        os.makedirs(self.path("zebra", ".stfolder"))
+        self.open("zebra")
+        self.assertFalse(self.tree.folders.check_children(self.tree.currentIndex()))
+
+    def test_refresh_shows_new_folder(self):
+        self.open("Aaron")
+        os.makedirs(self.path("Neu"))
+        self.win._refresh()
+        self.loaded()
+        self.assertEqual(self.current(), "Aaron")
+        self.assertIn("Neu", self.names(self.tree.currentIndex().parent()))
+
+    def test_tab_switches(self):
+        self.open("Aaron")
+        self.key(Qt.Key_Tab)
+        self.assertTrue(self.table.hasFocus())
+        self.assertEqual(self.table.selected_rows(), [0])
+        self.key(Qt.Key_Tab, self.table)
+        self.assertTrue(self.tree.hasFocus())
+
+
+class TestFavorites(QtCase):
+    def test_pin_use_and_unpin(self):
+        self.open("Aaron")
+        self.assertTrue(self.win.favs.isHidden())
+        self.win._toggle_pin()
+        self.go("AK1200")
+        self.win._toggle_pin()
+        favs = self.win.favs
+        self.assertEqual([favs.folders.index(r, 0).data() for r in range(4)],
+                         ["Favoriten", "Aaron", "AK1200", "Alle Favoriten"])
+        QTest.mouseClick(favs.viewport(), Qt.LeftButton, pos=favs.visualRect(favs.folders.index(1, 0)).center())
+        self.settle()
+        self.loaded()
+        self.assertEqual(self.win._folder, self.path("Aaron"))
+        self.assertFalse(self.tree.selectionModel().hasSelection())
+        self.key(Qt.Key_Backspace, favs)
+        self.loaded()
+        self.assertEqual(self.win._folder, self.base)
+        self.assertTrue(self.tree.hasFocus())
+        self.go("AK1200")
+        self.win._toggle_pin()
+        self.assertEqual(favs.favorites, [self.path("Aaron")])
+
+    def test_arrow_moves_between_favorites_and_tree(self):
+        self.open(favorites=[self.path("Aaron")])
+        self.tree.enter_from(1)
+        self.key(Qt.Key_Up)
+        self.assertTrue(self.win.favs.hasFocus())
+        self.assertEqual(self.current(self.win.favs), "Aaron")
+        self.key(Qt.Key_Down, self.win.favs)
+        self.assertTrue(self.tree.hasFocus())
+
+    def test_all_favorites_plays_without_duplicates(self):
+        self.open(favorites=[self.path("Music"), self.path("Music", "Album1")])
+        self.win.show_all_favorites(True)
+        self.loaded()
+        self.assertEqual(self.win.model.rowCount(), 4)
+        self.assertIsNotNone(self.playing())
+
+    def test_offline_favorite_is_kept(self):
+        gone = self.path("USB-Stick")
+        self.open(favorites=[gone])
+        self.win.close()
+        self.assertEqual(window.load_state()["favorites"], [gone])
+
+
+class TestList(QtCase):
+    def rating(self, row=0):
+        return taglib.read_rating(self.win._track_at(row)["path"])
+
+    def test_click_stars_sets_and_clears(self):
+        self.open("Aaron")
+        vp = self.table.viewport()
+        for star in (1, 5, 3):
+            QTest.mouseClick(vp, Qt.LeftButton, pos=self.star_pos(1, star))
+            self.assertEqual(self.rating(1), star)
+        QTest.mouseClick(vp, Qt.LeftButton, pos=self.star_pos(1, 3))
+        self.wait(lambda: self.rating(1) == 0)
+        self.assertEqual(self.rating(0), 0)
+
+    def test_double_click_on_golden_star_plays_and_keeps_rating(self):
+        self.open("Aaron")
+        self.win.rate_selection(0)
+        self.win._rate_row(0, 4)
+        pos, vp = self.star_pos(0, 4), self.table.viewport()
+        QTest.mouseClick(vp, Qt.LeftButton, pos=pos)
+        QTest.mouseDClick(vp, Qt.LeftButton, pos=pos)
+        self.settle(600)
+        self.assertEqual(self.rating(0), 4)
+        self.assertEqual(self.playing(), self.path("Aaron", "01 - Alpha.wav"))
+
+    def test_double_click_on_selected_title_plays_without_editing(self):
+        self.open("Aaron")
+        self.table.select_only(0)
+        pos, vp = self.table.visualRect(self.win.proxy.index(0, TITLE_COL)).center(), self.table.viewport()
+        QTest.mouseClick(vp, Qt.LeftButton, pos=pos)
+        QTest.mouseDClick(vp, Qt.LeftButton, pos=pos)
+        self.settle(QApplication.doubleClickInterval() + 200)
+        self.assertNotEqual(self.table.state(), self.table.State.EditingState)
+        self.assertIsNotNone(self.playing())
+
+    def test_edit_cell_writes_tag(self):
+        self.open("Aaron")
+        self.table.setFocus()
+        self.table.select_only(0)
+        self.key(Qt.Key_F2, self.table)
+        editor = self.table.findChild(dialogs.QLineEdit, "cell")
+        editor.setText("Neuer Titel")
+        self.key(Qt.Key_Return, editor)
+        self.assertEqual(taglib.read_metadata(self.path("Aaron", "01 - Alpha.wav"))["title"], "Neuer Titel")
+        self.assertIsNone(self.playing())
+
+    def test_rate_selection_by_key_and_row_does_not_jump(self):
+        self.open("Aaron")
+        self.table.sortByColumn(RATING_COL, Qt.AscendingOrder)
+        first = self.win._track_at(0)["path"]
+        self.table.setFocus()
+        self.table.select_only(0)
+        self.key(Qt.Key_5, self.table, Qt.ControlModifier)
+        self.assertEqual(taglib.read_rating(first), 5)
+        self.assertEqual(self.win._track_at(0)["path"], first)
+
+    def test_failed_rating_reported_once(self):
+        self.open("Aaron")
+        self.table.selectAll()
+        with mock.patch.object(taglib, "write_rating", return_value=False):
+            self.win.rate_selection(3)
+        self.assertEqual(len(self.warnings), 1)
+
+    def test_rating_syncs_with_player_bar(self):
+        self.open("Aaron")
+        self.win.play_row(0)
+        self.go("AK1200")
+        self.go("Aaron")  # neue Dicts, gleiche Datei
+        self.win._rate_row(0, 4)
+        self.assertEqual(self.win.now_stars.rating, 4)
+        self.win._rate_current(2)
+        self.assertEqual(self.win._track_at(0)["rating"], 2)
+        self.assertEqual(self.rating(0), 2)
+
+    def test_filter_and_escape(self):
+        self.open("Aaron")
+        self.win.search.setText("bet band")
+        self.assertEqual(self.win.proxy.rowCount(), 1)
+        self.assertIn("1 von 2", self.win.foot.text())
+        self.win.search.setFocus()
+        self.key(Qt.Key_Escape, self.win.search)
+        self.assertEqual(self.win.proxy.rowCount(), 2)
+
+    def test_numeric_track_order_missing_last(self):
+        key = models._sort_key
+        tracks = [{"track": t, "title": "x"} for t in ("10", "", "2", "1/12")]
+        self.assertEqual([t["track"] for t in sorted(tracks, key=lambda t: key(t, "nr"))], ["1/12", "2", "10", ""])
+
+    def test_columns_fill_width(self):
+        self.open("Aaron")
+
+        def total():
+            return sum(self.table.columnWidth(i) for i in range(len(COLUMN_IDS)) if not self.table.isColumnHidden(i))
+        for width in (1500, 900, 1200):
+            self.win.resize(width, 600)
+            self.settle()
+            self.assertEqual(total(), self.table.viewport().width())
+        self.table.set_column_visible(COLUMN_IDS.index("genre"), True)
+        self.assertEqual(total(), self.table.viewport().width())
+        album = COLUMN_IDS.index("album")
+        self.table.setColumnWidth(album, 250)
+        self.settle()
+        self.assertEqual((self.table.columnWidth(album), total()), (250, self.table.viewport().width()))
+
+    def test_typing_jumps_to_title(self):
+        self.open("Aaron")
+        self.table.setFocus()
+        self.table.select_only(0)
+        self.key(Qt.Key_B, self.table)
+        self.assertEqual(self.table.selected_rows(), [1])
+
+
+class TestWindow(QtCase):
+    def test_ctrl_arrows_change_track(self):
+        self.open("Aaron")
+        self.win.play_row(0)
+        self.key(Qt.Key_Right, mods=Qt.ControlModifier)
+        self.assertEqual(self.playing(), self.path("Aaron", "02 - Beta.wav"))
+        self.key(Qt.Key_Left, mods=Qt.ControlModifier)
+        self.assertEqual(self.playing(), self.path("Aaron", "01 - Alpha.wav"))
+
+    def test_state_round_trip_and_resume(self):
+        target = self.path("Aaron", "02 - Beta.wav")
+        self.open(last_folder=self.path("Aaron"), last_track=target, last_position=999.0, last_playing=False)
+        self.loaded()
+        self.assertEqual(self.playing(), target)
+        self.assertEqual(self.table.selected_rows(), [1])
+        self.assertLess(self.win.player.position(), 0.5)
+        self.win._toggle_theme()
+        self.win._toggle_side()
+        self.table.set_column_visible(COLUMN_IDS.index("genre"), True)
+        self.win.close()
+        self.open()
+        self.assertFalse(self.win.dark)
+        self.assertTrue(self.win.left.isHidden())
+        self.assertFalse(self.table.isColumnHidden(COLUMN_IDS.index("genre")))
+
+    def test_takes_over_old_settings_without_writing_them(self):
+        statelib.save_state({**statelib.DEFAULT_STATE, "favorites": [self.path("Aaron")], "theme": "dark",
+                             "last_folder": self.path("AK1200"), "volume": 33})
+        before = open(statelib.state_path(), "rb").read()
+        self.open()
+        self.loaded()
+        self.assertEqual(self.win.favs.favorites, [self.path("Aaron")])
+        self.assertEqual((self.win._folder, self.win.volume.value()), (self.path("AK1200"), 33))
+        self.win.close()
+        self.assertEqual(open(statelib.state_path(), "rb").read(), before)
+
+    def test_broken_state_does_not_stop_start(self):
+        self.open(volume="laut", favorites=5, geometry=7, header="!", split_main=None, layout=window.LAYOUT,
+                  last_folder=3, last_track=[], loop_mode="x", last_position="?")
+        self.assertTrue(self.win.isVisible())
+
+    def test_mini_player_and_back(self):
+        self.open("Aaron")
+        size = self.win.size()
+        self.win._toggle_mini()
+        self.settle()
+        self.assertLess(self.win.height(), 120)
+        self.assertFalse(self.win.main.isVisible())
+        self.win._toggle_mini()
+        self.settle()
+        self.assertEqual(self.win.size(), size)
+        self.assertTrue(self.win.main.isVisible())
+
+    def test_outdated_load_is_ignored(self):
+        self.open()
+        self.win.show_folder(self.base, True)
+        old = self.win._loader
+        self.win.show_folder(self.path("Aaron"))
+        self.assertTrue(old.cancelled)
+        self.loaded()
+        self.win._on_batch(old, [{}], 1)
+        self.win._on_loaded(old)
+        self.assertEqual(self.win.model.rowCount(), 2)
+
+    def test_big_folder_arrives_in_batches_and_queue_grows(self):
+        self.open("Aaron")
+        with mock.patch.object(models.FolderLoader, "FIRST", 3):
+            self.win._play_folder(self.base, True)
+            self.wait(self.playing)
+            first = self.playing()
+            self.loaded()
+        self.assertEqual(self.win.model.rowCount(), 8)
+        self.assertEqual(self.playing(), first)
+        self.assertEqual(len(self.win.player.queue), 8)
+        shown = [t["track"] for t in self.win._visible_tracks()]
+        self.assertEqual(shown, sorted(shown))
+
+    def test_breadcrumb_goes_up(self):
+        self.open("Music", "Album1")
+        parts = self.win._path_parts()
+        self.assertEqual([p[0] for p in parts[-2:]], ["Music", "Album1"])
+        self.win.top.where.navigate.emit(parts[-2][1])
+        self.assertEqual(self.win._folder, self.path("Music"))
+        self.assertEqual(self.current(), "Music")
+
+
+class TestDialogs(QtCase):
+    def props(self, *rows):
+        self.open("Aaron")
+        tracks = [self.win._track_at(r) for r in rows]
+        return dialogs.PropertiesDialog(self.win, tracks, self.win.player.release_file,
+                                        self.win.model.refresh_track, self.win._cover_changed)
+
+    def test_properties_single(self):
+        d = self.props(0)
+        d.entries["album"].setText("Neues Album")
+        d.stars.button(4).setChecked(True)
+        d.save()
+        meta = taglib.read_metadata(self.path("Aaron", "01 - Alpha.wav"))
+        self.assertEqual((meta["album"], meta["rating"], meta["title"]), ("Neues Album", 4, "Alpha"))
+
+    def test_properties_multi_changes_only_edited_fields(self):
+        d = self.props(0, 1)
+        self.assertEqual((d.entries["artist"].text(), d.entries["title"].text()), ("Band", ""))
+        d.entries["genre"].setText("Breakcore")
+        d.save()
+        metas = [taglib.read_metadata(self.path("Aaron", n)) for n in ("01 - Alpha.wav", "02 - Beta.wav")]
+        self.assertEqual([(m["title"], m["genre"]) for m in metas], [("Alpha", "Breakcore"), ("Beta", "Breakcore")])
+
+    def test_organize_renames_playing_file(self):
+        self.open("Aaron")
+        self.win.play_row(0)
+        self.settle(200)
+        d = dialogs.OrganizeDialog(self.win, [self.win._track_at(0)], self.win.player.release_file, self.win._reload)
+        d.pattern.setText("# title")
+        d.rename()
+        self.loaded()
+        self.assertEqual(sorted(os.listdir(self.path("Aaron"))), ["02 - Beta.wav", "1 Alpha.wav"])
+        self.assertEqual(self.playing(), self.path("Aaron", "1 Alpha.wav"))
+
+    def test_titles_from_filenames_asks_first(self):
+        self.open("Aaron")
+        taglib.write_metadata(self.path("Aaron", "01 - Alpha.wav"), {"title": "falsch"})
+        self.go("Aaron")
+        self.table.selectAll()
+        for answer, title in ((QMessageBox.No, "falsch"), (QMessageBox.Yes, "Alpha")):
+            with mock.patch.object(QMessageBox, "question", return_value=answer):
+                self.win._titles_from_filenames()
+            self.assertEqual(taglib.read_metadata(self.path("Aaron", "01 - Alpha.wav"))["title"], title)
+
+    def test_search_everywhere_plays_hit(self):
+        self.open("Aaron")
+        d = dialogs.SearchDialog(self.win, self.base)
+        self.addCleanup(d.close)
+        d.open_track.connect(self.win.goto_track)
+        d.query.setText("band beta")
+        d._toggle()
+        self.wait(lambda: d.job is None)
+        self.assertEqual(d.results.count(), 4)
+        d.results.itemActivated.emit(d.results.item(1))
+        self.loaded()
+        self.assertEqual(self.playing(), self.path("AK1200", "02 - Beta.wav"))
+
+    def test_convert(self):
+        if not fileops.find_ffmpeg():
+            self.skipTest("ffmpeg fehlt")
+        self.open("Aaron")
+        d = dialogs.ConvertDialog(self.win, [self.win._track_at(0)], self.win._reload)
+        d.convert()
+        self.wait(lambda: d.job is None, 20)
+        self.loaded()
+        self.assertEqual(self.win.model.rowCount(), 3)
+        self.assertTrue(os.path.getsize(self.path("Aaron", "01 - Alpha.flac")) > 0)
+
+
+if __name__ == "__main__":
+    unittest.main()

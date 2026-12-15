@@ -1,15 +1,11 @@
 """Auto-Organize: ausgewählte Dateien per Muster aus ihren Tags umbenennen (wie MediaMonkey)."""
 import contextlib
-import os
-import time
 import tkinter as tk
 from tkinter import messagebox, ttk
 
 from . import dpi, theme
 from .dpi import px
-from .util import apply_filename_pattern
-
-DEFAULT_PATTERN = "## - artist - title"
+from .fileops import DEFAULT_PATTERN, planned_names, rename_tracks
 
 
 class AutoOrganizeDialog(tk.Toplevel):
@@ -46,12 +42,7 @@ class AutoOrganizeDialog(tk.Toplevel):
         self.grab_set()
 
     def _planned_names(self):
-        planned = []
-        for i, track in enumerate(self.tracks):
-            base = apply_filename_pattern(self.pattern_var.get(), track, i + 1)
-            ext = os.path.splitext(track["path"])[1]
-            planned.append((track, base + ext if base else ""))
-        return planned
+        return planned_names(self.tracks, self.pattern_var.get())
 
     def _refresh_preview(self):
         self.preview.delete(0, tk.END)
@@ -59,43 +50,8 @@ class AutoOrganizeDialog(tk.Toplevel):
             self.preview.insert(tk.END, f"{track['filename']}  ->  {new_name or '(unverändert)'}")
 
     def _do_rename(self):
-        renamed, skipped, errors = [], [], []
         try:
-            for i, (track, new_name) in enumerate(self._planned_names()):
-                if not new_name:
-                    skipped.append(track["filename"])
-                    continue
-                folder = os.path.dirname(track["path"])
-                target = os.path.join(folder, new_name)
-                if os.path.abspath(target) == os.path.abspath(track["path"]):
-                    skipped.append(track["filename"])
-                    continue
-                ext = os.path.splitext(new_name)[1]
-                base = new_name[:-len(ext)] if ext else new_name
-                n = 1
-                while os.path.exists(target):
-                    target = os.path.join(folder, f"{base} ({n}){ext}")
-                    n += 1
-                try:
-                    # guard = engine.free_file: die spielende Datei wird kurz freigegeben
-                    # und am NEUEN Namen (target) an letzter Position nahtlos fortgesetzt
-                    with self.guard(track["path"], target):
-                        for attempt in range(3):
-                            try:
-                                os.rename(track["path"], target)
-                                break
-                            except OSError as exc:
-                                # WinError 32/183: noch gesperrt -> kurzer Retry
-                                if getattr(exc, "winerror", None) in (32, 183) and attempt < 2:
-                                    time.sleep(0.3)
-                                    continue
-                                raise
-                except Exception as exc:
-                    errors.append(f"{track['filename']}: {exc}")
-                    continue
-                track["path"] = target
-                track["filename"] = os.path.basename(target)
-                renamed.append(f"{os.path.basename(target)}")
+            renamed, skipped, errors = rename_tracks(self._planned_names(), self.guard)
         finally:
             # Anzeige IMMER neu laden (auch bei Fehlern) - sonst zeigen alte Namen
             # auf nicht mehr existente Dateien ("Datei nicht gefunden")

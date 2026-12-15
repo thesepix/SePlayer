@@ -1,47 +1,59 @@
-"""Hauptfenster des Qt-Prototyps: Favoriten + Ordnerbaum + Cover links, Titelliste Mitte,
-Player-Leiste unten, Statusleiste. Layout/Spalten/Theme/Resume werden in state_qt.json gespeichert."""
+"""Hauptfenster: eine obere Zeile (zugleich Titelleiste), Seitenleiste, Titelliste, Player-Leiste.
+
+Zustand (Layout, Spalten, Farbschema, letzte Wiedergabe) liegt in state_qt.json."""
 import base64
 import json
 import os
 import subprocess
 import sys
 
-from PySide6.QtCore import QByteArray, QDir, QSize, Qt, QTimer
-from PySide6.QtGui import (QColor, QIcon, QKeySequence, QPalette, QPixmap,
-                           QShortcut)
-from PySide6.QtWidgets import (QAbstractItemView, QApplication, QFileDialog,
-                               QFileSystemModel, QHBoxLayout, QHeaderView, QLabel,
-                               QLineEdit, QListWidget, QMainWindow, QMenu, QMessageBox,
-                               QSlider, QSplitter, QStyle, QSystemTrayIcon, QTableView,
-                               QToolButton, QTreeView, QVBoxLayout, QWidget)
+from PySide6.QtCore import QByteArray, QEvent, Qt, QTimer
+from PySide6.QtGui import QAction, QActionGroup, QIcon, QKeySequence, QShortcut
+from PySide6.QtWidgets import (QApplication, QFileDialog, QFrame, QHBoxLayout, QLabel, QMainWindow, QMenu,
+                               QMessageBox, QSplitter, QSystemTrayIcon, QVBoxLayout, QWidget)
 
 from seplayer import state as statelib
 from seplayer import tags as taglib
-from seplayer.util import format_time, resource_path
+from seplayer.util import resource_path, title_from_filename
 
-from . import __version__
-from .models import (COLUMNS, RATING_COL, TrackFilterProxy, TrackModel,
-                     load_folder_async)
+from . import __version__, theme
+from .dialogs import ConvertDialog, OrganizeDialog, PreferencesDialog, PropertiesDialog, SearchDialog
+from .library import KIND, PATH, FavoriteList, FolderTree, display_name, same_path
+from .models import COLUMN_IDS, COLUMNS, TrackModel, TrackView, format_time, load_async
 from .player import Player
-from .stars import StarDelegate
+from .stars import StarBar
+from .tracklist import TrackTable
+from .widgets import CoverView, IconButton, NowLabel, Slider, TopBar
 
 STATE_FILE = "state_qt.json"
-DEFAULT_HIDDEN = {"genre", "year", "filename", "path"}
+LAYOUT = 2  # erhöhen, wenn gespeicherte Spalten/Aufteilungen nicht mehr passen
+PLAYBAR_H = 62
+MINI_WIDTH = 720
+TAKE_OVER = ("favorites", "last_folder", "last_track", "last_position", "theme", "volume", "loop_mode",
+             "autoload_last", "resume_last")
 
+
+# ---------- Zustand ----------
 
 def load_state():
     try:
         with open(os.path.join(statelib.config_dir(), STATE_FILE), encoding="utf-8") as fh:
             data = json.load(fh)
-            return data if isinstance(data, dict) else {}
+            if isinstance(data, dict):
+                return data
     except (OSError, ValueError):
-        return {}
+        pass
+    old = statelib.load_state()  # erster Start: aus der bisherigen Version übernehmen (nur lesen)
+    return {k: old[k] for k in TAKE_OVER if k in old}
 
 
 def save_state(data):
+    """Erst daneben schreiben, dann ersetzen — ein Absturz lässt nie eine halbe Datei zurück."""
+    path = os.path.join(statelib.config_dir(), STATE_FILE)
     try:
-        with open(os.path.join(statelib.config_dir(), STATE_FILE), "w", encoding="utf-8") as fh:
+        with open(path + ".tmp", "w", encoding="utf-8") as fh:
             json.dump(data, fh, ensure_ascii=False, indent=2)
+        os.replace(path + ".tmp", path)
     except OSError:
         pass
 
@@ -53,55 +65,15 @@ def _b64(qba):
 def _unb64(text):
     try:
         return QByteArray(base64.b64decode(text or ""))
-    except Exception:
+    except (ValueError, TypeError):
         return QByteArray()
 
 
-def apply_theme(app, dark):
-    """Fusion + Farbschema. Qt färbt damit unter Windows 10/11 auch die Titelleiste passend —
-    ohne DWM-/uxtheme-Hacks wie in der tkinter-Version."""
-    app.setStyle("Fusion")
-    hints = app.styleHints()
-    if hasattr(hints, "setColorScheme"):  # Qt >= 6.8
-        hints.setColorScheme(Qt.ColorScheme.Dark if dark else Qt.ColorScheme.Light)
-    pal = QPalette()
-    if dark:
-        c = {
-            QPalette.Window: "#2b2b2b", QPalette.WindowText: "#e8e8e8",
-            QPalette.Base: "#232323", QPalette.AlternateBase: "#2e2e2e",
-            QPalette.Text: "#e8e8e8", QPalette.Button: "#353535",
-            QPalette.ButtonText: "#e8e8e8", QPalette.Highlight: "#3a6ea5",
-            QPalette.HighlightedText: "#ffffff", QPalette.ToolTipBase: "#3c3c3c",
-            QPalette.ToolTipText: "#e8e8e8", QPalette.PlaceholderText: "#8a8a8a",
-            QPalette.Mid: "#6a6a6a", QPalette.Link: "#6fa8ff",
-        }
-        for role, color in c.items():
-            pal.setColor(role, QColor(color))
-        pal.setColor(QPalette.Disabled, QPalette.Text, QColor("#777777"))
-        pal.setColor(QPalette.Disabled, QPalette.ButtonText, QColor("#777777"))
-    else:
-        pal = app.style().standardPalette()
-    app.setPalette(pal)
-
-
-def set_windows_titlebar(widget, dark):
-    """Windows 10 (2004+)/11: Titelleiste per dokumentiertem DWM-Attribut 20
-    (DWMWA_USE_IMMERSIVE_DARK_MODE) färben. Qt liefert über winId() direkt das echte
-    Rahmenfenster — kein Raten wie bei tkinter. Danach Rahmen neu zeichnen lassen."""
-    if sys.platform != "win32":
-        return False
+def _number(value, default):
     try:
-        import ctypes
-        from ctypes import wintypes
-        hwnd = wintypes.HWND(int(widget.winId()))
-        val = ctypes.c_int(1 if dark else 0)
-        ok = ctypes.windll.dwmapi.DwmSetWindowAttribute(
-            hwnd, 20, ctypes.byref(val), ctypes.sizeof(val)) == 0
-        # SWP_NOSIZE|NOMOVE|NOZORDER|NOACTIVATE|FRAMECHANGED
-        ctypes.windll.user32.SetWindowPos(hwnd, None, 0, 0, 0, 0, 0x37)
-        return ok
-    except Exception:
-        return False
+        return float(value)
+    except (TypeError, ValueError):
+        return default
 
 
 class MainWindow(QMainWindow):
@@ -110,187 +82,213 @@ class MainWindow(QMainWindow):
         self.app = app
         self.state = load_state()
         self.dark = self.state.get("theme", "dark") == "dark"
-        apply_theme(app, self.dark)
-        self.setWindowTitle(f"SePlayer {__version__}")
+        theme.install_translation(app)
+        theme.apply(app, self.dark)
+        if sys.platform in ("win32", "darwin"):
+            # Inhalt bis in die Titelleiste ziehen; die Fensterknöpfe zeichnet weiter das System
+            self.setWindowFlags(Qt.Window | Qt.CustomizeWindowHint | Qt.WindowMinMaxButtonsHint
+                                | Qt.WindowCloseButtonHint | Qt.ExpandedClientAreaHint | Qt.NoTitleBarBackgroundHint)
+            self.setAttribute(Qt.WA_ContentsMarginsRespectsSafeArea, False)
+            self._own_title_bar()
         self._icon = QIcon(resource_path(os.path.join("seplayer", "assets", "icon.png")))
         self.setWindowIcon(self._icon)
-        self._load_token = 0
-        self._folder = None
-        self._resume_pending = None
-        self._seeking = False
+        self.setWindowTitle(f"SePlayer {__version__}")
+        self._folder = None       # angezeigter Ordner (None bei „Alle Favoriten“)
+        self._recursive = False
+        self._loader = None
+        self._then = None         # sobald Titel da sind auszuführen: f(tracks)
+        self._growing_queue = None
+        self._progress = ""
+        self._length = 0          # Gesamtdauer der angezeigten Titel
+        self._cover_path = None
+        self._mini_restore = None
+        self._search_dialog = None
 
-        self.player = Player(self, volume=self.state.get("volume", 70) / 100.0)
-        self.player.loop_mode = self.state.get("loop_mode", "off")
-
+        self.player = Player(self, volume=_number(self.state.get("volume"), 70) / 100.0)
+        if self.state.get("loop_mode") in ("off", "all", "one"):
+            self.player.loop_mode = self.state["loop_mode"]
         self._build_ui()
+        self._build_menu()
         self._build_tray()
         self._connect()
         self._restore_layout()
+        self._start()
 
-        last = self.state.get("last_folder")
-        if last and os.path.isdir(last):
-            self.show_folder(last)
-        self._prepare_resume()
+    def _own_title_bar(self):
+        """Windows: Qt malt sonst Logo, Titel und Knöpfe über unsere Zeile. Die Hinweise dafür werden am
+        fertigen Fenster weggenommen; die Fensterstile kommen direkt zurück, damit Andocken am Rand,
+        Alt+F4, Systemmenü und Minimieren per Taskleiste wie gewohnt gehen."""
+        if sys.platform != "win32" or self.app.platformName() != "windows":
+            return
+        import ctypes
+        hwnd = ctypes.c_void_p(int(self.winId()))
+        self.windowHandle().setFlags(Qt.Window | Qt.CustomizeWindowHint
+                                     | Qt.ExpandedClientAreaHint | Qt.NoTitleBarBackgroundHint)
+        user32 = ctypes.windll.user32
+        style = user32.GetWindowLongW(hwnd, -16)
+        user32.SetWindowLongW(hwnd, -16, style | 0x00080000 | 0x00020000 | 0x00010000)  # SYSMENU, MIN-, MAXIMIZEBOX
+        user32.SetWindowPos(hwnd, None, 0, 0, 0, 0, 0x37)  # Rahmen neu berechnen
+
+    def changeEvent(self, event):
+        super().changeEvent(event)
+        if event.type() == QEvent.WindowStateChange and hasattr(self, "top"):
+            self.top.update_max_button()
 
     # ---------- Aufbau ----------
     def _build_ui(self):
-        # Toolbar oben: Menü, Sterne für die Auswahl, Suche
-        top = QWidget()
-        tl = QHBoxLayout(top)
-        tl.setContentsMargins(6, 4, 6, 4)
-        self.menu_btn = QToolButton(text="☰")
-        self.menu_btn.setPopupMode(QToolButton.InstantPopup)
-        menu = QMenu(self)
-        menu.addAction("Ordner öffnen …", self._open_folder_dialog, QKeySequence("Ctrl+O"))
-        self.act_theme = menu.addAction("Dunkles Design", self._toggle_theme)
-        self.act_theme.setCheckable(True)
-        self.act_theme.setChecked(self.dark)
-        menu.addAction("Aktuellen Ordner pinnen", self._pin_current)
-        menu.addSeparator()
-        menu.addAction("Über …", self._about)
-        menu.addAction("Beenden", self._quit, QKeySequence("Ctrl+Q"))
-        self.menu_btn.setMenu(menu)
-        tl.addWidget(self.menu_btn)
-        tl.addSpacing(12)
-        tl.addWidget(QLabel("Bewertung:"))
-        self.star_btns = []
-        for n in range(1, 6):
-            b = QToolButton(text="★")
-            b.setToolTip(f"{n} Stern(e) für alle markierten Titel")
-            b.setAutoRaise(True)
-            b.setStyleSheet("QToolButton { font-size: 18px; color: #f5b301; }")
-            b.clicked.connect(lambda _=False, n=n: self.rate_selection(n))
-            tl.addWidget(b)
-            self.star_btns.append(b)
-        clear = QToolButton(text="✕")
-        clear.setToolTip("Bewertung der markierten Titel entfernen")
-        clear.setAutoRaise(True)
-        clear.clicked.connect(lambda: self.rate_selection(0))
-        tl.addWidget(clear)
-        tl.addStretch(1)
-        self.search = QLineEdit(placeholderText="Suchen (Strg+F) …")
-        self.search.setClearButtonEnabled(True)
-        self.search.setFixedWidth(260)
-        tl.addWidget(self.search)
+        self.top = TopBar()
+        self.search = self.top.search
 
-        # Links: Favoriten / Ordnerbaum / Cover
-        self.fav_list = QListWidget()
-        self.fav_list.setToolTip("Favoriten — Doppelklick lädt den Ordner, Rechtsklick entfernt")
-        self.fs_model = QFileSystemModel(self)
-        self.fs_model.setFilter(QDir.AllDirs | QDir.NoDotAndDotDot | QDir.Drives)
-        self.fs_model.setRootPath("")
-        self.tree = QTreeView()
-        self.tree.setModel(self.fs_model)
-        for col in range(1, self.fs_model.columnCount()):
-            self.tree.hideColumn(col)
-        self.tree.setHeaderHidden(True)
-        self.tree.setAnimated(False)
-        self.tree.setContextMenuPolicy(Qt.CustomContextMenu)
-        # Type-Ahead ist bei QTreeView eingebaut (keyboardSearch): Buchstaben tippen springt
-        # zum nächsten passenden Eintrag — das, wofür die tkinter-Version ~15 Releases brauchte.
-        self.cover = QLabel(alignment=Qt.AlignCenter)
-        self.cover.setMinimumHeight(120)
-        fav_box = QWidget()
-        fl = QVBoxLayout(fav_box)
-        fl.setContentsMargins(4, 4, 0, 0)
-        fl.setSpacing(2)
-        fl.addWidget(QLabel("<b>Favoriten</b> <small>(Rechtsklick auf Ordner → pinnen)</small>"))
-        fl.addWidget(self.fav_list)
+        self.favs, self.tree = FavoriteList(), FolderTree()
+        self._last_nav = self.tree  # wohin ← aus der Liste zurückführt
+        folders = QWidget()
+        fl = QVBoxLayout(folders)
+        fl.setContentsMargins(0, 4, 0, 0)
+        fl.setSpacing(0)
+        fl.addWidget(self.favs)
+        fl.addWidget(self.tree, 1)
+        self.cover = CoverView()
         self.left = QSplitter(Qt.Vertical)
-        self.left.addWidget(fav_box)
-        self.left.addWidget(self.tree)
+        self.left.setObjectName("side")
+        self.left.setHandleWidth(1)
+        self.left.addWidget(folders)
         self.left.addWidget(self.cover)
-        self.left.setStretchFactor(1, 1)
+        self.left.setStretchFactor(0, 1)
+        self.left.setCollapsible(0, False)
+        self.left.setMinimumWidth(150)
 
-        # Mitte: Titelliste
         self.model = TrackModel(self)
         self.model.write_guard = self.player.release_file
-        self.proxy = TrackFilterProxy(self)
-        self.proxy.setSourceModel(self.model)
-        self.table = QTableView()
-        self.table.setModel(self.proxy)
-        self.table.setSortingEnabled(True)
-        self.table.setSelectionBehavior(QAbstractItemView.SelectRows)
-        self.table.setSelectionMode(QAbstractItemView.ExtendedSelection)
-        self.table.setEditTriggers(QAbstractItemView.NoEditTriggers)
-        self.table.setAlternatingRowColors(True)
-        self.table.setShowGrid(False)
-        self.table.setWordWrap(False)
-        self.table.verticalHeader().hide()
-        self.table.verticalHeader().setDefaultSectionSize(24)
+        self.proxy = TrackView(self.model, self)
+        self.table = TrackTable(self.proxy)
         self.table.setContextMenuPolicy(Qt.CustomContextMenu)
-        self.star_delegate = StarDelegate(self.table)
-        self.table.setItemDelegateForColumn(RATING_COL, self.star_delegate)
-        hh = self.table.horizontalHeader()
-        hh.setSectionsMovable(True)       # Spalten per Drag verschieben
-        hh.setStretchLastSection(False)
-        hh.setContextMenuPolicy(Qt.CustomContextMenu)  # Rechtsklick: ein-/ausblenden
-        hh.setSectionResizeMode(QHeaderView.Interactive)
-        for i, (cid, _title, width) in enumerate(COLUMNS):
-            self.table.setColumnWidth(i, width)
-            self.table.setColumnHidden(i, cid in DEFAULT_HIDDEN)
+        self.foot = QLabel()
+        self.foot.setObjectName("foot")
+        self.foot.setFixedHeight(25)
+        right = QWidget()
+        rl = QVBoxLayout(right)
+        rl.setContentsMargins(0, 0, 0, 0)
+        rl.setSpacing(0)
+        rl.addWidget(self.table, 1)
+        rl.addWidget(self.foot)
 
         self.main = QSplitter(Qt.Horizontal)
+        self.main.setHandleWidth(1)
+        self.main.setChildrenCollapsible(False)
         self.main.addWidget(self.left)
-        self.main.addWidget(self.table)
+        self.main.addWidget(right)
         self.main.setStretchFactor(1, 1)
-
-        # Unten: Player-Leiste
-        bar = QWidget()
-        bl = QHBoxLayout(bar)
-        bl.setContentsMargins(6, 2, 6, 4)
-        st = self.style()
-        self.btn_prev = QToolButton(icon=st.standardIcon(QStyle.SP_MediaSkipBackward))
-        self.btn_play = QToolButton(icon=st.standardIcon(QStyle.SP_MediaPlay))
-        self.btn_stop = QToolButton(icon=st.standardIcon(QStyle.SP_MediaStop))
-        self.btn_next = QToolButton(icon=st.standardIcon(QStyle.SP_MediaSkipForward))
-        self.btn_loop = QToolButton()
-        for b in (self.btn_prev, self.btn_play, self.btn_stop, self.btn_next, self.btn_loop):
-            b.setIconSize(QSize(22, 22))
-            b.setAutoRaise(True)
-            bl.addWidget(b)
-        self._update_loop_button()
-        self.track_label = QLabel("–")
-        self.track_label.setMinimumWidth(200)
-        bl.addWidget(self.track_label)
-        self.time_cur = QLabel("00:00")
-        self.slider = QSlider(Qt.Horizontal)
-        self.slider.setRange(0, 1000)
-        self.time_total = QLabel("00:00")
-        bl.addWidget(self.time_cur)
-        bl.addWidget(self.slider, 1)
-        bl.addWidget(self.time_total)
-        bl.addSpacing(10)
-        bl.addWidget(QLabel("🔊"))
-        self.volume = QSlider(Qt.Horizontal)
-        self.volume.setRange(0, 100)
-        self.volume.setValue(int(self.state.get("volume", 70)))
-        self.volume.setFixedWidth(110)
-        bl.addWidget(self.volume)
 
         central = QWidget()
         cl = QVBoxLayout(central)
         cl.setContentsMargins(0, 0, 0, 0)
         cl.setSpacing(0)
-        cl.addWidget(top)
+        cl.addWidget(self.top)
         cl.addWidget(self.main, 1)
-        cl.addWidget(bar)
+        cl.addWidget(self._build_playbar())
         self.setCentralWidget(central)
-        self.status = self.statusBar()
+        self.setMinimumSize(620, 320)
 
-        QShortcut(QKeySequence("Ctrl+F"), self, self.search.setFocus)
+    def _build_playbar(self):
+        bar = QFrame()
+        bar.setObjectName("playbar")
+        bar.setFixedHeight(PLAYBAR_H)
+        lay = QHBoxLayout(bar)
+        lay.setContentsMargins(12, 1, 14, 0)
+        lay.setSpacing(4)
+        self.btn_prev = IconButton("prev", "Voriger Titel (Strg+←)")
+        self.btn_play = IconButton("play", "Wiedergabe/Pause (Leertaste)", (40, 40), round_=True)
+        self.btn_next = IconButton("next", "Nächster Titel (Strg+→)")
+        for b in (self.btn_prev, self.btn_play, self.btn_next):
+            lay.addWidget(b)
+        lay.addSpacing(8)
 
-        def local(key, widget, slot):
-            # nur wenn das Widget den Fokus hat (sonst kapert z. B. Leertaste das Suchfeld)
-            sc = QShortcut(QKeySequence(key), widget, slot)
-            sc.setContext(Qt.WidgetShortcut)
-            return sc
-        local(Qt.Key_Escape, self.search, self.search.clear)
-        local(Qt.Key_Return, self.table, self.play_selected)
-        local(Qt.Key_Enter, self.table, self.play_selected)
-        local(Qt.Key_Space, self.table, self.player.toggle)
-        local(Qt.Key_Right, self.table, self.player.next)
-        local(Qt.Key_Left, self.table, self.player.previous)
+        self.now = NowLabel()
+        self.time_cur, self.time_total = QLabel("0:00"), QLabel("0:00")
+        self.slider = Slider(10000, "Position")
+        self.slider.setEnabled(False)
+        row = QHBoxLayout()
+        row.setSpacing(4)
+        for w, align in ((self.time_cur, Qt.AlignRight), (self.time_total, Qt.AlignLeft)):
+            w.setObjectName("hint")
+            w.setAlignment(align | Qt.AlignVCenter)
+            w.setMinimumWidth(38)
+        row.addWidget(self.time_cur)
+        row.addWidget(self.slider, 1)
+        row.addWidget(self.time_total)
+        mid = QVBoxLayout()
+        mid.setSpacing(0)
+        mid.addStretch(1)
+        mid.addWidget(self.now)
+        mid.addLayout(row)
+        mid.addStretch(1)
+        lay.addLayout(mid, 1)
+        lay.addSpacing(8)
+
+        self.now_stars = StarBar()
+        self.now_stars.setEnabled(False)
+        lay.addWidget(self.now_stars)
+        lay.addSpacing(6)
+        self.btn_loop = IconButton("loop", "")
+        lay.addWidget(self.btn_loop)
+        self.btn_mute = IconButton("volume", "Ton aus/an", (28, 28))
+        lay.addWidget(self.btn_mute)
+        self.volume = Slider(100, "Lautstärke")
+        self.volume.setFixedWidth(104)
+        self.volume.setValue(int(_number(self.state.get("volume"), 70)))
+        lay.addWidget(self.volume)
+        self._update_loop_button()
+        return bar
+
+    def _build_menu(self):
+        """Hauptmenü hinter ☰. Aktionen hängen am Fenster, damit die Tastenkürzel überall gelten."""
+        m = self.menu = QMenu(self)
+
+        def add(text, slot, key=None, menu=m):
+            a = menu.addAction(text, slot)
+            if key:
+                a.setShortcut(QKeySequence(key))
+                self.addAction(a)
+            return a
+        add("Ordner öffnen …", self._open_folder_dialog, "Ctrl+O")
+        add("Überall suchen …", self._open_search, "Ctrl+Shift+F")
+        self.act_pin = add("", self._toggle_pin, "Ctrl+D")
+        add("Neu einlesen", self._refresh, "F5")
+        m.addSeparator()
+        view = m.addMenu("Ansicht")
+        self.act_side = add("Seitenleiste", self._toggle_side, "Ctrl+B", view)
+        self.act_side.setCheckable(True)
+        self.act_mini = add("Mini-Player", self._toggle_mini, "Ctrl+M", view)
+        self.act_mini.setCheckable(True)
+        self.act_dark = add("Dunkles Design", self._toggle_theme, None, view)
+        self.act_dark.setCheckable(True)
+        self.columns_menu = view.addMenu("Spalten")
+        self.columns_menu.aboutToShow.connect(lambda: self._fill_columns_menu(self.columns_menu))
+        loop = m.addMenu("Wiederholen")
+        self.loop_group = QActionGroup(self)
+        for mode, text in (("off", "Aus"), ("all", "Alle"), ("one", "Einen Titel")):
+            a = loop.addAction(text, lambda mode=mode: self._set_loop(mode))
+            a.setCheckable(True)
+            a.setData(mode)
+            self.loop_group.addAction(a)
+        m.addSeparator()
+        add("Einstellungen …", self._open_preferences)
+        add("Tastenkürzel …", self._show_keys, "F1")
+        add("Über SePlayer …", self._about)
+        m.addSeparator()
+        add("Beenden", self.close, "Ctrl+Q")
+        m.aboutToShow.connect(self._update_menu)
+        self._update_menu()
+
+    def _update_menu(self):
+        pinned = bool(self._folder) and any(same_path(self._folder, f) for f in self.favs.favorites)
+        self.act_pin.setText("Ordner aus Favoriten entfernen" if pinned else "Ordner zu Favoriten")
+        self.act_pin.setEnabled(bool(self._folder))
+        self.act_side.setChecked(not self.left.isHidden())
+        self.act_mini.setChecked(self._mini_restore is not None)
+        self.act_dark.setChecked(self.dark)
+        for a in self.loop_group.actions():
+            a.setChecked(a.data() == self.player.loop_mode)
 
     def _build_tray(self):
         self.tray = None
@@ -298,342 +296,673 @@ class MainWindow(QMainWindow):
             return
         self.tray = QSystemTrayIcon(self._icon, self)
         self.tray.setToolTip("SePlayer")
-        m = QMenu()
-        m.addAction("Play / Pause", self.player.toggle)
-        m.addSeparator()
-        m.addAction("⏮ Zurück", self.player.previous)
-        m.addAction("⏭ Weiter", self.player.next)
-        m.addAction("⏹ Stop", self.player.stop)
+        m = self._tray_menu = QMenu()
+        m.addAction("Wiedergabe/Pause", self.toggle_play)
+        m.addAction("Voriger Titel", self.player.previous)
+        m.addAction("Nächster Titel", self.player.next)
         m.addSeparator()
         m.addAction("Fenster zeigen", self._show_window)
-        m.addAction("Beenden", self._quit)
-        self._tray_menu = m
+        m.addAction("Beenden", self.close)
         self.tray.setContextMenu(m)
         self.tray.activated.connect(
-            lambda reason: self.player.toggle() if reason == QSystemTrayIcon.Trigger else None)
+            lambda reason: self.toggle_play() if reason == QSystemTrayIcon.Trigger else None)
         self.tray.show()
 
     def _connect(self):
-        self.tree.selectionModel().currentChanged.connect(self._on_tree_current)
-        self.tree.customContextMenuRequested.connect(self._tree_menu)
-        self.fav_list.itemDoubleClicked.connect(lambda it: self._goto_folder(it.text()))
-        self.fav_list.setContextMenuPolicy(Qt.CustomContextMenu)
-        self.fav_list.customContextMenuRequested.connect(self._fav_menu)
-        self.table.doubleClicked.connect(lambda idx: self.play_row(idx))
+        self.top.menu_btn.clicked.connect(
+            lambda: self.menu.popup(self.top.menu_btn.mapToGlobal(self.top.menu_btn.rect().bottomLeft())))
+        self.top.side_btn.clicked.connect(self._toggle_side)
+        self.top.theme_btn.clicked.connect(self._toggle_theme)
+        self.top.mini_btn.clicked.connect(self._toggle_mini)
+        self.top.where.navigate.connect(self.goto_folder)
+        self.search.textChanged.connect(self._on_search)
+        self.search.returnPressed.connect(self.table.take_focus)
+
+        for view, other in ((self.favs, self.tree), (self.tree, self.favs)):
+            view.setContextMenuPolicy(Qt.CustomContextMenu)
+            view.chosen.connect(lambda path, rec: self.show_folder(path, rec))
+            view.play_requested.connect(self._play_folder)
+            view.favorites_chosen.connect(self.show_all_favorites)
+            view.focus_list.connect(self.table.take_focus)
+            view.toggle_play.connect(self.toggle_play)
+            view.customContextMenuRequested.connect(lambda pos, v=view: self._tree_menu(v, pos))
+            view.selectionModel().selectionChanged.connect(
+                lambda _new, _old, v=view, o=other: self._on_nav_selection(v, o))
+        self.favs.leave.connect(lambda d: self.tree.enter_from(d) if d > 0 else None)
+        self.tree.leave.connect(lambda d: self.favs.enter_from(d) if d < 0 and self.favs.favorites else None)
+        self.favs.up_requested.connect(self._up_from_favorite)
+
+        self.table.play_row.connect(self.play_row)
+        self.table.rate_clicked.connect(self._rate_row)
+        self.table.focus_tree.connect(lambda: self._last_nav.setFocus())
+        self.table.toggle_play.connect(self.toggle_play)
         self.table.customContextMenuRequested.connect(self._table_menu)
         self.table.horizontalHeader().customContextMenuRequested.connect(self._header_menu)
         self.table.selectionModel().selectionChanged.connect(self._on_selection)
-        self.table.viewport().installEventFilter(self)
-        self.search.textChanged.connect(self._on_search)
-        self.btn_play.clicked.connect(self.player.toggle)
-        self.btn_stop.clicked.connect(self.player.stop)
-        self.btn_next.clicked.connect(self.player.next)
+        self.model.write_failed.connect(self._on_write_failed)
+        self.model.track_edited.connect(self._on_track_edited)
+
+        self.btn_play.clicked.connect(self.toggle_play)
+        self.btn_next.clicked.connect(lambda: self.player.next())
         self.btn_prev.clicked.connect(self.player.previous)
-        self.btn_loop.clicked.connect(self._cycle_loop)
-        self.slider.sliderPressed.connect(lambda: setattr(self, "_seeking", True))
-        self.slider.sliderReleased.connect(self._on_seek_release)
-        self.volume.valueChanged.connect(lambda v: self.player.set_volume(v / 100.0))
+        self.btn_loop.clicked.connect(lambda: self._set_loop(None))
+        self.btn_mute.clicked.connect(self._toggle_mute)
+        self.slider.sliderMoved.connect(self._on_seek_preview)
+        self.slider.sliderReleased.connect(self._on_seek)
+        self.volume.valueChanged.connect(self._on_volume)
+        self.now_stars.rated.connect(self._rate_current)
         self.player.track_changed.connect(self._on_track_changed)
         self.player.position_changed.connect(self._on_position)
-        self.player.state_changed.connect(self._on_play_state)
-        self.player.error.connect(lambda msg: self.status.showMessage(f"Wiedergabe: {msg}", 6000))
-        self.model.rating_write_failed.connect(
-            lambda p, err: QMessageBox.warning(self, "Bewertung", f"Konnte nicht schreiben:\n{p}\n\n{err}"))
-        self._save_timer = QTimer(self, interval=5000, timeout=self._save_resume_point)
+        self.player.state_changed.connect(
+            lambda playing: self.btn_play.set_icon("pause" if playing else "play"))
+        self.player.error.connect(self._on_play_error)
+
+        def shortcut(key, slot):
+            QShortcut(QKeySequence(key), self, slot)
+        shortcut("Ctrl+F", self._focus_search)
+        shortcut("Ctrl+Right", lambda: self.player.next())
+        shortcut("Ctrl+Left", self.player.previous)
+        for n in range(6):
+            shortcut(f"Ctrl+{n}", lambda n=n: self.rate_selection(n))
+        esc = QShortcut(QKeySequence(Qt.Key_Escape), self.search, self._leave_search)
+        esc.setContext(Qt.WidgetShortcut)
+        down = QShortcut(QKeySequence(Qt.Key_Down), self.search, self.table.take_focus)
+        down.setContext(Qt.WidgetShortcut)
+
+        self._foot_timer = QTimer(self, singleShot=True)
+        self._foot_timer.timeout.connect(self._update_foot)
+        self._save_timer = QTimer(self, interval=15000)  # Absturz/Stromausfall: Stelle nicht verlieren
+        self._save_timer.timeout.connect(self._persist)
         self._save_timer.start()
 
-    def eventFilter(self, obj, event):
-        if obj is self.table.viewport() and event.type() == event.Type.Leave:
-            self.star_delegate.clear_hover()
-        return super().eventFilter(obj, event)
+    # ---------- Start und letzte Wiedergabe ----------
+    def _start(self):
+        track = self.state.get("last_track") if self.state.get("resume_last", True) else None
+        track = track if isinstance(track, str) and os.path.isfile(track) else None
+        folder = self.state.get("last_folder") if self.state.get("autoload_last", True) else None
+        if not (isinstance(folder, str) and os.path.isdir(folder)):
+            folder = os.path.dirname(track) if track else None
+        if folder:
+            self.show_folder(folder, then=(lambda _t: self._resume(track)) if track else None)
+            self.tree.select_path(folder)
+        else:
+            self._update_view()
+        self.tree.setFocus()
+
+    def _resume(self, path):
+        """Nur wenn der Titel im zuletzt geöffneten Ordner liegt — der Ordner gewinnt (Nutzerwunsch)."""
+        row = self.model.row_of_path(path)
+        if row < 0 or self.player.current:
+            return
+        pos = _number(self.state.get("last_position"), 0.0)
+        duration = float(self.model.tracks[row].get("duration") or 0)
+        if pos < 0 or (duration > 0 and pos >= duration - 1.0):
+            pos = 0.0
+        view_row = self.proxy.row_of_source(row)
+        if view_row >= 0:
+            self.table.select_only(view_row)
+            self.player.play_queue(self._visible_tracks(), view_row, start=pos,
+                                   paused=not self.state.get("last_playing"))
 
     # ---------- Ordner ----------
-    def _on_tree_current(self, current, _prev):
-        path = self.fs_model.filePath(current)
-        if path and os.path.isdir(path):
-            self.show_folder(path)
+    def show_folder(self, path, recursive=False, then=None):
+        """Titel eines Ordners laden (im Hintergrund); `then(tracks)` läuft danach."""
+        self._folder, self._recursive = path, recursive
+        self._load([path], recursive, then)
 
-    def _goto_folder(self, path):
-        if os.path.isdir(path):
-            self.show_folder(path)
+    def show_all_favorites(self, play=False):
+        self._folder, self._recursive = None, True
+        self._load(list(self.favs.favorites), True, self._play_loaded if play else None)
 
-    def show_folder(self, path, recursive=False):
-        self._folder = path
-        self._load_token += 1
-        label = f"Alle unter {os.path.basename(path) or path}" if recursive else path
-        self.status.showMessage(f"Lade {label} …")
-        load_folder_async(self._load_token, path, recursive, self._on_folder_loaded)
-        idx = self.fs_model.index(path)
-        if idx.isValid() and self.tree.currentIndex() != idx:
-            sm = self.tree.selectionModel()
-            sm.blockSignals(True)  # sonst lädt currentChanged den Ordner ein zweites Mal
-            self.tree.setCurrentIndex(idx)
-            sm.blockSignals(False)
-            self.tree.viewport().update()
-            self.tree.scrollTo(idx)
+    def _load(self, paths, recursive, then):
+        if self._loader:
+            self._loader.cancelled = True
+        self.tree.forget_pending()
+        self.favs.forget_pending()
+        self._then = then
+        self._fresh = True  # die alte Liste bleibt stehen, bis die ersten neuen Titel da sind
+        self._progress = "Lade …"
+        self._loader = load_async(paths, recursive, self._on_batch, self._on_loaded)
+        self._update_view()
 
-    def _on_folder_loaded(self, token, path, tracks):
-        if token != self._load_token:
-            return  # veraltet (inzwischen anderer Ordner gewählt)
-        self.model.set_tracks(tracks)
-        self.model.playing_path = self.player.current["path"] if self.player.current else None
-        self.status.showMessage(f"{len(tracks)} Titel", 4000)
-        self._apply_resume_if_ready()
+    def _on_batch(self, loader, tracks, total):
+        if loader is not self._loader:
+            return  # inzwischen anderer Ordner gewählt
+        if self._fresh:
+            self._fresh = False
+            self.model.playing_path = self.player.current["path"] if self.player.current else None
+            self.model.set_tracks(tracks)
+            self.table.scrollToTop()
+        else:
+            self.model.append_tracks(tracks)
+        self._progress = f"Lade … {self.model.rowCount()} von {total} Titeln"
+        self._update_view()
+        self._update_cover()
+        then = self._then
+        if then and tracks:
+            self._then = None
+            queue = self.player.queue
+            then(tracks)
+            if self.player.queue is not queue and self.model.rowCount() < total:
+                self._growing_queue = self.player.queue  # spielt schon, der Rest kommt nach
+
+    def _on_loaded(self, loader):
+        if loader is not self._loader:
+            return
+        self._loader = None
+        growing, self._growing_queue = self._growing_queue, None
+        header = self.table.horizontalHeader()
+        self.proxy.sort(header.sortIndicatorSection(), header.sortIndicatorOrder())
+        if growing is not None and growing is self.player.queue:
+            self.player.extend_queue(self._visible_tracks())
+        self._update_view()
+        then, self._then = self._then, None
+        if then:  # leerer Ordner
+            then([])
+
+    def _on_nav_selection(self, view, other):
+        """Nur EIN Bereich der Seitenleiste zeigt eine Markierung."""
+        if view.selectionModel().hasSelection():
+            self._last_nav = view
+            other.selectionModel().clearSelection()
+
+    def _up_from_favorite(self, path):
+        self.goto_folder(path)
+        self.tree.setFocus()
+
+    def goto_folder(self, path):
+        """Ordner anzeigen und im Baum markieren (Pfadzeile, Favorit, Dialog)."""
+        if not os.path.isdir(path):
+            QMessageBox.information(self, "Ordner", f"Dieser Ordner ist gerade nicht erreichbar:\n{path}")
+            return
+        self.show_folder(path)
+        self.tree.select_path(path)
+
+    def goto_track(self, path):
+        """Titel in seinem Ordner abspielen (Suchergebnis)."""
+        folder = os.path.dirname(path)
+        self.search.clear()
+
+        def play(_tracks):
+            row = self.proxy.row_of_path(path)
+            if row >= 0:
+                self.table.select_only(row)
+                self.play_row(row)
+        self.show_folder(folder, then=play)
+        self.tree.select_path(folder)
+
+    def _play_folder(self, path, recursive):
+        """Enter im Baum: abspielen und in die Liste wechseln; ohne eigene Titel eine Ebene hinein."""
+        def play(tracks):
+            if not tracks and not recursive:
+                if self.tree.open_first_subfolder(path):
+                    self.tree.setFocus()
+            else:
+                self._play_loaded(tracks)
+        shown = self._folder and same_path(self._folder, path) and self._recursive == recursive
+        if shown and not self._loader:
+            play(self.model.tracks)
+        elif shown and not self._fresh:
+            play(self.model.tracks)
+        elif shown:
+            self._then = play
+        else:
+            self.show_folder(path, recursive, then=play)
+
+    def _play_loaded(self, _tracks):
+        if self.proxy.rowCount():
+            self.table.setFocus()
+            self.table.select_only(0)
+            self.play_row(0)
+
+    def _refresh(self):
+        self.tree.refresh()
+        self._reload()
+
+    def _reload(self):
+        if self._folder:
+            self.show_folder(self._folder, self._recursive)
+        elif self._recursive:
+            self.show_all_favorites()
 
     def _open_folder_dialog(self):
         path = QFileDialog.getExistingDirectory(self, "Ordner öffnen", self._folder or "")
         if path:
-            self._goto_folder(path)
+            self.goto_folder(os.path.normpath(path))
 
-    def _tree_menu(self, pos):
-        idx = self.tree.indexAt(pos)
-        path = self.fs_model.filePath(idx) if idx.isValid() else ""
+    def _tree_menu(self, view, pos):
+        idx = view.indexAt(pos)
+        kind, path = idx.data(KIND), idx.data(PATH)
         if not path:
             return
+        pinned = any(same_path(path, f) for f in self.favs.favorites)
         m = QMenu(self)
-        m.addAction("Alle Titel darunter laden (rekursiv)", lambda: self.show_folder(path, recursive=True))
-        m.addAction("Als Favorit pinnen", lambda: self._add_favorite(path))
-        m.addAction("Im Explorer/Finder öffnen", lambda: reveal(path))
-        m.exec(self.tree.viewport().mapToGlobal(pos))
+        m.setAttribute(Qt.WA_DeleteOnClose)
+        m.addAction("Abspielen", lambda: self._play_folder(path, kind == "all"))
+        m.addAction("Alle Titel darunter zeigen", lambda: self.show_folder(path, True))
+        if kind == "fav":
+            m.addAction("Im Ordnerbaum zeigen", lambda: self.goto_folder(path))
+        m.addAction("Aus Favoriten entfernen" if pinned else "Zu Favoriten", lambda: self._pin(path, not pinned))
+        m.addSeparator()
+        m.addAction("Im Dateimanager öffnen", lambda: reveal(path))
+        m.popup(view.viewport().mapToGlobal(pos))
 
     # ---------- Favoriten ----------
-    def _favorites(self):
-        return [self.fav_list.item(i).text() for i in range(self.fav_list.count())]
+    def _pin(self, path, on):
+        favs = [f for f in self.favs.favorites if not same_path(f, path)]
+        self.favs.set_favorites(favs + [path] if on else favs)
+        self._persist()
 
-    def _add_favorite(self, path):
-        if path and path not in self._favorites():
-            self.fav_list.addItem(path)
-
-    def _pin_current(self):
+    def _toggle_pin(self):
         if self._folder:
-            self._add_favorite(self._folder)
-
-    def _fav_menu(self, pos):
-        item = self.fav_list.itemAt(pos)
-        if not item:
-            return
-        m = QMenu(self)
-        m.addAction("Öffnen", lambda: self._goto_folder(item.text()))
-        m.addAction("Entfernen", lambda: self.fav_list.takeItem(self.fav_list.row(item)))
-        m.exec(self.fav_list.viewport().mapToGlobal(pos))
+            self._pin(self._folder, not any(same_path(self._folder, f) for f in self.favs.favorites))
 
     # ---------- Titelliste ----------
-    def _track_at(self, proxy_index):
-        # Direkt das Dict im Modell (data(TRACK_ROLE) liefert über Qt nur eine Kopie —
-        # Änderungen wie die Bewertung kämen sonst nicht in der Liste an)
-        return self.model.tracks[self.proxy.mapToSource(proxy_index).row()]
+    def _track_at(self, row):
+        return self.proxy.track(row)
 
     def selected_tracks(self):
-        rows = sorted(self.table.selectionModel().selectedRows(), key=lambda i: i.row())
-        return [self._track_at(i) for i in rows]
+        return [self._track_at(r) for r in self.table.selected_rows()]
 
     def _visible_tracks(self):
-        return [self._track_at(self.proxy.index(r, 0)) for r in range(self.proxy.rowCount())]
+        return self.proxy.tracks()
 
-    def play_row(self, proxy_index):
-        tracks = self._visible_tracks()
-        if 0 <= proxy_index.row() < len(tracks):
-            self.player.play_queue(tracks, proxy_index.row())
+    def play_row(self, row):
+        if 0 <= row < self.proxy.rowCount():
+            self.player.play_queue(self._visible_tracks(), row)
 
-    def play_selected(self):
-        rows = self.table.selectionModel().selectedRows()
-        if rows:
-            self.play_row(min(rows, key=lambda i: i.row()))
+    def toggle_play(self):
+        if self.player.current:
+            self.player.toggle()
+        else:
+            rows = self.table.selected_rows()
+            self.play_row(rows[0] if rows else 0)
+
+    def _rate_row(self, row, stars):
+        if 0 <= row < self.proxy.rowCount():
+            self.model.write_rating(self._track_at(row), stars)
 
     def rate_selection(self, stars):
         tracks = self.selected_tracks()
-        failed = 0
+        failed = []
+        self.model.blockSignals(True)  # bei vielen Dateien EINE Meldung statt eines Dialogs je Datei
         for t in tracks:
             if not self.model.write_rating(t, stars):
-                failed += 1
-        if tracks:
-            self.status.showMessage(
-                f"Bewertung {stars}★ für {len(tracks) - failed} Titel gesetzt"
-                + (f", {failed} fehlgeschlagen" if failed else ""), 4000)
+                failed.append(t["filename"])
+        self.model.blockSignals(False)
+        for t in tracks:
+            self.model.refresh_track(t)
+        if failed:
+            QMessageBox.warning(self, "Bewertung", "Bewertung konnte nicht geschrieben werden bei:\n"
+                                + "\n".join(failed[:10]) + f"\n\n{taglib.last_error or ''}")
+        elif tracks:
+            what = f"mit {'★' * stars} bewertet" if stars else "ohne Bewertung"
+            self.message(f"{len(tracks)} Titel {what}")
+
+    def _rate_current(self, stars):
+        if self.player.current:
+            self.model.write_rating(self.player.current, stars)
+
+    def _on_write_failed(self, path, error):
+        QMessageBox.warning(self, "Speichern", f"Konnte nicht geschrieben werden:\n{path}\n\n{error}")
+
+    def _on_track_edited(self, track):
+        self.player.update_track(track)
+        cur = self.player.current
+        if cur and same_path(cur["path"], track["path"]):
+            self._show_current(cur)
 
     def _table_menu(self, pos):
         if not self.table.indexAt(pos).isValid():
             return
         tracks = self.selected_tracks()
+        n = f" ({len(tracks)} Dateien)" if len(tracks) > 1 else ""
         m = QMenu(self)
-        m.addAction("Abspielen", self.play_selected)
-        rm = m.addMenu("Bewertung")
-        for n in range(5, 0, -1):
-            rm.addAction("★" * n, lambda n=n: self.rate_selection(n))
-        rm.addAction("Bewertung entfernen", lambda: self.rate_selection(0))
-        if len(tracks) == 1:
-            m.addAction("Im Explorer/Finder zeigen", lambda: reveal(tracks[0]["path"], select=True))
-        m.exec(self.table.viewport().mapToGlobal(pos))
+        m.setAttribute(Qt.WA_DeleteOnClose)
+        m.addAction("Abspielen", lambda: self.play_row(self.table.selected_rows()[0]))
+        rate = m.addMenu("Bewertung" + n)
+        for stars in range(5, -1, -1):
+            a = rate.addAction("★" * stars or "Keine", lambda s=stars: self.rate_selection(s))
+            a.setShortcut(QKeySequence(f"Ctrl+{stars}"))
+            a.setShortcutContext(Qt.WidgetShortcut)  # nur Anzeige; das Kürzel selbst gehört dem Fenster
+        m.addSeparator()
+        m.addAction(f"Eigenschaften …{n}", self._open_properties)
+        m.addAction(f"Auto-Organize: umbenennen …{n}", self._open_organize)
+        m.addAction(f"Konvertieren …{n}", self._open_convert)
+        m.addAction(f"Titel aus Dateiname übernehmen{n}", self._titles_from_filenames)
+        m.addSeparator()
+        m.addAction("Im Dateimanager zeigen", lambda: reveal(tracks[0]["path"], select=True))
+        m.popup(self.table.viewport().mapToGlobal(pos))
+
+    def _open_properties(self):
+        tracks = self.selected_tracks()
+        if tracks:
+            PropertiesDialog(self, tracks, self.player.release_file, self.model.refresh_track,
+                             self._cover_changed).exec()
+
+    def _open_organize(self):
+        tracks = self.selected_tracks()
+        if tracks:
+            dialog = OrganizeDialog(self, tracks, self.player.release_file, self._reload)
+            if dialog.exec():
+                self.message(dialog.result_text.replace("\n", " "))
+
+    def _open_convert(self):
+        tracks = self.selected_tracks()
+        if tracks:
+            dialog = ConvertDialog(self, tracks, self._reload)
+            if dialog.exec():
+                self.message(dialog.result_text.replace("\n", " "))
+
+    def _titles_from_filenames(self):
+        plan = [(t, title_from_filename(t["filename"])) for t in self.selected_tracks()]
+        plan = [(t, new) for t, new in plan if new and new != (t.get("title") or "")]
+        if not plan:
+            self.message("Die Titel stimmen schon mit den Dateinamen überein")
+            return
+        lines = [f"{t.get('title') or '(leer)'}  →  {new}" for t, new in plan[:12]]
+        if len(plan) > 12:
+            lines.append(f"… und {len(plan) - 12} weitere")
+        if QMessageBox.question(self, "Titel aus Dateiname", f"{len(plan)} Titel ändern?\n\n" + "\n".join(lines)) \
+                != QMessageBox.Yes:
+            return
+        done = sum(self.model.write_fields(t, {"title": new}) for t, new in plan)
+        self.message(f"{done} Titel geändert")
+
+    def _open_search(self):
+        if self._search_dialog is None:
+            self._search_dialog = SearchDialog(self, self._folder or "")
+            self._search_dialog.open_track.connect(self.goto_track)
+        self._search_dialog.show()
+        self._search_dialog.raise_()
+        self._search_dialog.activateWindow()
+
+    # ---------- Spalten ----------
+    def _fill_columns_menu(self, m):
+        m.clear()
+        for i, (cid, title, _w) in enumerate(COLUMNS):
+            a = QAction(title, m, checkable=True, checked=not self.table.isColumnHidden(i))
+            a.setEnabled(cid != "title")
+            a.toggled.connect(lambda on, i=i: self.table.set_column_visible(i, on))
+            m.addAction(a)
+        m.addSeparator()
+        m.addAction("Standard wiederherstellen", self.table.reset_columns)
 
     def _header_menu(self, pos):
         m = QMenu(self)
-        for i, (cid, title, _w) in enumerate(COLUMNS):
-            a = m.addAction(title)
-            a.setCheckable(True)
-            a.setChecked(not self.table.isColumnHidden(i))
-            a.toggled.connect(lambda on, i=i: self.table.setColumnHidden(i, not on))
-        m.exec(self.table.horizontalHeader().mapToGlobal(pos))
+        m.setAttribute(Qt.WA_DeleteOnClose)
+        self._fill_columns_menu(m)
+        m.popup(self.table.horizontalHeader().mapToGlobal(pos))
 
-    def _on_selection(self, *_):
-        tracks = self.selected_tracks()
-        if tracks:
-            total = sum(float(t.get("duration") or 0) for t in tracks)
-            self.status.showMessage(f"{len(tracks)} markiert · {format_time(total)}")
-            self._show_cover(tracks[0]["path"])
+    # ---------- Suche im Feld oben ----------
+    def _focus_search(self):
+        if self._mini_restore is not None:
+            self._toggle_mini()
+        self.search.setFocus()
+        self.search.selectAll()
+
+    def _leave_search(self):
+        if self.search.text():
+            self.search.clear()
+        else:
+            self.table.take_focus()
 
     def _on_search(self, text):
         self.proxy.set_filter_text(text)
-        if text:
-            self.status.showMessage(f"{self.proxy.rowCount()} von {self.model.rowCount()} Titeln")
+        self._update_view()
 
-    def _show_cover(self, path):
-        data = taglib.read_cover(path)
-        pm = QPixmap()
-        if data and pm.loadFromData(data):
-            w = max(80, self.cover.width() - 8)
-            self.cover.setPixmap(pm.scaled(w, w, Qt.KeepAspectRatio, Qt.SmoothTransformation))
+    # ---------- Anzeige ----------
+    def _on_selection(self, *_):
+        self._update_foot()
+        self._update_cover()
+
+    def _update_view(self):
+        """Pfadzeile, Hinweis in der leeren Liste und Fußzeile."""
+        self.top.where.set_parts(self._path_parts())
+        if self._loader:
+            hint = "Lade …"
+        elif self.search.text() and self.model.rowCount():
+            hint = "Keine Treffer in dieser Liste"
+        elif self._folder:
+            hint = "Keine Titel in diesem Ordner"
         else:
-            self.cover.setPixmap(QPixmap())
-            self.cover.setText("kein Cover")
+            hint = "Links einen Ordner auswählen"
+        self.table.set_hint(hint)
+        self._length = sum(t.get("duration") or 0 for t in self._visible_tracks()) if not self._loader else 0
+        self._update_foot()
+
+    def _path_parts(self):
+        if self._mini_restore is not None:
+            return [("SePlayer", "")]
+        if not self._folder:
+            return [("Alle Favoriten", "")] if self._recursive else [("SePlayer", "")]
+        parts, path = [], os.path.normpath(self._folder)
+        while True:
+            parts.insert(0, (display_name(path), path))
+            parent = os.path.dirname(path)
+            if parent == path:
+                break
+            path = parent
+        return parts + [("Alle", self._folder)] if self._recursive else parts
+
+    def _update_foot(self):
+        if self._foot_timer.isActive():
+            return
+        if self._loader:
+            self.foot.setText(self._progress)
+            return
+        total, shown = self.model.rowCount(), self.proxy.rowCount()
+        text = f"{shown} Titel" if shown == total else f"{shown} von {total} Titeln"
+        if shown:
+            text += f"  ·  {format_time(self._length)}"
+        selected = self.selected_tracks()
+        if selected:
+            text += f"  ·  {len(selected)} ausgewählt"
+            if len(selected) > 1:
+                text += f" ({format_time(sum(t.get('duration') or 0 for t in selected))})"
+        self.foot.setText(text)
+
+    def message(self, text):
+        """Kurze Meldung in der Fußzeile."""
+        self.foot.setText(text)
+        self._foot_timer.start(4000)
+
+    def _update_cover(self):
+        """Cover des laufenden Titels, sonst des markierten, sonst des ersten."""
+        track = self.player.current
+        if not track:
+            rows = self.table.selected_rows()
+            track = self._track_at(rows[0] if rows else 0) if self.proxy.rowCount() else None
+        path = track["path"] if track else None
+        if path != self._cover_path:
+            self._cover_path = path
+            self.cover.set_cover(taglib.read_cover(path) if path else None)
+
+    def _cover_changed(self):
+        self._cover_path = None
+        self._update_cover()
 
     # ---------- Player ----------
+    def _show_current(self, track):
+        title = track.get("title") or track.get("filename") or ""
+        rest = "  ·  ".join(x for x in (track.get("artist"), track.get("album")) if x)
+        self.now.set_text(title, rest)
+        self.now_stars.setEnabled(True)
+        self.now_stars.set_rating(track.get("rating"))
+        artist = f"{track['artist']} – " if track.get("artist") else ""
+        self.setWindowTitle(f"{artist}{title} — SePlayer")
+        if self.tray:
+            self.tray.setToolTip(f"{artist}{title}"[:120])
+
     def _on_track_changed(self, track):
-        label = track.get("title") or track.get("filename")
-        if track.get("artist"):
-            label = f"{track['artist']} – {label}"
-        self.track_label.setText(label)
-        self.setWindowTitle(f"{label} — SePlayer {__version__}")
+        new = not (self.model.playing_path and same_path(self.model.playing_path, track["path"]))
+        self._show_current(track)
+        self.slider.setEnabled(True)
         self.time_total.setText(format_time(track.get("duration") or 0))
         self.model.set_playing(track["path"])
-        row = self.model.row_of_path(track["path"])
-        if row >= 0:
-            pidx = self.proxy.mapFromSource(self.model.index(row, 0))
-            if pidx.isValid():
-                self.table.scrollTo(pidx)
+        if new:
+            row = self.proxy.row_of_path(track["path"])
+            if row >= 0:
+                self.table.scrollTo(self.proxy.index(row, COLUMN_IDS.index("title")))
+            self._update_cover()
 
-    def _on_position(self, pos, dur):
-        if dur > 0 and not self._seeking:
-            self.slider.setValue(int(pos / dur * 1000))
+    def _on_position(self, pos, duration):
+        if self.slider.isSliderDown():
+            return
+        if duration > 0:
+            self.slider.setValue(round(pos / duration * self.slider.maximum()))
+            self.time_total.setText(format_time(duration))
         self.time_cur.setText(format_time(pos))
-        if dur > 0:
-            self.time_total.setText(format_time(dur))
 
-    def _on_seek_release(self):
-        self._seeking = False
-        dur = self.player.duration()
-        if dur > 0:
-            self.player.seek(self.slider.value() / 1000.0 * dur)
+    def _on_seek_preview(self, value):
+        self.time_cur.setText(format_time(value / self.slider.maximum() * self.player.duration()))
 
-    def _on_play_state(self, playing):
-        icon = QStyle.SP_MediaPause if playing else QStyle.SP_MediaPlay
-        self.btn_play.setIcon(self.style().standardIcon(icon))
+    def _on_seek(self):
+        duration = self.player.duration()
+        if duration > 0:
+            self.player.seek(self.slider.sliderPosition() / self.slider.maximum() * duration)
 
-    def _cycle_loop(self):
-        self.player.cycle_loop()
+    def _on_play_error(self, message):
+        self.message(f"Wiedergabe nicht möglich: {message}")
+
+    def _on_volume(self, value):
+        self.player.set_volume(value / 100.0)
+        self.player.audio.setMuted(False)
+        self.btn_mute.set_icon("volume" if value else "mute")
+
+    def _toggle_mute(self):
+        muted = not self.player.audio.isMuted()
+        self.player.audio.setMuted(muted)
+        self.btn_mute.set_icon("mute" if muted or not self.volume.value() else "volume")
+
+    def _set_loop(self, mode):
+        if mode:
+            self.player.loop_mode = mode
+        else:
+            self.player.cycle_loop()
         self._update_loop_button()
 
     def _update_loop_button(self):
-        text = {"off": "🔁 aus", "all": "🔁 alle", "one": "🔂 einer"}[self.player.loop_mode]
-        self.btn_loop.setText(text)
-        self.btn_loop.setToolButtonStyle(Qt.ToolButtonTextOnly)
+        mode = self.player.loop_mode
+        self.btn_loop.set_icon("loop1" if mode == "one" else "loop", active=mode != "off")
+        self.btn_loop.set_tip("Wiederholen: " + {"off": "aus", "all": "alle", "one": "einen Titel"}[mode])
 
-    # ---------- Resume ----------
-    def _prepare_resume(self):
-        path = self.state.get("last_track") or ""
-        if not path or not os.path.isfile(path):
-            return
-        if not self._folder:  # kein Ordner geladen -> Ordner des Tracks
-            self.show_folder(os.path.dirname(path))
-        self._resume_pending = (path, float(self.state.get("last_position") or 0.0),
-                                bool(self.state.get("last_playing")))
-
-    def _apply_resume_if_ready(self):
-        if not self._resume_pending:
-            return
-        path, pos, playing = self._resume_pending
-        self._resume_pending = None
-        row = self.model.row_of_path(path)
-        if row < 0:
-            return  # Track nicht im zuletzt geöffneten Ordner -> Ordner gewinnt (wie bisher)
-        track = self.model.tracks[row]
-        dur = float(track.get("duration") or 0)
-        if dur > 0 and pos >= dur - 1.0:
-            pos = 0.0
-        pidx = self.proxy.mapFromSource(self.model.index(row, 0))
-        self.table.selectRow(pidx.row())
-        tracks = self._visible_tracks()
-        self.player.play_queue(tracks, pidx.row(), start=pos, paused=not playing)
-
-    def _save_resume_point(self):
-        cur = self.player.current
-        if cur:
-            self.state["last_track"] = cur["path"]
-            self.state["last_position"] = round(self.player.position(), 2)
-            self.state["last_playing"] = self.player.is_playing()
-
-    # ---------- Theme / Fenster ----------
+    # ---------- Ansicht ----------
     def _toggle_theme(self):
-        self.dark = not self.dark
-        self.act_theme.setChecked(self.dark)
-        apply_theme(self.app, self.dark)
-        set_windows_titlebar(self, self.dark)
+        self._set_dark(not self.dark)
 
-    def showEvent(self, event):
-        super().showEvent(event)
-        set_windows_titlebar(self, self.dark)
+    def _set_dark(self, dark):
+        self.dark = dark
+        theme.apply(self.app, dark)
+        self.top.theme_btn.set_icon("moon" if dark else "sun")
+        self._update_view()
+
+    def _toggle_side(self):
+        if self._mini_restore is None:
+            self.left.setVisible(self.left.isHidden())
+            self.top.side_btn.set_icon("sidebar", active=False)
+            if self.left.isHidden():
+                self.table.take_focus()
+
+    def _toggle_mini(self):
+        """Nur obere Zeile + Player-Leiste; zurück in die vorige Größe."""
+        if self._mini_restore is None:
+            self._mini_restore = (self.isMaximized(), self.normalGeometry() if self.isMaximized() else self.geometry())
+            if self.isMaximized():
+                self.showNormal()
+            self.main.hide()
+            for w in (self.search, self.top.side_btn):
+                w.hide()
+            self.setMinimumSize(480, 0)
+            self.setFixedHeight(TopBar.HEIGHT + PLAYBAR_H)
+            self.resize(MINI_WIDTH, TopBar.HEIGHT + PLAYBAR_H)
+            self.top.mini_btn.set_icon("mini", active=True)
+        else:
+            (maximized, geometry), self._mini_restore = self._mini_restore, None
+            here = self.geometry().topLeft()
+            self.setMaximumHeight(16777215)
+            self.setMinimumSize(620, 320)
+            self.main.show()
+            for w in (self.search, self.top.side_btn):
+                w.show()
+            geometry.moveTopLeft(here)
+            screen = self.screen().availableGeometry()  # nicht unten/rechts aus dem Bildschirm ragen
+            geometry.moveLeft(max(screen.left(), min(geometry.left(), screen.right() - geometry.width())))
+            geometry.moveTop(max(screen.top(), min(geometry.top(), screen.bottom() - geometry.height())))
+            self.setGeometry(geometry)
+            if maximized:
+                self.showMaximized()
+            self.top.mini_btn.set_icon("mini", active=False)
+        self._update_view()
+
+    def _open_preferences(self):
+        dialog = PreferencesDialog(self, self.dark, self.state.get("autoload_last", True),
+                                   self.state.get("resume_last", True))
+        if dialog.exec():
+            self.state["autoload_last"] = dialog.autoload.isChecked()
+            self.state["resume_last"] = dialog.resume.isChecked()
+            if dialog.dark.isChecked() != self.dark:
+                self._set_dark(dialog.dark.isChecked())
+            self._persist()
+
+    def _show_keys(self):
+        ctrl = "Cmd" if sys.platform == "darwin" else "Strg"
+        rows = [("↑ ↓", "durch Ordner oder Titel gehen"), ("→ / ←", "Ordner auf-/zuklappen; in der Liste ← = zum Baum"),
+                ("Enter", "Ordner oder Titel abspielen"), ("Rücktaste", "eine Ebene höher"),
+                ("Tab", "zwischen Baum und Liste wechseln"), ("Leertaste", "Wiedergabe/Pause"),
+                (f"{ctrl} + ← / →", "voriger/nächster Titel"), (f"{ctrl} + 1 … 5, 0", "markierte Titel bewerten, 0 entfernt"),
+                ("F2", "Feld in der Liste bearbeiten"), (f"{ctrl} + F", "in der Liste suchen"),
+                (f"{ctrl} + Umschalt + F", "überall suchen"), ("Buchstaben", "zum passenden Ordner/Titel springen"),
+                (f"{ctrl} + B / {ctrl} + M", "Seitenleiste / Mini-Player"), ("F5", "neu einlesen")]
+        QMessageBox.about(self, "Tastenkürzel", "<table cellpadding=4>" + "".join(
+            f"<tr><td><b>{k}</b></td><td>{v}</td></tr>" for k, v in rows) + "</table>")
 
     def _about(self):
-        QMessageBox.about(self, "SePlayer",
-                          f"SePlayer {__version__}\nQt-Prototyp (PySide6) — Branch wip/qt")
+        QMessageBox.about(self, "Über SePlayer", f"<b>SePlayer {__version__}</b><br>Musikplayer mit Qt-Oberfläche")
 
     def _show_window(self):
-        self.showNormal()
+        if self.isMinimized():
+            self.setWindowState(self.windowState() & ~Qt.WindowMinimized)
+        self.show()
         self.raise_()
         self.activateWindow()
 
+    # ---------- Speichern ----------
     def _restore_layout(self):
-        geo = _unb64(self.state.get("geometry"))
-        if not geo.isEmpty():
-            self.restoreGeometry(geo)
-        else:
-            self.resize(1200, 720)
-        for key, splitter in (("split_main", self.main), ("split_left", self.left)):
-            st = _unb64(self.state.get(key))
-            if not st.isEmpty():
-                splitter.restoreState(st)
-            elif splitter is self.main:
-                splitter.setSizes([300, 900])
-            else:
-                splitter.setSizes([110, 450, 160])
-        hs = _unb64(self.state.get("header"))
-        if not hs.isEmpty():
-            self.table.horizontalHeader().restoreState(hs)  # inkl. Sortierspalte/-richtung
-        else:
-            self.table.sortByColumn(0, Qt.AscendingOrder)  # Standard: Track-Nr. aufsteigend
-        for p in self.state.get("favorites") or []:
-            if os.path.isdir(p):
-                self.fav_list.addItem(p)
+        s = self.state
+        fits = s.get("layout") == LAYOUT
+        if not (fits and self.restoreGeometry(_unb64(s.get("geometry")))):
+            self.resize(1180, 720)
+        if not (fits and self.main.restoreState(_unb64(s.get("split_main")))):
+            self.main.setSizes([264, 916])
+        if not (fits and self.left.restoreState(_unb64(s.get("split_left")))):
+            self.left.setSizes([400, 230])
+        if fits and self.table.horizontalHeader().restoreState(_unb64(s.get("header"))):
+            self.table.take_widths()
+        self.left.setVisible(not (fits and s.get("side_hidden")))
+        self.top.theme_btn.set_icon("moon" if self.dark else "sun")
+        favorites = s.get("favorites")
+        self.favs.set_favorites(favorites if isinstance(favorites, list) else [])
 
     def _persist(self):
-        self._save_resume_point()
-        self.state.update({
-            "geometry": _b64(self.saveGeometry()),
-            "split_main": _b64(self.main.saveState()),
-            "split_left": _b64(self.left.saveState()),
-            "header": _b64(self.table.horizontalHeader().saveState()),
-            "favorites": self._favorites(),
-            "last_folder": self._folder or "",
-            "theme": "dark" if self.dark else "light",
-            "volume": self.volume.value(),
-            "loop_mode": self.player.loop_mode,
-        })
+        cur = self.player.current
+        if cur:
+            self.state.update(last_track=cur["path"], last_position=round(self.player.position(), 2),
+                              last_playing=self.player.is_playing())
+        if self._mini_restore is None:  # im Mini-Player gilt weiter die Größe des großen Fensters
+            self.state.update(geometry=_b64(self.saveGeometry()), split_main=_b64(self.main.saveState()),
+                              split_left=_b64(self.left.saveState()), side_hidden=self.left.isHidden(), layout=LAYOUT)
+        self.state.update(header=_b64(self.table.horizontalHeader().saveState()), favorites=self.favs.favorites,
+                          last_folder=self._folder or self.state.get("last_folder") or "",
+                          theme="dark" if self.dark else "light", volume=self.volume.value(),
+                          loop_mode=self.player.loop_mode)
         save_state(self.state)
-
-    def _quit(self):
-        self.close()
 
     def closeEvent(self, event):
         self._persist()
+        self._save_timer.stop()
+        if self._loader:
+            self._loader.cancelled = True
         self.player.stop()
         if self.tray:
             self.tray.hide()  # kein Geister-Icon
@@ -646,12 +975,12 @@ def reveal(path, select=False):
     try:
         if sys.platform == "win32":
             if select:
-                subprocess.Popen(["explorer", "/select,", os.path.normpath(path)])
+                subprocess.Popen(f'explorer /select,"{os.path.normpath(path)}"')
             else:
                 os.startfile(path)  # noqa: S606
         elif sys.platform == "darwin":
             subprocess.Popen(["open", "-R", path] if select else ["open", path])
         else:
             subprocess.Popen(["xdg-open", os.path.dirname(path) if select else path])
-    except Exception:
+    except OSError:
         pass

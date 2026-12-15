@@ -56,7 +56,7 @@ manuelles Mergen und Bugs, die über Releases persistieren. GUI soll „sauber a
 ## 4. Bekannte Bugs / offene Punkte
 - **Windows-Titelleiste im Dark Mode:** runtime-only (ohne Manifest, wg. SxS); v1.3.53 zeichnet den Rahmen
   aktiv neu (vom Nutzer bestätigt). Auf macOS folgt die Titelleiste dem Systemmodus.
-- **Geplant:** Qt-Prototyp (PySide6) auf Branch `wip/qt`, weil Titelleiste/Sterne/Type-Ahead tkinter-Grenzen sind.
+- **In Arbeit:** Qt-Oberfläche (PySide6) auf Branch `wip/qt`, gleicher Funktionsumfang, neues kompaktes Layout.
 - **Sterne in der Liste** liegen seit v1.3.56 als Canvas über der Textspalte (Zell-Image in #0 war in v1.3.51 gescheitert).
 - Release **v1.3.49** hat keine exe (CI-Pwsh-Hereredoc-Bug, in v1.3.50 gefixt) — ignorieren, neueste nehmen.
 - SeAnimation: ggf. offene Dependabot-PRs in der Web-UI mergen; alte `vibe/*`-Branches aufräumen.

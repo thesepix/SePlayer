@@ -1,0 +1,498 @@
+"""Dialoge: Eigenschaften, Umbenennen (Auto-Organize), Konvertieren, Überall suchen, Einstellungen.
+
+Die Datei-Logik steckt in seplayer.fileops und wird mit der tkinter-Version geteilt.
+"""
+import os
+
+from PySide6.QtCore import QObject, QRunnable, Qt, QThreadPool, Signal
+from PySide6.QtWidgets import (QButtonGroup, QCheckBox, QDialog, QDialogButtonBox, QFileDialog, QFormLayout,
+                               QHBoxLayout, QLabel, QLineEdit, QListWidget, QListWidgetItem, QMessageBox,
+                               QPushButton, QRadioButton, QTabWidget, QVBoxLayout, QWidget)
+
+from seplayer import fileops
+from seplayer import tags as taglib
+from seplayer.util import format_size, stars_text
+
+from .models import format_time
+from .widgets import CoverView
+
+MAX_RESULTS = 500
+
+
+def _buttons(dialog, accept_text, on_accept):
+    box = QDialogButtonBox()
+    ok = box.addButton(accept_text, QDialogButtonBox.AcceptRole)
+    ok.setDefault(True)
+    box.addButton("Abbrechen", QDialogButtonBox.RejectRole)
+    box.accepted.connect(on_accept)
+    box.rejected.connect(dialog.reject)
+    return box, ok
+
+
+def _wrapped(text, name="dim"):
+    label = QLabel(text)
+    label.setObjectName(name)
+    label.setWordWrap(True)
+    return label
+
+
+def _failed_text(names):
+    text = "\n".join(names[:10]) + (f"\n… und {len(names) - 10} weitere" if len(names) > 10 else "")
+    return text + (f"\n\nLetzter Fehler: {taglib.last_error}" if taglib.last_error else "")
+
+
+# ---------- Eigenschaften ----------
+
+class PropertiesDialog(QDialog):
+    """tracks: ausgewählte Titel (Mehrfachauswahl möglich)."""
+
+    def __init__(self, parent, tracks, guard, on_saved, on_cover_changed):
+        super().__init__(parent)
+        self.tracks, self.guard = tracks, guard
+        self.on_saved, self.on_cover_changed = on_saved, on_cover_changed
+        multi = len(tracks) > 1
+        self.setWindowTitle(f"Eigenschaften — {len(tracks)} Dateien" if multi
+                            else f"Eigenschaften — {tracks[0]['filename']}")
+        self.resize(600, 520)
+        tabs = QTabWidget()
+        tabs.addTab(self._tags_tab(), "Tags")
+        tabs.addTab(self._details_tab(), "Details")
+        tabs.addTab(self._rating_tab(), "Bewertungsfelder")
+        tabs.addTab(self._cover_tab(), "Cover")
+        lay = QVBoxLayout(self)
+        lay.addWidget(tabs, 1)
+        lay.addWidget(_buttons(self, "Speichern", self.save)[0])
+
+    def _tags_tab(self):
+        page, form = QWidget(), QFormLayout()
+        page.setLayout(form)
+        form.setVerticalSpacing(7)
+        if len(self.tracks) > 1:
+            form.addRow(_wrapped(f"{len(self.tracks)} Dateien: gleiche Werte sind vorausgefüllt, unterschiedliche "
+                                 "leer. Leer lassen heißt: nicht ändern."))
+        self.prefill, self.entries = {}, {}
+        for key, label in fileops.EDIT_FIELDS:
+            values = {str(t.get(key) or "") for t in self.tracks}
+            self.prefill[key] = values.pop() if len(values) == 1 else ""
+            self.entries[key] = QLineEdit(self.prefill[key])
+            if len(values) > 0:
+                self.entries[key].setPlaceholderText("(unterschiedlich)")
+            form.addRow(label, self.entries[key])
+        ratings = {int(t.get("rating") or 0) for t in self.tracks}
+        self.prefill_stars = ratings.pop() if len(ratings) == 1 else 0
+        self.stars = QButtonGroup(self)
+        row = QHBoxLayout()
+        for n in range(6):
+            b = QRadioButton("★" * n if n else "keine")
+            b.setChecked(n == self.prefill_stars)
+            self.stars.addButton(b, n)
+            row.addWidget(b)
+        row.addStretch(1)
+        form.addRow("Bewertung", row)
+        return page
+
+    def _details_tab(self):
+        page, form = QWidget(), QFormLayout()
+        page.setLayout(form)
+        form.setVerticalSpacing(9)
+        t, more = self.tracks[0], len(self.tracks) - 1
+        for name, value in (
+                ("Datei", t["filename"] + (f"  (+ {more} weitere)" if more else "")),
+                ("Pfad", t["path"]),
+                ("Größe", format_size(t.get("size") or 0)),
+                ("Format", (t.get("ext") or "").upper()),
+                ("Bitrate", f"{t['bitrate']} kbps" if t.get("bitrate") else "–"),
+                ("Samplerate", f"{t['sample_rate']} Hz" if t.get("sample_rate") else "–"),
+                ("Kanäle", str(t.get("channels") or "–")),
+                ("Dauer", format_time(t.get("duration") or 0))):
+            label = QLabel(value)
+            label.setTextFormat(Qt.PlainText)
+            label.setWordWrap(True)
+            label.setTextInteractionFlags(Qt.TextSelectableByMouse)
+            form.addRow(name, label)
+        return page
+
+    def _rating_tab(self):
+        page, form = QWidget(), QFormLayout()
+        page.setLayout(form)
+        form.setVerticalSpacing(9)
+        fields = taglib.read_rating_fields(self.tracks[0]["path"])
+        for name, stars in (fields or {}).items():
+            form.addRow(name, QLabel(stars_text(stars) if stars else "keine"))
+        if not fields:
+            form.addRow(QLabel("In dieser Datei sind keine Bewertungsfelder gesetzt."))
+        form.addRow(_wrapped("\n" + fileops.RATING_WRITE_HINT))
+        return page
+
+    def _cover_tab(self):
+        page, lay = QWidget(), QVBoxLayout()
+        page.setLayout(lay)
+        self.cover = CoverView()
+        lay.addWidget(self.cover, 1)
+        row = QHBoxLayout()
+        row.addStretch(1)
+        for text, slot in (("Cover ersetzen …", self._pick_cover), ("Cover entfernen", self._remove_cover)):
+            b = QPushButton(text)
+            b.setAutoDefault(False)
+            b.clicked.connect(slot)
+            row.addWidget(b)
+        row.addStretch(1)
+        lay.addLayout(row)
+        self.cover.set_cover(taglib.read_cover(self.tracks[0]["path"]))
+        return page
+
+    def _change_cover(self, action, what):
+        failed = []
+        for t in self.tracks:
+            with self.guard(t["path"]):
+                if not action(t["path"]):
+                    failed.append(t["filename"])
+        if failed:
+            QMessageBox.warning(self, "Cover", f"Cover konnte nicht {what} werden bei:\n{_failed_text(failed)}")
+        self.cover.set_cover(taglib.read_cover(self.tracks[0]["path"]))
+        self.on_cover_changed()
+
+    def _pick_cover(self):
+        path, _ = QFileDialog.getOpenFileName(self, "Cover-Bild wählen", os.path.dirname(self.tracks[0]["path"]),
+                                              "Bilder (*.png *.jpg *.jpeg *.gif *.bmp *.webp)")
+        if not path:
+            return
+        try:
+            with open(path, "rb") as fh:
+                data = fh.read()
+        except OSError as exc:
+            QMessageBox.warning(self, "Cover", f"Bild nicht lesbar:\n{exc}")
+            return
+        ext = os.path.splitext(path)[1].lower().lstrip(".")
+        mime = "image/" + {"jpg": "jpeg"}.get(ext, ext or "png")
+        self._change_cover(lambda p: taglib.write_cover(p, data, mime), "geschrieben")
+
+    def _remove_cover(self):
+        self._change_cover(taglib.remove_cover, "entfernt")
+
+    def save(self):
+        values = {key: e.text().strip() for key, e in self.entries.items()}
+        stars = self.stars.checkedId()
+        fields, rate = fileops.plan_save(self.tracks, values, self.prefill, stars, self.prefill_stars)
+        failed = []
+        for t in self.tracks:
+            ok_fields = ok_rating = True
+            if fields or rate:
+                with self.guard(t["path"]):
+                    if fields:
+                        ok_fields = taglib.write_metadata(t["path"], fields)
+                    if rate:
+                        ok_rating = taglib.write_rating(t["path"], stars)
+            if fields and ok_fields:
+                t.update(fields)
+            if rate and ok_rating:
+                t["rating"] = stars
+            if not (ok_fields and ok_rating):
+                failed.append(t["filename"])
+            self.on_saved(t)
+        if failed:
+            QMessageBox.warning(self, "Eigenschaften",
+                                f"Bei {len(failed)} Datei(en) konnte nicht alles gespeichert werden:\n"
+                                + _failed_text(failed))
+            return
+        self.accept()
+
+
+# ---------- Umbenennen ----------
+
+class OrganizeDialog(QDialog):
+    def __init__(self, parent, tracks, guard, on_done):
+        super().__init__(parent)
+        self.tracks, self.guard, self.on_done = tracks, guard, on_done
+        self.setWindowTitle(f"Auto-Organize — {len(tracks)} Datei(en) umbenennen")
+        self.resize(680, 440)
+        self.pattern = QLineEdit(fileops.DEFAULT_PATTERN)
+        self.pattern.textChanged.connect(self._refresh)
+        self.preview = QListWidget()
+        self.preview.setSelectionMode(QListWidget.NoSelection)
+        lay = QVBoxLayout(self)
+        row = QHBoxLayout()
+        row.addWidget(QLabel("Muster"))
+        row.addWidget(self.pattern, 1)
+        lay.addLayout(row)
+        lay.addWidget(_wrapped("## = Track-Nr. zweistellig, # = Track-Nr., Feldname oder <Feld> = Wert aus dem Tag "
+                               "(title, artist, album, year …)"))
+        lay.addWidget(self.preview, 1)
+        box, self.ok = _buttons(self, "Umbenennen", self.rename)
+        lay.addWidget(box)
+        self._refresh()
+
+    def _refresh(self):
+        self.preview.clear()
+        for track, name in fileops.planned_names(self.tracks, self.pattern.text()):
+            same = not name or name == track["filename"]
+            self.preview.addItem(f"{track['filename']}   →   {'(unverändert)' if same else name}")
+
+    def rename(self):
+        try:
+            renamed, skipped, errors = fileops.rename_tracks(
+                fileops.planned_names(self.tracks, self.pattern.text()), self.guard)
+        finally:
+            self.on_done()  # immer neu laden, sonst zeigen alte Namen ins Leere
+        msg = f"{len(renamed)} Datei(en) umbenannt." + (f"\n{len(skipped)} unverändert." if skipped else "")
+        if errors:
+            QMessageBox.warning(self, "Auto-Organize", msg + "\n\nFehler:\n" + "\n".join(errors[:10]))
+        self.result_text = msg
+        self.accept()
+
+
+# ---------- Hintergrund-Arbeit ----------
+
+class _Signals(QObject):
+    step = Signal(object)
+    done = Signal(object)
+
+
+class _Job(QRunnable):
+    """Führt work(job) im Hintergrund aus; work meldet über job.signals.step und prüft job.cancelled."""
+
+    def __init__(self, work):
+        super().__init__()
+        self.setAutoDelete(False)
+        self._work = work
+        self.cancelled = False
+        self.signals = _Signals()
+
+    def run(self):
+        self.signals.done.emit(self._work(self))
+
+
+# ---------- Konvertieren ----------
+
+def convert_tracks(tracks, fmt, ffmpeg, job):
+    converted, skipped, errors = [], [], []
+    for i, track in enumerate(tracks, 1):
+        if job.cancelled:
+            break
+        job.signals.step.emit((i, track["filename"]))
+        dst = fileops.convert_target(track, fmt)
+        if os.path.exists(dst):
+            skipped.append(os.path.basename(dst))
+        elif fileops.convert_file(track["path"], dst, fmt, ffmpeg):
+            converted.append(dst)
+        else:
+            errors.append(track["filename"])
+            if os.path.exists(dst):
+                try:
+                    os.remove(dst)  # unvollständige Datei, die dieser Lauf selbst angelegt hat
+                except OSError:
+                    pass
+    return converted, skipped, errors
+
+
+class ConvertDialog(QDialog):
+    def __init__(self, parent, tracks, on_done):
+        super().__init__(parent)
+        self.tracks, self.on_done = tracks, on_done
+        self.job = None
+        self.setWindowTitle(f"Konvertieren — {len(tracks)} Datei(en)")
+        self.resize(620, 420)
+        self.flac = QRadioButton("FLAC (verlustfrei)")
+        self.mp3 = QRadioButton("MP3 (320 kbps)")
+        self.flac.setChecked(True)
+        self.flac.toggled.connect(self._refresh)
+        self.preview = QListWidget()
+        self.preview.setSelectionMode(QListWidget.NoSelection)
+        self.info = _wrapped("Die Originale bleiben erhalten.")
+        row = QHBoxLayout()
+        for w in (QLabel("Zielformat"), self.flac, self.mp3):
+            row.addWidget(w)
+        row.addStretch(1)
+        lay = QVBoxLayout(self)
+        lay.addLayout(row)
+        lay.addWidget(self.preview, 1)
+        lay.addWidget(self.info)
+        box, self.ok = _buttons(self, "Konvertieren", self.convert)
+        lay.addWidget(box)
+        self._refresh()
+
+    def fmt(self):
+        return "flac" if self.flac.isChecked() else "mp3"
+
+    def _refresh(self):
+        self.preview.clear()
+        for t in self.tracks:
+            dst = fileops.convert_target(t, self.fmt())
+            note = "   (gibt es schon)" if os.path.exists(dst) else ""
+            self.preview.addItem(f"{t['filename']}   →   {os.path.basename(dst)}{note}")
+
+    def convert(self):
+        ffmpeg = fileops.find_ffmpeg()
+        if not ffmpeg:
+            QMessageBox.warning(self, "Konvertieren", "ffmpeg wurde nicht gefunden.")
+            return
+        for w in (self.ok, self.flac, self.mp3):
+            w.setEnabled(False)
+        tracks, fmt = [dict(t) for t in self.tracks], self.fmt()
+        self.job = _Job(lambda job: convert_tracks(tracks, fmt, ffmpeg, job))
+        self.job.signals.step.connect(self._on_step)
+        self.job.signals.done.connect(self._finished)
+        QThreadPool.globalInstance().start(self.job)
+
+    def _on_step(self, step):  # Methode statt lambda: läuft sicher im GUI-Thread
+        self.info.setText(f"{step[0]} von {len(self.tracks)}: {step[1]} …")
+
+    def _finished(self, result):
+        converted, skipped, errors = result
+        self.job = None
+        self.on_done()
+        msg = f"{len(converted)} Datei(en) konvertiert." + (
+            f"\n{len(skipped)} übersprungen (gibt es schon)." if skipped else "")
+        if errors:
+            QMessageBox.warning(self, "Konvertieren", msg + "\n\nFehler bei:\n" + "\n".join(errors[:10]))
+        self.result_text = msg
+        super().accept()
+
+    def reject(self):
+        if self.job:  # laufende Datei noch fertigstellen, dann schließen
+            self.job.cancelled = True
+            self.info.setText("Wird nach der aktuellen Datei beendet …")
+            return
+        super().reject()
+
+
+# ---------- Überall suchen ----------
+
+def search_files(base, query, recursive, use_tags, job):
+    """Meldet Treffer (Pfad, Beschriftung) über job.signals.step; Rückgabe = Anzahl."""
+    words, count = query.casefold().split(), 0
+    for dirpath, dirnames, filenames in os.walk(base):
+        dirnames[:] = sorted((d for d in dirnames if not d.startswith((".", "$"))), key=str.casefold) \
+            if recursive else []
+        for name in sorted(filenames, key=str.casefold):
+            if job.cancelled or count >= MAX_RESULTS:
+                return count
+            if not taglib.is_audio_file(name):
+                continue
+            full, label, hay = os.path.join(dirpath, name), name, name.casefold()
+            if use_tags and not all(w in hay for w in words):
+                meta = taglib.read_metadata(full)
+                hay += " " + " ".join(str(meta.get(k) or "") for k in ("title", "artist", "album", "genre")).casefold()
+                label = " – ".join(x for x in (meta.get("artist"), meta.get("title")) if x) or name
+            if all(w in hay for w in words):
+                count += 1
+                job.signals.step.emit((full, label))
+    return count
+
+
+class SearchDialog(QDialog):
+    """Sucht in Ordnern nach Dateinamen und Tags; Doppelklick/Enter spielt den Treffer in seinem Ordner."""
+
+    open_track = Signal(str)
+
+    def __init__(self, parent, base):
+        super().__init__(parent)
+        self.job = None
+        self.setWindowTitle("Überall suchen")
+        self.resize(640, 500)
+        self.query = QLineEdit(placeholderText="Dateiname, Titel, Interpret, Album …")
+        self.base = QLineEdit(base)
+        pick = QPushButton("Wählen …")
+        pick.setAutoDefault(False)
+        pick.clicked.connect(self._pick)
+        self.recursive = QCheckBox("auch in Unterordnern")
+        self.recursive.setChecked(True)
+        self.use_tags = QCheckBox("auch in Tags (langsamer)")
+        self.use_tags.setChecked(True)
+        self.start_btn = QPushButton("Suchen")
+        self.start_btn.setDefault(True)
+        self.start_btn.clicked.connect(self._toggle)
+        self.results = QListWidget()
+        self.results.itemActivated.connect(lambda it: self.open_track.emit(it.data(Qt.UserRole)))
+        self.status = _wrapped("")
+        form = QFormLayout()
+        form.addRow("Suche", self.query)
+        row = QHBoxLayout()
+        row.addWidget(self.base, 1)
+        row.addWidget(pick)
+        form.addRow("Ordner", row)
+        row = QHBoxLayout()
+        row.addWidget(self.recursive)
+        row.addWidget(self.use_tags)
+        row.addStretch(1)
+        row.addWidget(self.start_btn)
+        form.addRow("", row)
+        lay = QVBoxLayout(self)
+        lay.addLayout(form)
+        lay.addWidget(self.results, 1)
+        lay.addWidget(self.status)
+        self.query.setFocus()
+
+    def _pick(self):
+        path = QFileDialog.getExistingDirectory(self, "Ordner wählen", self.base.text())
+        if path:
+            self.base.setText(os.path.normpath(path))
+
+    def keyPressEvent(self, event):
+        # Enter in der Trefferliste spielt ab, statt die Suche neu zu starten
+        if event.key() in (Qt.Key_Return, Qt.Key_Enter) and self.results.hasFocus() and self.results.currentItem():
+            self.open_track.emit(self.results.currentItem().data(Qt.UserRole))
+            return
+        super().keyPressEvent(event)
+
+    def _toggle(self):
+        if self.job:
+            self.job.cancelled = True
+            return
+        base, query = self.base.text().strip(), self.query.text().strip()
+        if not query or not os.path.isdir(base):
+            self.status.setText("Bitte einen Suchbegriff eingeben." if not query else "Diesen Ordner gibt es nicht.")
+            return
+        self.results.clear()
+        self.status.setText("Suche läuft …")
+        self.start_btn.setText("Stopp")
+        recursive, use_tags = self.recursive.isChecked(), self.use_tags.isChecked()
+        self.job = _Job(lambda job: search_files(base, query, recursive, use_tags, job))
+        self.job.signals.step.connect(self._add)
+        self.job.signals.done.connect(self._finished)
+        QThreadPool.globalInstance().start(self.job)
+
+    def _add(self, hit):
+        item = QListWidgetItem(hit[1])
+        item.setData(Qt.UserRole, hit[0])
+        item.setToolTip(hit[0])
+        self.results.addItem(item)
+        self.status.setText(f"Suche läuft … {self.results.count()} Treffer")
+
+    def _finished(self, count):
+        stopped = self.job is not None and self.job.cancelled
+        self.job = None
+        self.start_btn.setText("Suchen")
+        extra = " (abgebrochen)" if stopped else " (mehr werden nicht angezeigt)" if count >= MAX_RESULTS else ""
+        self.status.setText(f"{count} Treffer{extra}" + (" — Doppelklick oder Enter spielt ab" if count else ""))
+
+    def done(self, result):
+        if self.job:
+            self.job.cancelled = True
+        super().done(result)
+
+
+# ---------- Einstellungen ----------
+
+class PreferencesDialog(QDialog):
+    def __init__(self, parent, dark, autoload, resume):
+        super().__init__(parent)
+        self.setWindowTitle("Einstellungen")
+        self.dark = QRadioButton("Dunkel")
+        self.light = QRadioButton("Hell")
+        (self.dark if dark else self.light).setChecked(True)
+        self.autoload = QCheckBox("Beim Start den zuletzt geöffneten Ordner zeigen")
+        self.autoload.setChecked(autoload)
+        self.resume = QCheckBox("Beim Start die letzte Wiedergabe fortsetzen (Titel und Stelle)")
+        self.resume.setChecked(resume)
+        row = QHBoxLayout()
+        row.addWidget(QLabel("Farbschema"))
+        row.addWidget(self.light)
+        row.addWidget(self.dark)
+        row.addStretch(1)
+        lay = QVBoxLayout(self)
+        lay.setSpacing(12)
+        lay.addLayout(row)
+        lay.addWidget(self.autoload)
+        lay.addWidget(self.resume)
+        lay.addWidget(_buttons(self, "Speichern", self.accept)[0])

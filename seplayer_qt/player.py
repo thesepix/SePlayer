@@ -1,19 +1,19 @@
 """Wiedergabe über QtMultimedia (FFmpeg-Backend): genaue Position, Seek, auch M4A/AAC/WMA.
 
-Ersetzt im Prototyp die pygame-Engine mit eigener Uhr. Play-Queue unabhängig vom angezeigten
+Ersetzt die pygame-Engine mit eigener Uhr. Play-Queue unabhängig vom angezeigten
 Ordner (wie bisher), Loop aus/alle/einer, Track-Ende -> nächster Titel.
 """
 import contextlib
 import os
 
 from PySide6.QtCore import QObject, QUrl, Signal
-from PySide6.QtMultimedia import QAudioOutput, QMediaPlayer
+from PySide6.QtMultimedia import QAudioOutput, QMediaDevices, QMediaPlayer
 
 LOOP_MODES = ("off", "all", "one")
 
 
 class Player(QObject):
-    track_changed = Signal(dict)        # neuer aktueller Track (dict aus read_metadata)
+    track_changed = Signal(object)      # neuer aktueller Track (dasselbe Dict wie in der Liste)
     position_changed = Signal(float, float)  # Position, Dauer (Sekunden)
     state_changed = Signal(bool)        # spielt?
     error = Signal(str)
@@ -24,6 +24,9 @@ class Player(QObject):
         self.audio.setVolume(volume)
         self.mp = QMediaPlayer(self)
         self.mp.setAudioOutput(self.audio)
+        self._devices = QMediaDevices(self)  # Kopfhörer an-/abgesteckt: zum neuen Standardgerät wechseln
+        self._devices.audioOutputsChanged.connect(
+            lambda: self.audio.setDevice(QMediaDevices.defaultAudioOutput()))
         self.queue = []
         self.index = -1
         self.loop_mode = "off"
@@ -103,6 +106,20 @@ class Player(QObject):
             self.mp.setPosition(0)
             return
         self._load((self.index - 1) % len(self.queue))
+
+    def extend_queue(self, tracks):
+        """Vollständige Liste nachreichen, ohne den laufenden Titel zu stören."""
+        for i, t in enumerate(tracks):
+            if t is self.current:
+                self.queue, self.index = list(tracks), i
+                return
+
+    def update_track(self, track):
+        """Geänderte Tags/Bewertung in die Queue übernehmen (der Ordner kann neu geladen sein)."""
+        norm = os.path.normcase(os.path.normpath(track["path"]))
+        for t in self.queue:
+            if t is not track and os.path.normcase(t["path"]) == norm:
+                t.update(track)
 
     def seek(self, seconds):
         self.mp.setPosition(int(max(0.0, seconds) * 1000))

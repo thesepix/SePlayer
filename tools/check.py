@@ -16,8 +16,8 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 os.chdir(ROOT)
 fail = []
 
-files = (sorted(glob.glob("seplayer/*.py")) + sorted(glob.glob("tools/*.py"))
-         + sorted(glob.glob("tests/*.py")) + ["se_player.py"])
+files = (sorted(glob.glob("seplayer/*.py")) + sorted(glob.glob("seplayer_qt/*.py")) + sorted(glob.glob("tools/*.py"))
+         + sorted(glob.glob("tests/*.py")) + ["se_player.py", "se_player_qt.py"])
 for f in files:
     try:
         py_compile.compile(f, doraise=True)

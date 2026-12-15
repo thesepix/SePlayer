@@ -1,11 +1,13 @@
 # -*- mode: python ; coding: utf-8 -*-
-# PyInstaller-Spec für den Qt-Prototyp (Branch wip/qt):
+# PyInstaller-Spec für den Qt-Version (Branch wip/qt):
 #   pip install -r requirements-qt.txt -r requirements-build.txt
 #   pyinstaller se_player_qt.spec --noconfirm --clean   -> dist/SePlayer-Qt(.exe)
 # Bewusst KEIN eigenes app.manifest (siehe HANDOVER §3b, SxS-Fehler 14001).
 
+import imageio_ffmpeg
+
 EXCLUDES = [
-    "tkinter", "pygame", "pystray", "PIL", "imageio_ffmpeg",
+    "tkinter", "pygame", "pystray", "PIL",
     "PySide6.QtWebEngineCore", "PySide6.QtWebEngineWidgets", "PySide6.QtWebEngineQuick",
     "PySide6.Qt3DCore", "PySide6.Qt3DRender", "PySide6.Qt3DExtras", "PySide6.Qt3DInput",
     "PySide6.QtQuick", "PySide6.QtQuick3D", "PySide6.QtQml", "PySide6.QtQuickWidgets",
@@ -20,10 +22,10 @@ EXCLUDES = [
 a = Analysis(
     ["se_player_qt.py"],
     pathex=[],
-    binaries=[],
+    binaries=[(imageio_ffmpeg.get_ffmpeg_exe(), ".")],  # zum Konvertieren
     datas=[("seplayer/assets/icon.png", "seplayer/assets"),
            ("seplayer/assets/icon_dark.png", "seplayer/assets")],
-    hiddenimports=["PySide6.QtMultimedia"],
+    hiddenimports=["PySide6.QtMultimedia", "imageio_ffmpeg"],
     excludes=EXCLUDES,
     noarchive=False,
 )

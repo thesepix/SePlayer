@@ -3,43 +3,13 @@
 ffmpeg kommt gebündelt mit (imageio-ffmpeg, im PyInstaller-Build als Binary enthalten);
 Fallback: ffmpeg im PATH.
 """
-import glob
 import os
-import shutil
-import subprocess
-import sys
 import tkinter as tk
 from tkinter import messagebox, ttk
 
 from . import dpi, theme
 from .dpi import px
-
-
-def find_ffmpeg():
-    try:
-        import imageio_ffmpeg
-        exe = imageio_ffmpeg.get_ffmpeg_exe()
-        if exe and os.path.exists(exe):
-            return exe
-    except Exception:
-        pass
-    if getattr(sys, "frozen", False):
-        for path in glob.glob(os.path.join(sys._MEIPASS, "ffmpeg*")):
-            if os.path.isfile(path):
-                return path
-    return shutil.which("ffmpeg") or shutil.which("ffmpeg.exe")
-
-
-def convert_file(src, dst, fmt, ffmpeg):
-    if fmt == "flac":
-        args = [ffmpeg, "-hide_banner", "-loglevel", "error", "-y", "-i", src, "-c:a", "flac", dst]
-    else:
-        args = [ffmpeg, "-hide_banner", "-loglevel", "error", "-y", "-i", src,
-                "-c:a", "libmp3lame", "-b:a", "320k", dst]
-    try:
-        return subprocess.run(args, capture_output=True).returncode == 0
-    except OSError:
-        return False
+from .fileops import convert_file, convert_target, find_ffmpeg
 
 
 class ConvertDialog(tk.Toplevel):
@@ -74,9 +44,7 @@ class ConvertDialog(tk.Toplevel):
         self.grab_set()
 
     def _target(self, track):
-        ext = ".flac" if self.fmt_var.get() == "flac" else ".mp3"
-        return os.path.join(os.path.dirname(track["path"]),
-                            os.path.splitext(track["filename"])[0] + ext)
+        return convert_target(track, self.fmt_var.get())
 
     def _refresh(self):
         self.preview.delete(0, tk.END)

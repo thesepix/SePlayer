@@ -10,35 +10,8 @@ from PIL import Image
 from . import tags as taglib
 from . import dpi, theme
 from .dpi import px
+from .fileops import EDIT_FIELDS, RATING_WRITE_HINT, plan_save
 from .util import format_size, format_time, stars_text
-
-EDIT_FIELDS = [
-    ("title", "Titel"), ("artist", "Interpret"), ("album", "Album"),
-    ("albumartist", "Albuminterpret"), ("composer", "Komponist"),
-    ("genre", "Genre"), ("year", "Jahr"), ("track", "Track"), ("disc", "Disc"),
-    ("comment", "Kommentar"),
-]
-
-def plan_save(tracks, field_values, prefill, stars, prefill_stars):
-    """Entscheidet, was beim Speichern geschrieben wird.
-
-    Einzel-Track: alles. Mehrfachauswahl: nur Felder, die sich vom gemeinsamen
-    Vorbelegungs-Wert unterscheiden (leer vorbefüllt = unverändert lassen)."""
-    multi = len(tracks) > 1
-    fields = {}
-    for key, value in field_values.items():
-        if not multi or value != prefill.get(key, ""):
-            fields[key] = value
-    write_rating = (not multi) or stars != prefill_stars
-    return fields, write_rating
-
-
-RATING_WRITE_HINT = (
-    "Beim Speichern wird die Bewertung nach RATING_SPEC.md geschrieben:\n"
-    "MP3/WAV/AIFF: POPM „Windows Media Player 9 Series“ + POPM „traktor@native-instruments.de“ "
-    "(andere POPM und TXXX:RATING MM werden entfernt)  ·  FLAC/OGG: RATING + RATING WMP "
-    "(FMPS_RATING wird entfernt)  ·  M4A: noch nicht unterstützt"
-)
 
 COVER_MAX = 256
 

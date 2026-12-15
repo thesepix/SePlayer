@@ -1,69 +1,88 @@
 """Titelliste als Qt-Modell: Spalten, Sortierung, Live-Filter, Laden im Hintergrund."""
 import contextlib
 import os
+from concurrent.futures import ThreadPoolExecutor
 
 from PySide6.QtCore import (QAbstractTableModel, QModelIndex, QObject, QRunnable,
-                            QSortFilterProxyModel, Qt, QThreadPool, Signal)
-from PySide6.QtGui import QColor, QFont
+                            Qt, QThreadPool, Signal)
 
 from seplayer import tags as taglib
-from seplayer.util import format_time
+from seplayer.util import format_size
 
 # (id, Überschrift, Standardbreite)
 COLUMNS = [
-    ("track", "Nr.", 50),
+    ("nr", "Nr.", 48),
     ("title", "Titel", 260),
-    ("artist", "Interpret", 170),
-    ("album", "Album", 170),
-    ("rating", "Bewertung", 130),
-    ("duration", "Dauer", 60),
+    ("artist", "Interpret", 180),
+    ("album", "Album", 180),
+    ("rating", "Bewertung", 112),
+    ("duration", "Dauer", 66),
+    ("comment", "Kommentar", 160),
     ("genre", "Genre", 110),
-    ("year", "Jahr", 55),
-    ("format", "Format", 110),
+    ("year", "Jahr", 60),
+    ("disc", "Disc", 50),
+    ("format", "Format", 70),
+    ("bitrate", "Bitrate", 80),
+    ("size", "Größe", 80),
     ("filename", "Datei", 220),
     ("path", "Pfad", 320),
 ]
 COLUMN_IDS = [c[0] for c in COLUMNS]
 RATING_COL = COLUMN_IDS.index("rating")
+TITLE_COL = COLUMN_IDS.index("title")
+DEFAULT_VISIBLE = ("nr", "title", "artist", "album", "rating", "duration", "comment")
+RIGHT_ALIGNED = {"nr", "duration", "year", "disc", "bitrate", "size"}
+# direkt in der Liste änderbar: Spalte -> Tag-Feld
+EDITABLE = {"nr": "track", "disc": "disc", "title": "title", "artist": "artist",
+            "album": "album", "genre": "genre", "year": "year", "comment": "comment"}
 
-SORT_ROLE = Qt.UserRole + 1
-TRACK_ROLE = Qt.UserRole + 2
-PLAYING_COLOR = QColor("#ff8c1a")
+
+def format_time(seconds):
+    """3:52 bzw. 1:02:03"""
+    s = max(0, int(seconds or 0))
+    return f"{s // 3600}:{s // 60 % 60:02d}:{s % 60:02d}" if s >= 3600 else f"{s // 60}:{s % 60:02d}"
 
 
 def _display(track, col):
     if col == "duration":
-        return format_time(track.get("duration") or 0)
+        return format_time(track.get("duration"))
     if col == "format":
-        ext = (track.get("ext") or "").upper()
-        br = track.get("bitrate") or 0
-        return f"{ext} {br} kbit/s" if br else ext
+        return (track.get("ext") or "").upper().lstrip(".")
+    if col == "bitrate":
+        return f"{track['bitrate']} kbps" if track.get("bitrate") else ""
+    if col == "size":
+        return format_size(track.get("size") or 0)
     if col == "rating":
-        return ""  # zeichnet der StarDelegate
-    return str(track.get(col) or "")
+        return ""  # zeichnet der Delegate
+    if col == "title":
+        return str(track.get("title") or track.get("filename") or "")
+    return str(track.get(EDITABLE.get(col, col)) or "")
 
 
 def _sort_key(track, col):
-    if col in ("duration", "rating"):
+    if col in ("duration", "rating", "bitrate", "size"):
         return float(track.get(col) or 0)
-    if col in ("track", "year"):
-        try:
-            return float(str(track.get(col) or "").split("/")[0] or 0)
-        except ValueError:
-            return 0.0
-    if col == "format":
-        return (track.get("ext") or "").lower()
-    return str(track.get(col) or "").lower()
+    if col in ("nr", "disc"):  # ohne Nummer ans Ende, gleiche Nummern nach Titel
+        head = str(track.get(EDITABLE[col]) or "").split("/")[0].strip()
+        number = int(head) if head.isdecimal() else 99999
+        return f"{number:05d} {_display(track, 'title').casefold()}"
+    return _display(track, col).casefold()
+
+
+def _norm(path):
+    return os.path.normcase(os.path.normpath(path))
 
 
 class TrackModel(QAbstractTableModel):
     """Liste von Track-Dicts (aus seplayer.tags.read_metadata)."""
 
-    rating_write_failed = Signal(str, str)  # Pfad, Fehlertext
+    write_failed = Signal(str, str)  # Pfad, Fehlertext
+    track_edited = Signal(object)    # Track-Dict nach Bewertung/Tag-Änderung
 
     def __init__(self, parent=None):
         super().__init__(parent)
         self.tracks = []
+        self._rows = None
         self.playing_path = None
         self.write_guard = None  # z. B. Player.release_file
 
@@ -75,8 +94,12 @@ class TrackModel(QAbstractTableModel):
         return 0 if parent.isValid() else len(COLUMNS)
 
     def headerData(self, section, orientation, role=Qt.DisplayRole):
-        if orientation == Qt.Horizontal and role == Qt.DisplayRole:
+        if orientation != Qt.Horizontal:
+            return None
+        if role == Qt.DisplayRole:
             return COLUMNS[section][1]
+        if role == Qt.TextAlignmentRole:
+            return (Qt.AlignRight if COLUMN_IDS[section] in RIGHT_ALIGNED else Qt.AlignLeft) | Qt.AlignVCenter
         return None
 
     def data(self, index, role=Qt.DisplayRole):
@@ -86,145 +109,291 @@ class TrackModel(QAbstractTableModel):
         col = COLUMN_IDS[index.column()]
         if role == Qt.DisplayRole:
             return _display(track, col)
-        if role == Qt.EditRole and col == "rating":
-            return int(track.get("rating") or 0)
-        if role == SORT_ROLE:
-            return _sort_key(track, col)
-        if role == TRACK_ROLE:
-            return track
-        if role == Qt.ForegroundRole and self._is_playing(track):
-            return PLAYING_COLOR
-        if role == Qt.FontRole and self._is_playing(track):
-            f = QFont()
-            f.setBold(True)
-            return f
-        if role == Qt.TextAlignmentRole and col in ("track", "duration", "year"):
-            return int(Qt.AlignRight | Qt.AlignVCenter)
-        if role == Qt.ToolTipRole and col in ("path", "filename"):
-            return track.get("path")
+        if role == Qt.EditRole:
+            return int(track.get("rating") or 0) if col == "rating" else str(track.get(EDITABLE.get(col, col)) or "")
+        if role == Qt.ToolTipRole:
+            return track.get("path") if col in ("path", "filename") else _display(track, col) or None
         return None
 
     def flags(self, index):
         f = super().flags(index)
-        if index.isValid() and COLUMN_IDS[index.column()] == "rating":
+        if index.isValid() and COLUMN_IDS[index.column()] in EDITABLE:
             f |= Qt.ItemIsEditable
         return f
 
     def setData(self, index, value, role=Qt.EditRole):
-        """Bewertung setzen -> sofort in ALLE Rating-Felder der Datei schreiben."""
-        if not index.isValid() or COLUMN_IDS[index.column()] != "rating" or role != Qt.EditRole:
+        if not index.isValid() or role != Qt.EditRole:
             return False
-        track = self.tracks[index.row()]
-        return self.write_rating(track, max(0, min(5, int(value))))
+        track, col = self.tracks[index.row()], COLUMN_IDS[index.column()]
+        if col == "rating":
+            return self.write_rating(track, max(0, min(5, int(value))))
+        value = str(value).strip()
+        if col not in EDITABLE or value == str(track.get(EDITABLE[col]) or ""):
+            return False
+        return self.write_fields(track, {EDITABLE[col]: value})
 
     # --- eigene API ---
+    def _guard(self, track):
+        """spielende Datei kurz freigeben (Windows-Dateisperre)"""
+        return self.write_guard(track["path"]) if self.write_guard else contextlib.nullcontext()
+
     def write_rating(self, track, stars):
-        guard = self.write_guard(track["path"]) if self.write_guard else contextlib.nullcontext()
-        with guard:  # spielende Datei kurz freigeben (Windows-Dateisperre)
+        with self._guard(track):
             ok = taglib.write_rating(track["path"], stars)
         if ok:
             track["rating"] = stars
-            row = self.row_of_path(track["path"])
-            if row >= 0:
-                idx = self.index(row, RATING_COL)
-                self.dataChanged.emit(idx, idx, [Qt.DisplayRole, Qt.EditRole, SORT_ROLE])
+            self.refresh_track(track)
         else:
-            self.rating_write_failed.emit(track["path"], str(taglib.last_error or "unbekannter Fehler"))
+            self.write_failed.emit(track["path"], str(taglib.last_error or "unbekannter Fehler"))
         return ok
+
+    def write_fields(self, track, fields):
+        with self._guard(track):
+            ok = taglib.write_metadata(track["path"], fields)
+        if ok:
+            for key, value in fields.items():
+                track[key] = value.split("/")[0] if key in ("track", "disc") else value
+            self.refresh_track(track)
+        else:
+            self.write_failed.emit(track["path"], str(taglib.last_error or "unbekannter Fehler"))
+        return ok
+
+    def refresh_track(self, track):
+        row = self.row_of_path(track["path"])
+        if row >= 0:
+            if self.tracks[row] is not track:  # in der Player-Leiste bewertet, Ordner inzwischen neu geladen
+                self.tracks[row].update(track)
+            self._row_changed(row)
+        self.track_edited.emit(track)
+
+    def _row_changed(self, row):
+        self.dataChanged.emit(self.index(row, 0), self.index(row, len(COLUMNS) - 1))
 
     def set_tracks(self, tracks):
         self.beginResetModel()
         self.tracks = list(tracks)
+        self._rows = None
         self.endResetModel()
 
+    def append_tracks(self, tracks):
+        if tracks:
+            n = len(self.tracks)
+            self.beginInsertRows(QModelIndex(), n, n + len(tracks) - 1)
+            self.tracks.extend(tracks)
+            self._rows = None
+            self.endInsertRows()
+
     def row_of_path(self, path):
-        norm = os.path.normcase(os.path.abspath(path))
-        for i, t in enumerate(self.tracks):
-            if os.path.normcase(os.path.abspath(t["path"])) == norm:
-                return i
-        return -1
+        """Zeile zum Pfad oder -1. Das Verzeichnis dazu entsteht beim ersten Nachschlagen; nach dem
+        Umbenennen einer Datei stimmt es an einer Stelle nicht mehr und wird neu aufgebaut."""
+        norm = _norm(path)
+        if self._rows is None:
+            self._rows = {_norm(t["path"]): i for i, t in enumerate(self.tracks)}
+        row = self._rows.get(norm, -1)
+        if row >= 0 and _norm(self.tracks[row]["path"]) != norm:
+            self._rows = None
+            return self.row_of_path(path)
+        return row
 
     def set_playing(self, path):
-        old = self.playing_path
-        self.playing_path = path
-        for p in (old, path):
-            if p:
-                row = self.row_of_path(p)
-                if row >= 0:
-                    self.dataChanged.emit(self.index(row, 0), self.index(row, len(COLUMNS) - 1))
+        old, self.playing_path = self.playing_path, path
+        for p in {old, path} - {None}:
+            row = self.row_of_path(p)
+            if row >= 0:
+                self._row_changed(row)
 
-    def _is_playing(self, track):
-        return bool(self.playing_path) and os.path.normcase(track["path"]) == os.path.normcase(self.playing_path)
+    def is_playing(self, row):
+        return bool(self.playing_path) and \
+            os.path.normcase(self.tracks[row]["path"]) == os.path.normcase(self.playing_path)
 
 
-class TrackFilterProxy(QSortFilterProxyModel):
-    """Live-Filter (alle Wörter müssen vorkommen) + Sortierung über SORT_ROLE."""
+class TrackView(QAbstractTableModel):
+    """Gefilterte und sortierte Sicht auf ein TrackModel.
+
+    Eigene Variante statt QSortFilterProxyModel: der fragt für jeden Vergleich einzeln in Python nach
+    und brauchte für 60.000 Titel rund 30 s, hier sind es Zehntelsekunden. Sortiert wird nur auf
+    Wunsch — wird ein Titel bewertet oder umbenannt, springt seine Zeile nicht weg."""
 
     FILTER_FIELDS = ("title", "artist", "album", "genre", "comment", "year", "filename", "path")
 
-    def __init__(self, parent=None):
+    def __init__(self, source, parent=None):
         super().__init__(parent)
+        self.source = source
+        self._order = []       # Zeile hier -> Zeile im TrackModel
+        self._back = None      # umgekehrt, bei Bedarf
         self._words = []
-        self.setSortRole(SORT_ROLE)
+        self._sort = (0, Qt.AscendingOrder)
+        source.modelAboutToBeReset.connect(self.beginResetModel)
+        source.modelReset.connect(self._on_reset)
+        source.rowsInserted.connect(self._on_inserted)
+        source.dataChanged.connect(self._on_changed)
+        self._order = self._build()
+
+    # --- Zuordnung ---
+    def track(self, row):
+        """Direkt das Dict, damit Änderungen (Bewertung) überall ankommen."""
+        return self.source.tracks[self._order[row]]
+
+    def tracks(self):
+        return [self.source.tracks[i] for i in self._order]
+
+    def row_of_source(self, source_row):
+        if self._back is None:
+            self._back = {s: r for r, s in enumerate(self._order)}
+        return self._back.get(source_row, -1)
+
+    def row_of_path(self, path):
+        return self.row_of_source(self.source.row_of_path(path))
+
+    def is_playing(self, row):
+        return self.source.is_playing(self._order[row])
+
+    def _source_index(self, index):
+        return self.source.index(self._order[index.row()], index.column())
+
+    # --- Qt-API ---
+    def rowCount(self, parent=QModelIndex()):
+        return 0 if parent.isValid() else len(self._order)
+
+    def columnCount(self, parent=QModelIndex()):
+        return 0 if parent.isValid() else len(COLUMNS)
+
+    def headerData(self, section, orientation, role=Qt.DisplayRole):
+        return self.source.headerData(section, orientation, role)
+
+    def data(self, index, role=Qt.DisplayRole):
+        return self.source.data(self._source_index(index), role) if index.isValid() else None
+
+    def flags(self, index):
+        return self.source.flags(self._source_index(index)) if index.isValid() else Qt.NoItemFlags
+
+    def setData(self, index, value, role=Qt.EditRole):
+        return index.isValid() and self.source.setData(self._source_index(index), value, role)
+
+    def sort(self, column, order=Qt.AscendingOrder):
+        self._sort = (column, order)
+        self._rearrange()
 
     def set_filter_text(self, text):
-        words = (text or "").lower().split()
-        if hasattr(self, "beginFilterChange"):  # Qt >= 6.9
-            self.beginFilterChange()
+        words = (text or "").casefold().split()
+        if words != self._words:
             self._words = words
-            self.endFilterChange()
-        else:
-            self._words = words
-            self.invalidateFilter()
+            self._rearrange()
 
-    def filterAcceptsRow(self, row, parent):
-        if not self._words:
-            return True
-        track = self.sourceModel().tracks[row]
-        hay = " ".join(str(track.get(k) or "") for k in self.FILTER_FIELDS).lower()
+    # --- intern ---
+    def _accepts(self, track):
+        hay = " ".join(str(track.get(k) or "") for k in self.FILTER_FIELDS).casefold()
         return all(w in hay for w in self._words)
+
+    def _build(self):
+        tracks, (column, order) = self.source.tracks, self._sort
+        rows = [i for i, t in enumerate(tracks) if self._accepts(t)] if self._words else list(range(len(tracks)))
+        if 0 <= column < len(COLUMNS):
+            col = COLUMN_IDS[column]
+            rows.sort(key=lambda i: _sort_key(tracks[i], col), reverse=order == Qt.DescendingOrder)
+        return rows
+
+    def _rearrange(self):
+        """Neu filtern/sortieren; Auswahl und aktuelle Zeile wandern mit."""
+        self.layoutAboutToBeChanged.emit()
+        old = self.persistentIndexList()
+        sources = [self._order[i.row()] for i in old]
+        self._order, self._back = self._build(), None
+        new = []
+        for idx, src in zip(old, sources):
+            row = self.row_of_source(src)
+            new.append(self.index(row, idx.column()) if row >= 0 else QModelIndex())
+        self.changePersistentIndexList(old, new)
+        self.layoutChanged.emit()
+
+    def _on_reset(self):
+        self._order, self._back = self._build(), None
+        self.endResetModel()
+
+    def _on_inserted(self, _parent, first, last):
+        """Nachgeladene Titel hinten anfügen; sortiert wird, wenn alles da ist."""
+        rows = [i for i in range(first, last + 1) if not self._words or self._accepts(self.source.tracks[i])]
+        if rows:
+            n = len(self._order)
+            self.beginInsertRows(QModelIndex(), n, n + len(rows) - 1)
+            self._order.extend(rows)
+            self._back = None
+            self.endInsertRows()
+
+    def _on_changed(self, top, bottom, _roles=()):
+        for src in range(top.row(), bottom.row() + 1):
+            row = self.row_of_source(src)
+            if row >= 0:
+                self.dataChanged.emit(self.index(row, 0), self.index(row, len(COLUMNS) - 1))
 
 
 # --- Laden im Hintergrund (GUI bleibt bei großen „Alle“-Ordnern bedienbar) ---
 
-def scan_folder(path, recursive=False):
+def scan_folder(path, recursive=False, cancelled=lambda: False):
     """Audiodateien eines Ordners (optional rekursiv), sortiert."""
-    files = []
-    if recursive:
-        for dirpath, dirnames, filenames in os.walk(path):
-            dirnames.sort(key=str.lower)
-            for name in sorted(filenames, key=str.lower):
-                if taglib.is_audio_file(name):
-                    files.append(os.path.join(dirpath, name))
-    else:
+    if not recursive:
         try:
-            names = sorted(os.listdir(path), key=str.lower)
+            names = sorted(os.listdir(path), key=str.casefold)
         except OSError:
             return []
-        for name in names:
-            full = os.path.join(path, name)
-            if os.path.isfile(full) and taglib.is_audio_file(name):
-                files.append(full)
+        return [f for f in (os.path.join(path, n) for n in names if taglib.is_audio_file(n)) if os.path.isfile(f)]
+    files = []
+    for dirpath, dirnames, filenames in os.walk(path):
+        if cancelled():
+            return []
+        dirnames.sort(key=str.casefold)
+        files += [os.path.join(dirpath, n) for n in sorted(filenames, key=str.casefold) if taglib.is_audio_file(n)]
     return files
 
 
 class _LoaderSignals(QObject):
-    finished = Signal(int, str, list)  # token, Ordner, Tracks
+    batch = Signal(object, object, int)  # Loader, weitere Tracks, Gesamtzahl
+    finished = Signal(object)
 
 
 class FolderLoader(QRunnable):
-    def __init__(self, token, path, recursive):
+    """Liest Titel in Portionen: bei zehntausenden Dateien erscheinen die ersten sofort."""
+
+    FIRST, NEXT, THREADS = 200, 2000, 4
+
+    def __init__(self, paths, recursive):
         super().__init__()
-        self.token, self.path, self.recursive = token, path, recursive
+        self.setAutoDelete(False)
+        self.paths, self.recursive = paths, recursive
+        self.cancelled = False
         self.signals = _LoaderSignals()
 
     def run(self):
-        tracks = [taglib.read_metadata(p) for p in scan_folder(self.path, self.recursive)]
-        self.signals.finished.emit(self.token, self.path, tracks)
+        files = []
+        for path in self.paths:
+            files += scan_folder(path, self.recursive, lambda: self.cancelled)
+        files = list(dict.fromkeys(files))  # Favoriten können ineinander liegen
+        if len(files) <= self.FIRST:
+            tracks = []
+            for f in files:
+                if self.cancelled:
+                    return
+                tracks.append(taglib.read_metadata(f))
+            self.signals.batch.emit(self, tracks, len(files))
+        else:
+            with ThreadPoolExecutor(self.THREADS) as pool:
+                start, size = 0, self.FIRST
+                while start < len(files):
+                    tracks = list(pool.map(self._read, files[start:start + size]))
+                    if self.cancelled:
+                        return
+                    self.signals.batch.emit(self, tracks, len(files))
+                    start, size = start + size, self.NEXT
+        if not self.cancelled:
+            self.signals.finished.emit(self)
+
+    def _read(self, path):
+        return None if self.cancelled else taglib.read_metadata(path)
 
 
-def load_folder_async(token, path, recursive, on_done):
-    loader = FolderLoader(token, path, recursive)
-    loader.signals.finished.connect(on_done)
+def load_async(paths, recursive, on_batch, on_finished):
+    loader = FolderLoader(paths, recursive)
+    loader.signals.batch.connect(on_batch)
+    loader.signals.finished.connect(on_finished)
     QThreadPool.globalInstance().start(loader)
     return loader

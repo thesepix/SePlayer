@@ -1,0 +1,303 @@
+"""Kleine Bausteine: Icon-Knöpfe, Schieberegler, kürzende Beschriftung, Cover, obere Zeile."""
+import html
+import sys
+
+from PySide6.QtCore import QRectF, QSize, Qt, Signal
+from PySide6.QtGui import QColor, QPainter, QPainterPath, QPixmap
+from PySide6.QtWidgets import (QAbstractButton, QFrame, QHBoxLayout, QLabel, QLineEdit, QSizePolicy,
+                               QSlider, QWidget)
+
+from . import theme
+
+
+class IconButton(QAbstractButton):
+    def __init__(self, name, tip, size=(34, 28), round_=False, parent=None):
+        super().__init__(parent)
+        self.name = name
+        self.round = round_
+        self.active = False  # in Akzentfarbe (eingeschaltet)
+        self.setFixedSize(QSize(*size))
+        self.setFocusPolicy(Qt.NoFocus)  # die Tasten bleiben bei Baum/Liste
+        self.setAttribute(Qt.WA_Hover)
+        self.set_tip(tip)
+
+    def set_tip(self, tip):
+        self.setToolTip(tip)
+        self.setAccessibleName(tip)
+
+    def set_icon(self, name, active=None):
+        self.name = name
+        if active is not None:
+            self.active = active
+        self.update()
+
+    def paintEvent(self, _event):
+        p = QPainter(self)
+        p.setRenderHint(QPainter.Antialiasing)
+        c, r = theme.colors, QRectF(self.rect())
+        hover = self.underMouse() and self.isEnabled()
+        if self.round:
+            p.setOpacity(0.86 if hover else 1.0)
+            p.setPen(Qt.NoPen)
+            p.setBrush(theme.color("fg"))
+            p.drawEllipse(r.adjusted(0.5, 0.5, -0.5, -0.5))
+            fg, size = c["bar"], 19
+        else:
+            if hover or self.isDown():
+                p.setPen(Qt.NoPen)
+                p.setBrush(theme.color("line" if self.isDown() else "hover"))
+                p.drawRoundedRect(r, 5, 5)
+            fg, size = c["acc"] if self.active else c["fg"] if hover else c["dim"], 18
+        theme.draw_icon(p, self.name, QRectF(r.center().x() - size / 2, r.center().y() - size / 2, size, size), fg)
+
+
+class WindowButton(IconButton):
+    """Minimieren/Maximieren/Schließen (nur Windows): volle Höhe, Schließen wird rot."""
+
+    def __init__(self, name, tip):
+        super().__init__(name, tip, (44, TopBar.HEIGHT - 1))
+
+    def paintEvent(self, _event):
+        p = QPainter(self)
+        p.setRenderHint(QPainter.Antialiasing)
+        hover, close = self.underMouse(), self.name == "win_close"
+        if hover:
+            p.fillRect(self.rect(), QColor("#c42b1c") if close else theme.color("line"))
+        fg = "#ffffff" if hover and close else theme.colors["fg" if hover else "dim"]
+        theme.draw_icon(p, self.name, QRectF(self.width() / 2 - 9, self.height() / 2 - 9, 18, 18), fg)
+
+
+class Slider(QSlider):
+    """Schieberegler, der beim Klick direkt an die Stelle springt."""
+
+    def __init__(self, maximum, name, parent=None):
+        super().__init__(Qt.Horizontal, parent)
+        self.setRange(0, maximum)
+        self.setFocusPolicy(Qt.NoFocus)
+        self.setFixedHeight(18)
+        self.setAttribute(Qt.WA_Hover)
+        self.setAccessibleName(name)
+
+    def _value_at(self, x):
+        span = max(1.0, self.width() - 14.0)
+        return round(max(0.0, min(1.0, (x - 7.0) / span)) * self.maximum())
+
+    def mousePressEvent(self, event):
+        if event.button() == Qt.LeftButton:
+            self.setSliderDown(True)
+            self.setSliderPosition(self._value_at(event.position().x()))
+
+    def mouseMoveEvent(self, event):
+        if self.isSliderDown():
+            self.setSliderPosition(self._value_at(event.position().x()))
+
+    def mouseReleaseEvent(self, event):
+        if event.button() == Qt.LeftButton and self.isSliderDown():
+            self.setSliderDown(False)
+
+    def paintEvent(self, _event):
+        p = QPainter(self)
+        p.setRenderHint(QPainter.Antialiasing)
+        p.setPen(Qt.NoPen)
+        cy, w = self.height() / 2.0, self.width() - 14.0
+        x = 7.0 + w * (self.sliderPosition() / self.maximum() if self.maximum() else 0)
+        p.setBrush(theme.color("off"))
+        p.drawRoundedRect(QRectF(7, cy - 2, w, 4), 2, 2)
+        if not self.isEnabled():
+            return
+        p.setBrush(theme.color("acc"))
+        p.drawRoundedRect(QRectF(7, cy - 2, x - 7, 4), 2, 2)
+        r = 7 if self.underMouse() or self.isSliderDown() else 5.5
+        p.drawEllipse(QRectF(x - r, cy - r, 2 * r, 2 * r))
+
+
+class NowLabel(QWidget):
+    """„Titel  Interpret · Album“ in einer Zeile, rechts gekürzt."""
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self._title, self._rest = "", ""
+        self.setFixedHeight(20)
+        self.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
+
+    def set_text(self, title, rest):
+        self._title, self._rest = title, rest
+        self.setToolTip(f"{title}\n{rest}".strip())
+        self.setAccessibleName(f"{title} {rest}".strip())
+        self.update()
+
+    def text(self):
+        return f"{self._title} {self._rest}".strip()
+
+    def paintEvent(self, _event):
+        p = QPainter(self)
+        font = self.font()
+        font.setBold(True)
+        p.setFont(font)
+        p.setPen(theme.color("fg"))
+        fm, r = p.fontMetrics(), self.rect().adjusted(7, 0, 0, 0)
+        title = fm.elidedText(self._title, Qt.ElideRight, r.width())
+        p.drawText(r, Qt.AlignVCenter, title)
+        r.setLeft(r.left() + fm.horizontalAdvance(title) + 9)
+        if r.width() > 30:
+            p.setFont(self.font())
+            p.setPen(theme.color("dim"))
+            p.drawText(r, Qt.AlignVCenter, p.fontMetrics().elidedText(self._rest, Qt.ElideRight, r.width()))
+
+
+class CoverView(QWidget):
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self._pm = QPixmap()
+        self._scaled = None
+        self.setMinimumHeight(90)
+
+    def set_cover(self, data):
+        pm = QPixmap()
+        if data:
+            pm.loadFromData(data)
+        self._pm, self._scaled = pm, None
+        self.update()
+
+    def has_cover(self):
+        return not self._pm.isNull()
+
+    def paintEvent(self, _event):
+        p = QPainter(self)
+        p.setRenderHint(QPainter.Antialiasing)
+        side = max(10, min(self.width(), self.height()) - 24)
+        box = QRectF((self.width() - side) / 2, (self.height() - side) / 2, side, side)
+        if self._pm.isNull():
+            p.setPen(Qt.NoPen)
+            p.setBrush(theme.color("hover"))
+            p.drawRoundedRect(box, 5, 5)
+            s = min(44.0, side / 2)
+            theme.draw_icon(p, "note", QRectF(box.center().x() - s / 2, box.center().y() - s / 2, s, s),
+                            theme.colors["off"])
+            return
+        dpr = self.devicePixelRatioF()
+        want = round(side * dpr)
+        if self._scaled is None or self._scaled[0] != want:
+            pm = self._pm.scaled(want, want, Qt.KeepAspectRatio, Qt.SmoothTransformation)
+            pm.setDevicePixelRatio(dpr)
+            self._scaled = (want, pm)
+        pm = self._scaled[1]
+        w, h = pm.width() / dpr, pm.height() / dpr
+        target = QRectF((self.width() - w) / 2, (self.height() - h) / 2, w, h)
+        clip = QPainterPath()
+        clip.addRoundedRect(target, 5, 5)
+        p.setClipPath(clip)
+        p.drawPixmap(target.topLeft(), pm)
+
+
+class Breadcrumb(QLabel):
+    """Pfad als „Music › Label › Album“; die oberen Ebenen sind anklickbar."""
+
+    navigate = Signal(str)
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self._parts = []
+        self.setTextFormat(Qt.RichText)
+        self.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
+        self.setFocusPolicy(Qt.NoFocus)
+        self.linkActivated.connect(self._on_link)
+
+    def set_parts(self, parts):
+        """[(Name, Pfad)] von oben nach unten; nur so viele Ebenen, wie Platz haben."""
+        self._parts = list(parts)
+        self.setToolTip(parts[-1][1] if parts else "")
+        self._render()
+
+    def _on_link(self, href):
+        self.navigate.emit(self._parts[int(href)][1])
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        self._render()
+
+    def _render(self):
+        if not self._parts:
+            self.setText("")
+            return
+        fm, sep, width = self.fontMetrics(), "  ›  ", self.width()
+        last = fm.elidedText(self._parts[-1][0], Qt.ElideRight, max(20, width))
+        used, start = fm.horizontalAdvance(last), len(self._parts) - 1
+        while start > 0:
+            used += fm.horizontalAdvance(self._parts[start - 1][0] + sep) + 2
+            if used > width:
+                break
+            start -= 1
+        dim = theme.colors["dim"]
+        out = "".join(f'<a href="{i}" style="color:{dim};text-decoration:none">{html.escape(self._parts[i][0])}</a>'
+                      f'<span style="color:{dim}">&nbsp;&nbsp;›&nbsp;&nbsp;</span>'
+                      for i in range(start, len(self._parts) - 1))
+        self.setText(f'<span style="white-space:pre">{out}{html.escape(last)}</span>')
+
+
+class TopBar(QFrame):
+    """Die eine obere Zeile. Unter Windows/macOS ist sie zugleich die Titelleiste. macOS zeichnet
+    seine Ampel selbst (links bleibt Platz), unter Windows stehen rechts eigene Fensterknöpfe;
+    unter Linux behält das Fenster seinen normalen Rahmen."""
+
+    HEIGHT = 36
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setObjectName("topbar")
+        self.setFixedHeight(self.HEIGHT)
+        lay = QHBoxLayout(self)
+        lay.setSpacing(3)
+        windows = sys.platform == "win32"
+        lay.setContentsMargins(78 if sys.platform == "darwin" else 6, 0, 0 if windows else 6, 1)
+        self.menu_btn = IconButton("menu", "Menü")
+        self.side_btn = IconButton("sidebar", "Seitenleiste ein/aus")
+        self.where = Breadcrumb()
+        self.search = QLineEdit(placeholderText="In der Liste suchen")
+        self.search.setClearButtonEnabled(True)
+        self.search.setToolTip("Filtert die angezeigten Titel (Strg+F)")
+        self.search.setAccessibleName("In der Liste suchen")
+        self.search.setFixedHeight(26)
+        self.search.setMinimumWidth(90)
+        self.search.setMaximumWidth(290)
+        self.theme_btn = IconButton("moon", "Hell/Dunkel umschalten")
+        self.mini_btn = IconButton("mini", "Mini-Player ein/aus")
+        for w in (self.menu_btn, self.side_btn):
+            lay.addWidget(w)
+        lay.addSpacing(6)
+        lay.addWidget(self.where, 5)
+        lay.addSpacing(8)
+        lay.addWidget(self.search, 3)
+        lay.addStretch(2)
+        lay.addWidget(self.theme_btn)
+        lay.addWidget(self.mini_btn)
+        self.max_btn = None
+        if windows:
+            lay.addSpacing(6)
+            self.min_btn = WindowButton("win_min", "Minimieren")
+            self.max_btn = WindowButton("win_max", "Maximieren")
+            self.close_btn = WindowButton("win_close", "Schließen")
+            self.min_btn.clicked.connect(lambda: self.window().showMinimized())
+            self.max_btn.clicked.connect(self._toggle_max)
+            self.close_btn.clicked.connect(lambda: self.window().close())
+            for b in (self.min_btn, self.max_btn, self.close_btn):
+                lay.addWidget(b)
+
+    def update_max_button(self):
+        if self.max_btn:
+            big = self.window().isMaximized()
+            self.max_btn.set_icon("win_restore" if big else "win_max")
+            self.max_btn.set_tip("Verkleinern" if big else "Maximieren")
+
+    def _toggle_max(self):
+        w = self.window()
+        if w.maximumHeight() > 10000:  # nicht im Mini-Player
+            w.showNormal() if w.isMaximized() else w.showMaximized()
+
+    def mousePressEvent(self, event):
+        if event.button() == Qt.LeftButton:
+            self.window().windowHandle().startSystemMove()
+
+    def mouseDoubleClickEvent(self, event):
+        if event.button() == Qt.LeftButton:
+            self._toggle_max()

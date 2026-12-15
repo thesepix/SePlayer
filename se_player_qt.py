@@ -1,4 +1,4 @@
-"""Startpunkt des Qt-Prototyps (PySide6): python se_player_qt.py"""
+"""Startpunkt der Qt-Version (PySide6): python se_player_qt.py"""
 import sys
 import traceback
 

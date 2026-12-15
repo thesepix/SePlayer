@@ -1,119 +1,92 @@
-"""Sterne-Bewertung in der Titelliste: eigene Zeichnung NUR in der Bewertungs-Spalte.
-
-Das ist genau das, was unter tkinter nicht ging (v1.3.40–52): größere Sterne in einer
-einzigen Spalte, exakte Klick-Hitbox, ohne den Rest der Liste zu verändern.
-"""
-from PySide6.QtCore import QEvent, QPointF, QRectF, QSize, Qt
-from PySide6.QtGui import QColor, QPainter, QPainterPath, QPolygonF
-from PySide6.QtWidgets import QStyle, QStyledItemDelegate
-
+"""Sterne: Zeichnen, Klick-Zonen und das Sterne-Feld der Player-Leiste."""
 import math
 
-STAR_SIZE = 17      # Kantenlänge eines Sterns in px (Rest der Liste bleibt Standard-Schrift)
-STAR_GAP = 3
-GOLD = QColor("#f5b301")
-HOVER_GOLD = QColor("#ffd45a")
+from PySide6.QtCore import QPointF, QRectF, QSize, Qt, Signal
+from PySide6.QtGui import QPainter, QPainterPath, QPolygonF
+from PySide6.QtWidgets import QWidget
+
+from . import theme
+
+STAR_SIZE = 16
+STAR_GAP = 2
+BIG_SIZE = 21
+BIG_GAP = 3
 
 
-def _star_polygon(cx, cy, r_outer):
-    r_inner = r_outer * 0.45
+def _star_path(cx, cy, r_outer):
     pts = []
     for i in range(10):
-        r = r_outer if i % 2 == 0 else r_inner
+        r = r_outer if i % 2 == 0 else r_outer * 0.45
         a = math.radians(-90 + i * 36)
         pts.append(QPointF(cx + r * math.cos(a), cy + r * math.sin(a)))
-    return QPolygonF(pts)
+    path = QPainterPath()
+    path.addPolygon(QPolygonF(pts))
+    path.closeSubpath()
+    return path
 
 
-def stars_rect(cell):
-    """Rechteck der 5 Sterne, zentriert in der Zelle."""
-    w = 5 * STAR_SIZE + 4 * STAR_GAP
-    x = cell.x() + (cell.width() - w) / 2.0
-    y = cell.y() + (cell.height() - STAR_SIZE) / 2.0
-    return QRectF(x, y, w, STAR_SIZE)
+def stars_rect(cell, size=STAR_SIZE, gap=STAR_GAP, left=10):
+    """Rechteck der 5 Sterne: linksbündig wie die Überschrift, senkrecht mittig."""
+    return QRectF(cell.x() + left, cell.y() + (cell.height() - size) / 2.0, 5 * size + 4 * gap, size)
 
 
-def stars_from_x(cell, x):
-    """Klick-X -> 1..5 (links vom ersten Stern = 1, rechts vom letzten = 5); exakte Hitbox."""
-    r = stars_rect(cell)
-    step = STAR_SIZE + STAR_GAP
-    n = int((x - r.x() + STAR_GAP / 2.0) // step) + 1
-    return max(1, min(5, n))
+def stars_from_x(rect, x, size=STAR_SIZE, gap=STAR_GAP):
+    """Klick-X -> 1..5 (links vom ersten Stern = 1, rechts vom letzten = 5)."""
+    return max(1, min(5, int((x - rect.x() + gap / 2.0) // (size + gap)) + 1))
 
 
-def paint_stars(painter, cell, rating, empty_color, hover=0):
+def paint_stars(painter, rect, rating, on, off=None, size=STAR_SIZE, gap=STAR_GAP):
+    """Die ersten `rating` Sterne in Farbe `on`, der Rest in `off` (None = weglassen)."""
     painter.save()
     painter.setRenderHint(QPainter.Antialiasing, True)
-    r = stars_rect(cell)
-    half = STAR_SIZE / 2.0
     for i in range(5):
-        cx = r.x() + i * (STAR_SIZE + STAR_GAP) + half
-        poly = _star_polygon(cx, r.y() + half, half)
-        path = QPainterPath()
-        path.addPolygon(poly)
-        if hover:
-            filled, color = i < hover, HOVER_GOLD
-        else:
-            filled, color = i < rating, GOLD
-        if filled:
-            painter.fillPath(path, color)
-        else:
-            painter.setPen(empty_color)
-            painter.drawPath(path)
+        col = on if i < rating else off
+        if col is not None:
+            cx = rect.x() + i * (size + gap) + size / 2.0
+            painter.fillPath(_star_path(cx, rect.y() + size * 0.53, size * 0.52), col)
     painter.restore()
 
 
-class StarDelegate(QStyledItemDelegate):
-    """Zeichnet 0–5 Sterne; Klick setzt die Bewertung (nur wenn die Zeile allein markiert ist,
-    wie bisher), Hover zeigt eine Vorschau."""
+class StarBar(QWidget):
+    """Bewertung des laufenden Titels. Klick auf den letzten goldenen Stern löscht sie."""
 
-    def __init__(self, view):
-        super().__init__(view)
-        self._view = view
-        self._hover = (None, 0)  # (QPersistentModelIndex-Zeile, Sterne)
-        view.setMouseTracking(True)
+    rated = Signal(int)
 
-    def sizeHint(self, option, index):
-        return QSize(5 * STAR_SIZE + 4 * STAR_GAP + 12, STAR_SIZE + 6)
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.rating = 0
+        self._hover = 0
+        self.setMouseTracking(True)
+        self.setFixedSize(self.sizeHint())
+        self.setToolTip("Laufenden Titel bewerten — Klick auf den letzten goldenen Stern entfernt die Bewertung")
+        self.setAccessibleName("Bewertung des laufenden Titels")
 
-    def paint(self, painter, option, index):
-        # Hintergrund/Auswahl wie jede andere Zelle zeichnen, Text leer lassen
-        self.initStyleOption(option, index)
-        option.text = ""
-        style = option.widget.style() if option.widget else None
-        if style:
-            style.drawControl(QStyle.CE_ItemViewItem, option, painter, option.widget)
-        rating = int(index.data(Qt.EditRole) or 0)
-        selected = bool(option.state & QStyle.State_Selected)
-        empty = option.palette.highlightedText().color() if selected else option.palette.mid().color()
-        hover_row, hover_n = self._hover
-        hover = hover_n if hover_row == index.row() else 0
-        paint_stars(painter, option.rect, rating, empty, hover)
+    def sizeHint(self):
+        return QSize(5 * BIG_SIZE + 4 * BIG_GAP + 4, 34)
 
-    def editorEvent(self, event, model, option, index):
-        et = event.type()
-        if et == QEvent.MouseMove:
-            inside = stars_rect(option.rect).adjusted(-STAR_GAP, -4, STAR_GAP, 4).contains(event.position())
-            new = (index.row(), stars_from_x(option.rect, event.position().x())) if inside else (None, 0)
-            if new != self._hover:
-                self._hover = new
-                self._view.viewport().update()
-            return False
-        if et == QEvent.MouseButtonRelease and event.button() == Qt.LeftButton:
-            if not stars_rect(option.rect).adjusted(-STAR_GAP, -4, STAR_GAP, 4).contains(event.position()):
-                return False
-            sel = self._view.selectionModel().selectedRows()
-            if len(sel) > 1:
-                return False  # Mehrfachauswahl: Bewertung über Kontextmenü/Toolbar
-            n = stars_from_x(option.rect, event.position().x())
-            model.setData(index, n, Qt.EditRole)  # 0 Sterne wie bisher über das Kontextmenü
-            return True
-        return False
+    def _rect(self):
+        return stars_rect(self.rect(), BIG_SIZE, BIG_GAP, left=2)
 
-    def clear_hover(self):
-        if self._hover != (None, 0):
-            self._hover = (None, 0)
-            self._view.viewport().update()
+    def set_rating(self, rating):
+        self.rating = int(rating or 0)
+        self.update()
 
-    def createEditor(self, parent, option, index):
-        return None  # kein Editor-Widget, Klick reicht
+    def paintEvent(self, _event):
+        p = QPainter(self)
+        hover = self._hover if self.isEnabled() else 0
+        paint_stars(p, self._rect(), hover or (self.rating if self.isEnabled() else 0),
+                    theme.color("star_hover" if hover else "star"), theme.color("off"), BIG_SIZE, BIG_GAP)
+
+    def mouseMoveEvent(self, event):
+        self._hover = stars_from_x(self._rect(), event.position().x(), BIG_SIZE, BIG_GAP)
+        self.update()
+
+    def leaveEvent(self, _event):
+        self._hover = 0
+        self.update()
+
+    def mouseReleaseEvent(self, event):
+        if event.button() == Qt.LeftButton and self.rect().contains(event.position().toPoint()):
+            n = stars_from_x(self._rect(), event.position().x(), BIG_SIZE, BIG_GAP)
+            self._hover = 0
+            self.rated.emit(0 if n == self.rating else n)

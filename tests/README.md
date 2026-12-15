@@ -41,3 +41,4 @@ DISPLAY=:99 LD_LIBRARY_PATH=/tmp/xroot/usr/lib/x86_64-linux-gnu \
 ```
 
 Events werden per `widget.event_generate("<KeyPress>", keysym="r")` simuliert.
+`test_qt.py` — Qt-Oberfläche offscreen (Baum, Liste, Fenster, Dialoge).
