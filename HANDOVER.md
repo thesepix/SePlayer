@@ -1,6 +1,6 @@
 # SePlayer — Handover / Kontext für die nächste KI
 
-**Repo:** `thesepix/SePlayer` (**PUBLIC** — alles inkl. dieser Datei ist öffentlich sichtbar) · **Aktueller Stand:** `v1.3.53` (Version steht maßgeblich in `seplayer/__init__.py`)
+**Repo:** `thesepix/SePlayer` (**PUBLIC** — alles inkl. dieser Datei ist öffentlich sichtbar) · **Aktueller Stand:** `v1.3.56` (Version steht maßgeblich in `seplayer/__init__.py`)
 **Projekt:** privater Desktop-Musikplayer (MediaMonkey-artig) für Windows/macOS/Linux.
 **Nutzer:** deutschsprachig, testet primär auf einem Windows-PC, auch Mac. Mag robuste Datei-Sperr-Behandlung
 (Umbenennen/Beschreiben während der Wiedergabe), versionierte Binaries (nie „welche Version teste ich gerade?"),ärgert sich über CI-Benachrichtigungs-Mails und über das Testen staler Exes.
@@ -28,6 +28,8 @@
 - `seplayer/tags.py` — Metadaten/Rating/Cover lesen+schreiben (MP3: ID3 `POPM` + TXXX `RATING MM`; FLAC/OGG: `RATING`, `RATING WMP`, `FMPS_RATING`; WAV: ID3 via `add_tags` + RIFF-INFO-Fallback `_read_riff_info` (INAM/IART/...)). Skalen 0-5/0-100/0-255 werden auto-normalisiert. `_save_audio`/`_save_tag`: 3× Retry + chmod bei PermissionError; WinError 32/183-Retry; lange Windows-Pfade via `\?\` (`_open_path`); `last_error` global.
 - `seplayer/state.py` — `state.json` im plattform Config-Dir (Windows `%APPDATA%/SePlayer/`): geometry, sashes, last_folder, favorites, columns, theme, autoload_last, volume, loop_mode. `config_dir()` liefert das Verzeichnis (wird auch fürs Log genutzt).
 - `seplayer/theme.py` — Hell/Dunkel-Paletten, DWM-Dark-Titlebar (win32), `style_tk_widget` (pro Option try/except!), `style_menu`, `style_toplevel`.
+- `seplayer/dpi.py` — Windows-Skalierung (`enable`, `init`, `px`, `unpx`, `geometry`).
+- `seplayer/star_column.py` — `StarTreeview`: Titelliste mit gezeichneten Sternen (Canvas über der Bewertungsspalte).
 - `seplayer/util.py` — `apply_filename_pattern` (Auto-Organize: `##`/`#`/`<feld>`/Feldname, Sanitize `\/:*?"<>|`), `title_from_filename` (Reparatur: `02 - Artist - Titel.mp3` → `Titel`), `format_time/size`, `stars_text`, `resource_path`.
 - `seplayer/gui.py` — `SePlayerApp`: Favoriten-Pane, Ordnerbaum (lazy populate), Titelliste (Multi-Select, Drag-Select, Ctrl+A, Enter=Play, Inline-Edit nach 300 ms, Sterne per Klick nur bei Einfachauswahl), Spalten (Rechtsklick-Kopf: ein/ausblenden + Drag-Reorder), Kontextmenü (Sterne, Eigenschaften, Auto-Organize, **Titel aus Dateiname übernehmen**, Konvertieren, Im Explorer/Finder öffnen, Abspielen), Play-Queue unabhängig vom angezeigten Ordner, Loop (aus/alle/einer, persistiert), orange Markierung des spielenden Titels, Tray, **Type-Ahead** (s. §5), **Suche** (s. §6), `goto_track`, `_debug_log`.
 - `seplayer/properties.py` — Eigenschaften-Dialog (Tabs/Details/Bewertungsfelder/Cover); Mehrfachauswahl: `plan_save` schreibt nur geänderte Felder (Prefill gemeinsamer Wert sonst leer) — verhindert Titel-Überschreiben.
@@ -55,7 +57,13 @@ Technik-Kurzreferenz (aktueller Code):
 - Titelleiste: `theme._apply_titlebar(root, dark)` (Root, `_titlebar_applied`-Flag, Retry + `_tick`-Polling + einmaliges `<Map>`),
   `theme.apply_titlebar_window(top)` für Dialoge (aus `style_toplevel`), Kern: `_set_window_dark(hwnd, dark)` + `_repaint_frame(hwnd)`.
 - Resume: `_resume_last` gibt True/False zurück, `_resume_last_retry` wiederholt bis 20×500 ms; Startup-Flow-Test deckt autoload+resume ab.
-- Bewertung: normale Text-Spalte, Hitbox `_stars_from_x` an gemessener Textbreite.
+- Bewertung: normale Text-Spalte, darüber das Sterne-Canvas aus `star_column.StarTreeview` (zeichnet sich bei jeder
+  Listenänderung selbst neu). Hitbox `stars_from_x`. Tk erkennt bei weitergereichten Klicks keinen Doppelklick →
+  eigenes `<<StarDoubleClick>>`.
+- Baum-Bedienung (Nutzerwunsch, auch für die Qt-Version verbindlich, siehe `tests/test_tree_navigation.py`):
+  Navigieren darf nie die Wiedergabe ändern; Enter spielt den Ordner; immer alphabetisch; verzögert laden.
+- Skalierung: `dpi.enable()` vor `tk.Tk()`, `dpi.init(root)` danach. **Jedes neue Pixelmaß durch `px()` schicken**;
+  in `state.json` nur unskalierte Werte (`unpx`, `unscale_geometry`).
 - Test-Isolation: `SEPLAYER_CONFIG_DIR` (überschreibt das Konfig-Verzeichnis), `SEPLAYER_NO_TRAY`.
 
 ## 3b. Versucht und gescheitert (nicht wiederholen)
@@ -113,10 +121,10 @@ Ohne root: `apt-get -o Dir::State::Lists=/tmp/apt/lists -o Dir::Cache=/tmp/apt/c
 ## 7. Offene Punkte
 
 - [ ] **Qt-Prototyp (PySide6)** auf Branch `wip/qt`: Ordnerbaum, Titelliste mit Sterne-Delegate, Wiedergabe, Dark Mode.
-  Grund: die Dauer-Baustellen (dunkle Titelleiste, größere Sterne nur in der Liste, Type-Ahead) sind tkinter-Grenzen.
+  Grund: die Dauer-Baustellen (Titelleiste, Sterne, Type-Ahead) brauchen unter tkinter Umwege (inzwischen alle gelöst).
   `tags.py`, `util.py`, `organize`-Logik, `convert.py`, `state.py` bleiben wiederverwendbar.
-- [ ] Größere Sterne nur in der Liste: unter tkinter nicht sauber machbar (s. §3b) — mit Qt per Delegate.
-- [ ] Dunkle Titelleiste v1.3.53 auf dem Windows-PC des Nutzers bestätigen lassen.
+- [x] Größere Sterne nur in der Liste: seit v1.3.56 per Canvas über der Spalte.
+- [x] Dunkle Titelleiste: vom Nutzer mit v1.3.55 bestätigt.
 - Nutzer-seitig (Web-UI): Actions-Artefakt-Retention auf 1 Tag stellen (Repo → Settings → Actions → General).
 - „Titel aus Dateiname übernehmen" (v1.3.29) ist genau dafür gedacht, die durch den Pre-v1.3.20-Multi-Edit-Bug überschriebenen Titel zu reparieren: alle Tracks markieren → Rechtsklick → „Titel aus Dateiname übernehmen".
 - macOS: erster Start nach Download einmalig Rechtsklick→Öffnen (ad-hoc signiert, nicht notarisiert). Linux: Tray braucht AppIndicator.

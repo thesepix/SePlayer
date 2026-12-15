@@ -4,6 +4,69 @@ Format: pro Version ein Abschnitt; neueste oben. Release-Regel: Version in `sepl
 Commit `vX.Y.Z: …`, push `main`, dann `git tag vX.Y.Z && git push origin vX.Y.Z` (CI baut + released;
 Tags nie löschen/re-pushen). Nie unfertiges auf `main` — WIP auf Branch `wip/<thema>`.
 
+## v1.3.56 — Goldene Sterne in der Liste, scharfe Darstellung bei Windows-Skalierung
+- **Sterne in der Titelliste** sind jetzt gezeichnet: größer, gold, leere Sterne dunkelgrau gefüllt; die
+  Zeilenhöhe bleibt. Neu: `seplayer/star_column.py` (`StarTreeview`) — die Spalte bleibt eine normale,
+  verschiebbare Textspalte, darüber liegt ein Canvas mit den Sternen der sichtbaren Zeilen, der
+  Mausereignisse an die Liste weiterreicht.
+- **Scharfe Darstellung:** Der Prozess meldet sich bei Windows als skalierungsfähig an (`seplayer/dpi.py`,
+  zur Laufzeit, ohne Manifest). Vorher zeichnete SePlayer z. B. bei 175 % nur mit 96 dpi und Windows zog
+  das Bild unscharf hoch. Alle Pixelmaße laufen über `px()`; `state.json` speichert weiter unskaliert.
+- **Liste schneller:** `_mark_playing` setzte alle 200 ms die Markierung aller Zeilen neu und erzwang
+  damit ein komplettes Neuzeichnen — jetzt nur noch bei Titelwechsel.
+- **Bewertung in der Liste löschen:** Klick auf den letzten goldenen Stern setzt 0 Sterne (vorher nur über ✕ oben
+  oder Rechtsklick). Ein Doppelklick spielt weiterhin ab und löscht nicht.
+- **Ordnerbaum und Tastatur:**
+  - ←/→ wechseln nicht mehr den Titel (galt im ganzen Fenster, auch im Suchfeld). Titelwechsel jetzt Strg+←/→,
+    auf dem Mac Cmd+←/→. Die Leertaste pausiert nicht mehr, während man ins Suchfeld tippt.
+  - Enter im Baum spielt den Ordner und wechselt in die Liste (nur Unterordner: aufklappen). Rücktaste = eine Ebene
+    höher, Tab wechselt zwischen Baum und Liste, ← in der Liste führt zurück zum Baum.
+  - Klick auf einen übergeordneten Ordner klappt dessen Unterordner ein.
+  - Der Bereich ohne Tastatur zeigt seine Auswahl grau statt blau.
+  - Immer alphabetisch, ohne Groß-/Kleinschreibung; der zuletzt offene Ordner stand vorher ganz oben.
+  - Beim Durchlaufen mit Tasten wird nur der Ordner geladen, bei dem man stehen bleibt; verlassene
+    „Alle“-Suchen brechen ab statt im Hintergrund weiterzulaufen.
+  - Beim Erststart war der Ordnerbaum nicht sichtbar (Favoriten belegten den ganzen Platz).
+- Sternefeld in der Toolbar bleibt rechts, wenn man es dorthin zieht (sprang in die Mitte).
+- Eigenschaften-, Einstellungs- und Spalten-Dialog etwas breiter (rechts war Text abgeschnitten).
+- Tests: `tests/test_star_column.py` (Klick, Doppelklick, Shift, Ziehen, Kontextmenü, Mausrad, Spalten,
+  Theme — jeweils bei 100 % und 175 %), `tests/test_tree_navigation.py`.
+
+## v1.3.55 — ID3v1-Tags bleiben beim Schreiben unangetastet (MP3)
+- mutagen lud beim Bearbeiten auch das ID3v1-Tag am Dateiende und übernahm dessen Felder
+  (Kommentar, Jahr …) ins ID3v2-Tag, wo sie beim Speichern dauerhaft landeten. Jetzt
+  `ID3(path, load_v1=False)`.
+- mutagen erzeugte ein vorhandenes ID3v1-Tag beim Speichern aus den v2-Daten neu — dabei ging z. B.
+  der v1-Kommentar verloren. Jetzt wird mit `v1=REMOVE` gespeichert und das Original-ID3v1
+  (inkl. erweitertem TAG+-Block) Byte für Byte wieder angehängt.
+- Gilt für alle MP3-Schreibwege: Bewertung, Tags (Eigenschaften/Inline-Edit/Titel aus Dateiname),
+  Cover. Gefunden von der SeNMLsync-Sitzung an Kopien echter Dateien, Logik identisch übernommen.
+- Tests: ID3v1 und TAG+ bleiben nach allen Schreibvorgängen byte-identisch, kein v1-Feld im v2-Tag,
+  Datei nur mit ID3v1 bekommt v2.3. Gegenprobe: mit mutagen-Standardverhalten schlagen sie fehl.
+
+## v1.3.54 — Bewertungen nach gemeinsamer RATING_SPEC.md (mit SeNMLsync/Traktor)
+- **Neue Datei `RATING_SPEC.md`** (identische Kopie im SeNMLsync-Repo): verbindliche Regel für
+  Lesen/Schreiben von Ratings in Dateien und Traktors collection.nml.
+- **Lesefehler behoben:** Die Skala wurde aus der Größe des Werts geraten — MediaMonkey-POPM 64
+  (= 2 Sterne, WMP-Skala) wurde als 4 Sterne gelesen, Traktor-POPM 51 (= 1 Stern) als 3 Sterne.
+  Jetzt eine feste 0–255-Bereichstabelle für alle POPM/RATING WMP und eine 0–100-Tabelle für
+  RATING/TXXX. Stichprobe auf der echten Sammlung: 61 von 400 Dateien wurden bisher falsch angezeigt.
+- **Lese-Priorität:** POPM „Windows Media Player 9 Series“ > traktor@native-instruments.de >
+  no@email (MediaMonkey) > MusicBee > leere E-Mail > übrige POPM > TXXX:RATING MM; Vorbis:
+  RATING > RATING WMP > FMPS_RATING. Vorher wurde der erste POPM unabhängig von der E-Mail genommen.
+- **Schreiben ID3 (MP3/WAV/AIFF):** POPM WMP9 (1/64/128/196/255) + POPM Traktor (51/102/153/204/255).
+  Andere POPM und das unbekannte TXXX „RATING MM“ werden entfernt, der höchste Wiedergabezähler bleibt,
+  alle anderen Frames (u. a. **PRIV:TRAKTOR4 = Cues/Beatgrid**) bleiben unangetastet.
+  Vorher: alle POPM gelöscht (inkl. Traktor + Zähler), POPM mit leerer E-Mail + TXXX geschrieben.
+- **ID3-Version bleibt erhalten** (v2.3 bleibt v2.3, ohne Tag → v2.3) — auch beim Schreiben von
+  Tags und Cover. mutagen hatte bisher jede Datei auf v2.4 umgeschrieben.
+- **Schreiben FLAC/OGG:** RATING (20–100) + RATING WMP in Traktor-Skala (51–255, vorher fälschlich
+  20–100); FMPS_RATING wird entfernt. **M4A:** Bewertung vorerst nicht unterstützt (klare Meldung).
+- Eigenschaften → „Bewertungsfelder“ zeigt jedes POPM mit E-Mail und Rohwert.
+- Nebenbei behoben: `write_cover` schrieb bei WAV einen ID3-Kopf VOR den RIFF-Header (Datei
+  potenziell unlesbar) — jetzt ID3 im RIFF-Container; `_save_tag` rief sich selbst auf (Endlosrekursion).
+- Tests: `tests/test_rating_spec.py` (Skalen, Priorität, PRIV bleibt, v2.3 bleibt, Zähler, FLAC/OGG/M4A, WAV-RIFF).
+
 ## v1.3.53 — Titelleiste, Tray, Resume, Type-Ahead; Tests laufen jetzt auch unter Windows
 - **Dunkle Titelleiste (Windows):** Hauptursache für „bleibt grau bis zum Fokuswechsel“: Windows
   zeichnet den Fensterrahmen nach `DwmSetWindowAttribute` nicht selbst neu → jetzt

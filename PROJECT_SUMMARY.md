@@ -1,4 +1,4 @@
-# SePlayer — Projekt-Zusammenfassung & Übergabe (Stand: v1.3.53)
+# SePlayer — Projekt-Zusammenfassung & Übergabe (Stand: v1.3.56)
 
 Diese Datei ist die **Einstiegs-Dokumentation für eine andere KI**, die hier weiterarbeiten soll.
 Details/aktuelle To-dos stehen in `HANDOVER.md`, Historie in `CHANGELOG.md`, Features in `README.md`.
@@ -48,15 +48,16 @@ manuelles Mergen und Bugs, die über Releases persistieren. GUI soll „sauber a
 - v1.3.53: Titelleiste (Rahmen-Neuzeichnen + richtiges uxtheme-Ordinal, Dialoge mit), Tray-Stop beim Beenden,
   Resume am Track-Ende, Type-Ahead verschluckt keine schnellen Wiederholungen mehr; GUI-Tests laufen unter Windows
   und fassen die echte state.json nicht mehr an.
+- v1.3.54–55: Bewertungen nach RATING_SPEC.md, ID3-Version und ID3v1 bleiben erhalten.
+- v1.3.56: goldene, größere Sterne in der Liste (`star_column.py`), scharfe Darstellung bei Windows-Skalierung (`dpi.py`).
 - Repo-Standards: HANDOVER.md, AGENTS.md, CONTRIBUTING.md, PR/Issue-Templates, .editorconfig, .gitignore,
   CHANGELOG.md, tools/check.py, tests/, gepinnte Requirements, README.
 
 ## 4. Bekannte Bugs / offene Punkte
 - **Windows-Titelleiste im Dark Mode:** runtime-only (ohne Manifest, wg. SxS); v1.3.53 zeichnet den Rahmen
-  jetzt aktiv neu — Bestätigung auf dem PC des Nutzers steht aus. Auf macOS folgt die Titelleiste dem Systemmodus.
+  aktiv neu (vom Nutzer bestätigt). Auf macOS folgt die Titelleiste dem Systemmodus.
 - **Geplant:** Qt-Prototyp (PySide6) auf Branch `wip/qt`, weil Titelleiste/Sterne/Type-Ahead tkinter-Grenzen sind.
-- **Sterne in der Liste** sind Text in Standard-Schrift (User wollte die GUI nicht größer skaliert haben).
-  Größer-only-stars via Zell-Image wurde versucht (v1.3.51) und revertiert (brach Klick-Setzen/Spalten-Drag/Dialog).
+- **Sterne in der Liste** liegen seit v1.3.56 als Canvas über der Textspalte (Zell-Image in #0 war in v1.3.51 gescheitert).
 - Release **v1.3.49** hat keine exe (CI-Pwsh-Hereredoc-Bug, in v1.3.50 gefixt) — ignorieren, neueste nehmen.
 - SeAnimation: ggf. offene Dependabot-PRs in der Web-UI mergen; alte `vibe/*`-Branches aufräumen.
 - User-seitig (nicht im Code): Actions-Artefakt-Retention auf 1 Tag stellen; Repo-Beschreibung/Topics setzen.

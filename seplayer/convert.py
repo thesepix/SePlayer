@@ -11,7 +11,8 @@ import sys
 import tkinter as tk
 from tkinter import messagebox, ttk
 
-from . import theme
+from . import dpi, theme
+from .dpi import px
 
 
 def find_ffmpeg():
@@ -49,7 +50,7 @@ class ConvertDialog(tk.Toplevel):
         self.on_done = on_done
         self.guard = guard
         self.title(f"Konvertieren — {len(tracks)} Datei(en)")
-        self.geometry("640x420")
+        self.geometry(dpi.geometry("640x420"))
         self.transient(master)
 
         top = ttk.Frame(self, padding=8)
@@ -57,18 +58,18 @@ class ConvertDialog(tk.Toplevel):
         ttk.Label(top, text="Zielformat:").pack(side=tk.LEFT)
         self.fmt_var = tk.StringVar(value="flac")
         ttk.Radiobutton(top, text="FLAC (verlustfrei)", value="flac",
-                        variable=self.fmt_var, command=self._refresh).pack(side=tk.LEFT, padx=6)
+                        variable=self.fmt_var, command=self._refresh).pack(side=tk.LEFT, padx=px(6))
         ttk.Radiobutton(top, text="MP3 (320 kbps)", value="mp3",
-                        variable=self.fmt_var, command=self._refresh).pack(side=tk.LEFT, padx=6)
+                        variable=self.fmt_var, command=self._refresh).pack(side=tk.LEFT, padx=px(6))
 
         self.preview = tk.Listbox(self, font=("TkDefaultFont", 9))
         theme.style_tk_widget(self.preview)
-        self.preview.pack(fill=tk.BOTH, expand=True, padx=8, pady=4)
+        self.preview.pack(fill=tk.BOTH, expand=True, padx=px(8), pady=px(4))
 
         buttons = ttk.Frame(self)
-        buttons.pack(fill=tk.X, padx=8, pady=(0, 8))
+        buttons.pack(fill=tk.X, padx=px(8), pady=px((0, 8)))
         ttk.Button(buttons, text="Konvertieren", command=self._convert).pack(side=tk.RIGHT)
-        ttk.Button(buttons, text="Abbrechen", command=self.destroy).pack(side=tk.RIGHT, padx=(0, 6))
+        ttk.Button(buttons, text="Abbrechen", command=self.destroy).pack(side=tk.RIGHT, padx=px((0, 6)))
         self._refresh()
         self.grab_set()
 

@@ -4,7 +4,8 @@ import tkinter as tk
 from tkinter import filedialog, ttk
 
 from . import tags as taglib
-from . import theme
+from . import dpi, theme
+from .dpi import px
 
 MAX_RESULTS = 500
 
@@ -18,40 +19,40 @@ class SearchDialog(tk.Toplevel):
         self._paths = []
         self._cancel = False
         self._searching = False
-        self.geometry("680x520")
+        self.geometry(dpi.geometry("680x520"))
 
         top = ttk.Frame(self)
-        top.pack(fill=tk.X, padx=8, pady=(8, 4))
+        top.pack(fill=tk.X, padx=px(8), pady=px((8, 4)))
         ttk.Label(top, text="Suchbegriff:").pack(side=tk.LEFT)
         self.query_var = tk.StringVar()
         entry = ttk.Entry(top, textvariable=self.query_var, width=36)
-        entry.pack(side=tk.LEFT, padx=(4, 6), fill=tk.X, expand=True)
+        entry.pack(side=tk.LEFT, padx=px((4, 6)), fill=tk.X, expand=True)
         entry.bind("<Return>", lambda _e: self._start_search())
         entry.focus_set()
         ttk.Button(top, text="Suchen", command=self._start_search).pack(side=tk.LEFT)
         self.stop_btn = ttk.Button(top, text="Stop", command=self._stop, state=tk.DISABLED)
-        self.stop_btn.pack(side=tk.LEFT, padx=(6, 0))
+        self.stop_btn.pack(side=tk.LEFT, padx=px((6, 0)))
 
         row = ttk.Frame(self)
-        row.pack(fill=tk.X, padx=8, pady=2)
+        row.pack(fill=tk.X, padx=px(8), pady=px(2))
         ttk.Label(row, text="Ordner:").pack(side=tk.LEFT)
         self.base_var = tk.StringVar(value=base_folder or "")
-        ttk.Entry(row, textvariable=self.base_var).pack(side=tk.LEFT, padx=(4, 4), fill=tk.X, expand=True)
+        ttk.Entry(row, textvariable=self.base_var).pack(side=tk.LEFT, padx=px((4, 4)), fill=tk.X, expand=True)
         ttk.Button(row, text="\u2026", width=3, command=self._pick_folder).pack(side=tk.LEFT)
 
         opts = ttk.Frame(self)
-        opts.pack(fill=tk.X, padx=8, pady=2)
+        opts.pack(fill=tk.X, padx=px(8), pady=px(2))
         self.scope_var = tk.StringVar(value="recursive")
         ttk.Radiobutton(opts, text="Rekursiv durchsuchen", variable=self.scope_var,
                         value="recursive").pack(side=tk.LEFT)
         ttk.Radiobutton(opts, text="Nur direkt im Ordner", variable=self.scope_var,
-                        value="flat").pack(side=tk.LEFT, padx=(10, 0))
+                        value="flat").pack(side=tk.LEFT, padx=px((10, 0)))
         self.tags_var = tk.BooleanVar(value=True)
         ttk.Checkbutton(opts, text="Auch Tags (Titel/Interpret/Album/Genre)",
-                        variable=self.tags_var).pack(side=tk.LEFT, padx=(14, 0))
+                        variable=self.tags_var).pack(side=tk.LEFT, padx=px((14, 0)))
 
         list_frame = ttk.Frame(self)
-        list_frame.pack(fill=tk.BOTH, expand=True, padx=8, pady=4)
+        list_frame.pack(fill=tk.BOTH, expand=True, padx=px(8), pady=px(4))
         self.results = tk.Listbox(list_frame, height=18, activestyle="dotbox")
         scroll = tk.Scrollbar(list_frame, orient=tk.VERTICAL, command=self.results.yview)
         self.results.config(yscrollcommand=scroll.set)
@@ -65,7 +66,7 @@ class SearchDialog(tk.Toplevel):
         self.results.bind("<Return>", self._on_open)
 
         self.status_var = tk.StringVar(value="Doppelklick auf einen Treffer l\u00e4dt den Ordner und spielt ab.")
-        ttk.Label(self, textvariable=self.status_var).pack(fill=tk.X, padx=8, pady=(0, 8))
+        ttk.Label(self, textvariable=self.status_var).pack(fill=tk.X, padx=px(8), pady=px((0, 8)))
         self.protocol("WM_DELETE_WINDOW", self._on_close)
 
     def _pick_folder(self):

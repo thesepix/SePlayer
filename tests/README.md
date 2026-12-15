@@ -7,7 +7,12 @@ Vor jedem Commit reicht: **`python3 tools/check.py`** (Syntax + AST + Workflow-Y
 - `test_util.py` — Dateinamen-Parsing (`title_from_filename`, `apply_filename_pattern`)
 - `test_tags.py` — Tag/Rating-Roundtrip auf temporaerer WAV-Datei (mutagen)
 
+- `test_rating_spec.py` — Bewertungen nach RATING_SPEC.md
+
 ## GUI-Tests
+
+`test_tree_navigation.py` — Ordnerbaum per Tastatur und Maus.
+`test_star_column.py` — gezeichnete Sterne und Skalierung (100 % und 175 %).
 
 `test_gui_typeahead.py` laeuft unter **Windows und macOS direkt** (`python tools/check.py`), unter Linux
 nur mit `DISPLAY` (sonst `skip`). Die Tests nutzen ein eigenes Konfig-Verzeichnis

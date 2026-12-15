@@ -3,16 +3,22 @@ import sys
 import tkinter as tk
 from tkinter import ttk
 
+from .dpi import px
+
 PALETTES = {
     "light": dict(
         bg="#f0f0f0", fg="#1a1a1a", field_bg="#ffffff", trough="#dcdcdc",
         select_bg="#3874f2", select_fg="#ffffff", heading_bg="#e2e2e2", heading_fg="#1a1a1a",
         insert="#1a1a1a", disabled="#909090", border="#c0c0c0",
+        star_on="#f5a300", star_off="#d0d0d0", star_off_selected="#8fb2fa",
+        idle_bg="#d3d9e0", idle_fg="#1a1a1a", star_off_idle="#aab3bd",
     ),
     "dark": dict(
         bg="#2b2b2b", fg="#e8e8e8", field_bg="#3c3c3c", trough="#1e1e1e",
         select_bg="#3a6ea5", select_fg="#ffffff", heading_bg="#424242", heading_fg="#e8e8e8",
         insert="#e8e8e8", disabled="#777777", border="#555555",
+        star_on="#ffb400", star_off="#606060", star_off_selected="#86a9cb",
+        idle_bg="#50565d", idle_fg="#ffffff", star_off_idle="#858c94",
     ),
 }
 
@@ -198,6 +204,18 @@ def apply(root, name="light"):
     style.configure(".", background=p["bg"], foreground=p["fg"],
                     fieldbackground=p["field_bg"], troughcolor=p["trough"],
                     bordercolor=p["border"], insertcolor=p["insert"])
+    # Pixelmaße des clam-Themes mitskalieren (bei 100 % identisch zu dessen Vorgaben)
+    style.configure("Treeview", rowheight=px(20), indent=px(20))
+    style.configure("Treeview.Item", indicatorsize=px(12))
+    style.configure("Heading", padding=px(3))
+    style.configure("TButton", padding=px(5))
+    style.configure("TNotebook.Tab", padding=px((6, 2, 6, 2)))
+    style.map("TNotebook.Tab", padding=[("selected", px((6, 4, 6, 2)))])
+    style.configure("TSpinbox", arrowsize=px(10), padding=px((2, 0, 10, 0)))
+    style.configure("Sash", sashthickness=px(6), gripcount=px(10))
+    style.configure("TScrollbar", arrowsize=px(14))
+    for widget in ("TCheckbutton", "TRadiobutton"):
+        style.configure(widget, indicatorsize=px(10), indicatormargin=px((1, 1, 4, 1)), padding=px(2))
     for widget in ("TFrame", "TPanedwindow", "TSeparator"):
         style.configure(widget, background=p["bg"])
     style.configure("TLabel", background=p["bg"], foreground=p["fg"])
@@ -212,8 +230,9 @@ def apply(root, name="light"):
     style.map("TNotebook.Tab", background=[("selected", p["bg"])])
     style.configure("Treeview", background=p["field_bg"], fieldbackground=p["field_bg"],
                     foreground=p["fg"], bordercolor=p["border"])
-    style.map("Treeview", background=[("selected", p["select_bg"])],
-              foreground=[("selected", p["select_fg"])])
+    # Auswahl nur dort blau, wo die Tastatur gerade wirkt — im anderen Bereich grau
+    style.map("Treeview", background=[("selected", "!focus", p["idle_bg"]), ("selected", p["select_bg"])],
+              foreground=[("selected", "!focus", p["idle_fg"]), ("selected", p["select_fg"])])
     style.configure("Treeview.Heading", background=p["heading_bg"], foreground=p["heading_fg"])
     style.map("Treeview.Heading", background=[("active", p["trough"])])
     for widget in ("TCheckbutton", "TRadiobutton"):

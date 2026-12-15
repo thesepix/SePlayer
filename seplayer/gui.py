@@ -26,19 +26,24 @@ import pygame
 from PIL import Image
 
 from . import __version__
+from . import dpi
 from . import state as statelib
 from . import tags as taglib
 from . import theme
 from .audio import PlaybackEngine
 from .convert import ConvertDialog
+from .dpi import px
 from .organize import AutoOrganizeDialog
 from .preferences import PreferencesDialog
 from .properties import PropertiesDialog
 from .search import SearchDialog
+from .star_column import StarTreeview, stars_from_x
 from .tray import start_tray
 from .util import format_size, format_time, resource_path, stars_text, title_from_filename
 
 POLL_MS = 200
+TREE_KEY_DELAY_MS = 180   # Pfeiltasten im Baum: erst laden, wenn man stehen bleibt
+TREE_ALL_DELAY_MS = 700   # „Alle“ lädt rekursiv — nicht beim bloßen Vorbeilaufen
 COVER_MAX = 240
 
 FIELD_DEFS = [
@@ -87,7 +92,7 @@ class ColumnDialog(tk.Toplevel):
         super().__init__(master)
         theme.style_toplevel(self)
         self.title("Spalten anpassen")
-        self.geometry("420x420")
+        self.geometry(dpi.geometry("470x420"))
         self.transient(master)
         self.on_ok = on_ok
         self.config = [dict(c) for c in config]
@@ -96,23 +101,23 @@ class ColumnDialog(tk.Toplevel):
         self.tree.heading("sel", text="●")
         self.tree.heading("name", text="Feld")
         self.tree.heading("width", text="Breite")
-        self.tree.column("sel", width=30, anchor=tk.CENTER, stretch=False)
-        self.tree.column("name", width=200, stretch=True)
-        self.tree.column("width", width=80, anchor=tk.E, stretch=False)
-        self.tree.pack(fill=tk.BOTH, expand=True, padx=6, pady=6)
+        self.tree.column("sel", width=px(30), anchor=tk.CENTER, stretch=False)
+        self.tree.column("name", width=px(200), stretch=True)
+        self.tree.column("width", width=px(80), anchor=tk.E, stretch=False)
+        self.tree.pack(fill=tk.BOTH, expand=True, padx=px(6), pady=px(6))
         self.tree.bind("<Button-1>", self._on_click)
         self._refresh()
 
         row = ttk.Frame(self)
-        row.pack(fill=tk.X, padx=6, pady=(0, 6))
+        row.pack(fill=tk.X, padx=px(6), pady=px((0, 6)))
         ttk.Button(row, text="▲", width=3, command=lambda: self._move(-1)).pack(side=tk.LEFT)
-        ttk.Button(row, text="▼", width=3, command=lambda: self._move(1)).pack(side=tk.LEFT, padx=2)
-        ttk.Label(row, text="Breite:").pack(side=tk.LEFT, padx=(10, 2))
+        ttk.Button(row, text="▼", width=3, command=lambda: self._move(1)).pack(side=tk.LEFT, padx=px(2))
+        ttk.Label(row, text="Breite:").pack(side=tk.LEFT, padx=px((10, 2)))
         self.width_var = tk.StringVar(value="120")
         ttk.Spinbox(row, from_=30, to=800, textvariable=self.width_var, width=6).pack(side=tk.LEFT)
-        ttk.Button(row, text="Breite setzen", command=self._set_width).pack(side=tk.LEFT, padx=4)
+        ttk.Button(row, text="Breite setzen", command=self._set_width).pack(side=tk.LEFT, padx=px(4))
         ttk.Button(row, text="OK", command=self._ok).pack(side=tk.RIGHT)
-        ttk.Button(row, text="Abbrechen", command=self.destroy).pack(side=tk.RIGHT, padx=(0, 6))
+        ttk.Button(row, text="Abbrechen", command=self.destroy).pack(side=tk.RIGHT, padx=px((0, 6)))
         self.grab_set()
 
     def _refresh(self):
@@ -172,8 +177,9 @@ class SePlayerApp:
             pass
         self._state = statelib.load_state()
         root.title(f"SePlayer {__version__}")
-        root.geometry(self._state.get("geometry") or "1100x680")
-        root.minsize(860, 540)
+        dpi.init(root)
+        root.geometry(dpi.geometry(self._state.get("geometry") or "1100x680"))
+        root.minsize(px(860), px(540))
 
         volume = int(self._state.get("volume", 70)) / 100.0
         self.engine = PlaybackEngine(volume=volume)
@@ -234,9 +240,9 @@ class SePlayerApp:
 
     def _save_state(self):
         try:
-            self._state["geometry"] = self.root.wm_geometry()
-            self._state["sash_main"] = int(self.main_pane.sashpos(0))
-            self._state["sash_left"] = int(self.left_pane.sashpos(0))
+            self._state["geometry"] = dpi.unscale_geometry(self.root.wm_geometry())
+            self._state["sash_main"] = dpi.unpx(int(self.main_pane.sashpos(0)))
+            self._state["sash_left"] = dpi.unpx(int(self.left_pane.sashpos(0)))
         except Exception:
             pass
         self._state["last_folder"] = self.folder or ""
@@ -273,8 +279,10 @@ class SePlayerApp:
 
     def _apply_layout(self):
         try:
-            self.main_pane.sashpos(0, int(self._state.get("sash_main", 300)))
-            self.left_pane.sashpos(0, int(self._state.get("sash_left", 400)))
+            self.main_pane.sashpos(0, px(int(self._state.get("sash_main", 300))))
+            # Der Ordnerbaum behält immer Platz (beim Erststart war er früher komplett verdeckt)
+            room = self.left_pane.winfo_height() - px(160)
+            self.left_pane.sashpos(0, max(px(60), min(px(int(self._state.get("sash_left", 120))), room)))
         except Exception:
             pass
 
@@ -286,7 +294,7 @@ class SePlayerApp:
             if not os.path.exists(path):
                 return
             img = Image.open(path).convert("RGBA")
-            img.thumbnail((28, 28))
+            img.thumbnail((px(28), px(28)))
             buffer = io.BytesIO()
             img.save(buffer, format="PNG")
             self._icon_photo = tk.PhotoImage(data=buffer.getvalue())
@@ -314,6 +322,7 @@ class SePlayerApp:
                                else theme.palette()["fg"])
             except Exception:
                 pass
+        self.listbox.refresh_theme()
         self._refresh_stars()
 
     # ---------- Aufbau ----------
@@ -352,7 +361,7 @@ class SePlayerApp:
             "Über SePlayer",
             f"SePlayer {__version__}\n\nDesktop-Player für MP3, FLAC, OGG, WAV u. a.\n"
             "Ordner-Navigation & Favoriten, konfigurierbare Spalten, Tags bearbeiten,\n"
-            "Sternebewertungen in mehreren Rating-Feldern (POPM, RATING MM, RATING, RATING WMP …), Album-Cover."))
+            "Sternebewertungen nach RATING_SPEC.md (POPM WMP9 + Traktor, RATING, RATING WMP), Album-Cover."))
         menubar.add_cascade(label="Hilfe", menu=help_menu)
         # KEINE klassische Menüleiste (grauer Balken) mehr — Menüs hängen am ☰-Button der
         # Toolbar (saubere Kanten wie MediaMonkey), siehe _open_main_menu.
@@ -367,7 +376,7 @@ class SePlayerApp:
         self.top_area = ttk.Frame(self.root)
         self.top_area.pack(side=tk.TOP, fill=tk.X)
         self.toolbar = ttk.Frame(self.top_area)
-        self.toolbar_strip = ttk.Frame(self.top_area, height=14)  # sichtbar, wenn Toolbar zu
+        self.toolbar_strip = ttk.Frame(self.top_area, height=px(14))  # sichtbar, wenn Toolbar zu
 
         self._star_zone = self._state.get("toolbar_star_zone", "left")
         if self._star_zone not in ("left", "center", "right"):
@@ -393,7 +402,7 @@ class SePlayerApp:
         self.star_grip.bind("<ButtonPress-1>", self._star_drag_start)
         self.star_grip.bind("<B1-Motion>", self._star_drag_motion)
         self.star_grip.bind("<ButtonRelease-1>", self._star_drag_end)
-        ttk.Label(self.star_frame, text="Bewertung:").pack(side=tk.LEFT, padx=(2, 2))
+        ttk.Label(self.star_frame, text="Bewertung:").pack(side=tk.LEFT, padx=px((2, 2)))
         try:
             star_font = tkfont.nametofont("TkDefaultFont").copy()
             star_font.configure(size=16, weight="bold")  # groß + fett = deutlich sichtbar
@@ -411,15 +420,16 @@ class SePlayerApp:
 
         # rechte Seite: Pfeil (Toolbar einklappen), Schloss (Drag fixieren), Suche
         self.collapse_button = ttk.Button(self.toolbar, text="▴", width=2, command=self._toggle_toolbar)
-        self.collapse_button.pack(side=tk.RIGHT, padx=(4, 0))
+        self.collapse_button.pack(side=tk.RIGHT, padx=px((4, 0)))
         self.lock_button = ttk.Button(self.toolbar, text="🔒" if self._toolbar_locked else "🔓",
                                       width=2, command=self._toggle_toolbar_lock)
-        self.lock_button.pack(side=tk.RIGHT, padx=(4, 0))
-        ttk.Button(self.toolbar, text="Erweitert …", command=self._open_search).pack(side=tk.RIGHT, padx=(0, 4))
+        self.lock_button.pack(side=tk.RIGHT, padx=px((4, 0)))
+        ttk.Button(self.toolbar, text="Erweitert …", command=self._open_search).pack(side=tk.RIGHT, padx=px((0, 4)))
         self.search_var = tk.StringVar()
         self.search_entry = ttk.Entry(self.toolbar, textvariable=self.search_var, width=28)
-        self.search_entry.pack(side=tk.RIGHT, padx=(4, 0))
-        ttk.Label(self.toolbar, text="Suchen:").pack(side=tk.RIGHT)
+        self.search_entry.pack(side=tk.RIGHT, padx=px((4, 0)))
+        self._search_label = ttk.Label(self.toolbar, text="Suchen:")
+        self._search_label.pack(side=tk.RIGHT)
         self.search_entry.bind("<KeyRelease>", self._on_search_key)
         self.search_entry.bind("<Escape>", lambda _e: (self.search_var.set(""), self._set_filter("")))
 
@@ -445,9 +455,9 @@ class SePlayerApp:
         self.statusbar = ttk.Frame(self.root)
         self.statusbar.pack(side=tk.BOTTOM, fill=tk.X)
         self.status_left = ttk.Label(self.statusbar, text="–", anchor=tk.W)
-        self.status_left.pack(side=tk.LEFT, padx=6, pady=1)
+        self.status_left.pack(side=tk.LEFT, padx=px(6), pady=px(1))
         self.status_right = ttk.Label(self.statusbar, text="", anchor=tk.E)
-        self.status_right.pack(side=tk.RIGHT, padx=6, pady=1)
+        self.status_right.pack(side=tk.RIGHT, padx=px(6), pady=px(1))
 
         self.main_pane = ttk.PanedWindow(self.root, orient=tk.HORIZONTAL)
         self.main_pane.pack(fill=tk.BOTH, expand=True)
@@ -467,7 +477,7 @@ class SePlayerApp:
         fav_btns = ttk.Frame(fav_frame)
         fav_btns.pack(fill=tk.X)
         ttk.Button(fav_btns, text="+ pin", width=6, command=self._fav_add).pack(side=tk.LEFT)
-        ttk.Button(fav_btns, text="– entfernen", width=10, command=self._fav_remove).pack(side=tk.LEFT, padx=2)
+        ttk.Button(fav_btns, text="– entfernen", width=10, command=self._fav_remove).pack(side=tk.LEFT, padx=px(2))
         self.left_pane.add(fav_frame, weight=0)
 
         self.tree_frame = ttk.LabelFrame(self.left_pane, text="Ordner")
@@ -494,21 +504,20 @@ class SePlayerApp:
         cover_outer = ttk.Frame(left)
         cover_outer.pack(side=tk.BOTTOM, fill=tk.X)
         cover_outer.pack_propagate(False)
-        cover_outer.configure(height=260)
+        cover_outer.configure(height=px(260))
         cover_frame = ttk.LabelFrame(cover_outer, text="Album-Cover")
         cover_frame.pack(fill=tk.BOTH, expand=True)
         self.cover_label = ttk.Label(cover_frame, text="Kein Album ausgewählt", anchor=tk.CENTER)
-        self.cover_label.pack(fill=tk.BOTH, expand=True, padx=6, pady=(6, 2))
+        self.cover_label.pack(fill=tk.BOTH, expand=True, padx=px(6), pady=px((6, 2)))
         self.album_label = ttk.Label(cover_frame, text="", anchor=tk.CENTER,
-                                     justify=tk.CENTER, wraplength=260)
-        self.album_label.pack(fill=tk.X, padx=6, pady=(0, 6))
+                                     justify=tk.CENTER, wraplength=px(260))
+        self.album_label.pack(fill=tk.X, padx=px(6), pady=px((0, 6)))
 
         self.right_frame = ttk.Frame(self.main_pane)
         self.main_pane.add(self.right_frame, weight=4)
 
         self.list_frame = list_frame = ttk.LabelFrame(self.right_frame, text="Dateien im Ordner")
-        self._list_font = tkfont.nametofont("TkDefaultFont")  # nur zum Messen der Stern-Hitbox
-        self.listbox = ttk.Treeview(list_frame, show="headings", selectmode="extended")
+        self.listbox = StarTreeview(list_frame, self._rating_of_row, show="headings", selectmode="extended")
         list_scroll = ttk.Scrollbar(list_frame, orient=tk.VERTICAL, command=self.listbox.yview)
         self.list_hscroll = ttk.Scrollbar(list_frame, orient=tk.HORIZONTAL, command=self.listbox.xview)
         self.listbox.configure(yscrollcommand=list_scroll.set, xscrollcommand=self.list_hscroll.set)
@@ -517,7 +526,7 @@ class SePlayerApp:
         self.list_hscroll.grid(row=1, column=0, sticky="ew")
         list_frame.rowconfigure(0, weight=1)
         list_frame.columnconfigure(0, weight=1)
-        list_frame.pack(fill=tk.BOTH, expand=True, padx=4, pady=(4, 2))
+        list_frame.pack(fill=tk.BOTH, expand=True, padx=px(4), pady=px((4, 2)))
         self._apply_columns()
         self.listbox.tag_configure("playing", foreground="#e08600",
                                    background=theme.palette()["heading_bg"])
@@ -525,40 +534,40 @@ class SePlayerApp:
         self.icon_label = ttk.Label(self.right_frame, text="")
 
         player = ttk.LabelFrame(self.right_frame, text="Wiedergabe")
-        player.pack(fill=tk.X, padx=4, pady=(2, 4))
+        player.pack(fill=tk.X, padx=px(4), pady=px((2, 4)))
 
         # Lautstaerke: vertikal, oben = lauter (from_=100 oben, to_=0 unten)
         self.volume = tk.Scale(player, from_=100, to=0, orient=tk.VERTICAL, showvalue=False,
-                               highlightthickness=0, bd=0, length=72, command=self._on_volume)
+                               highlightthickness=0, bd=0, length=px(72), width=px(15), sliderlength=px(30), command=self._on_volume)
         self.volume.set(int(self._state.get("volume", 70)))
-        self.volume.pack(side=tk.RIGHT, fill=tk.Y, padx=(2, 4))
+        self.volume.pack(side=tk.RIGHT, fill=tk.Y, padx=px((2, 4)))
 
         controls = ttk.Frame(player)
-        controls.pack(fill=tk.X, padx=6, pady=4)
+        controls.pack(fill=tk.X, padx=px(6), pady=px(4))
         ttk.Button(controls, text="⏮", width=3, command=self.play_previous).pack(side=tk.LEFT)
         self.play_button = ttk.Button(controls, text="▶", width=3, command=self.toggle_play)
-        self.play_button.pack(side=tk.LEFT, padx=2)
+        self.play_button.pack(side=tk.LEFT, padx=px(2))
         ttk.Button(controls, text="⏹", width=3, command=self.stop).pack(side=tk.LEFT)
-        ttk.Button(controls, text="⏭", width=3, command=self.play_next).pack(side=tk.LEFT, padx=2)
+        ttk.Button(controls, text="⏭", width=3, command=self.play_next).pack(side=tk.LEFT, padx=px(2))
         self.loop_button = ttk.Button(controls, text=self._loop_label(), width=10, command=self._cycle_loop)
-        self.loop_button.pack(side=tk.LEFT, padx=2)
+        self.loop_button.pack(side=tk.LEFT, padx=px(2))
         self.track_label = ttk.Label(controls, text="–")
-        self.track_label.pack(side=tk.LEFT, padx=12)
+        self.track_label.pack(side=tk.LEFT, padx=px(12))
 
         seek_row = ttk.Frame(player)
-        seek_row.pack(fill=tk.X, padx=6, pady=(2, 8))
+        seek_row.pack(fill=tk.X, padx=px(6), pady=px((2, 8)))
         self.time_current = ttk.Label(seek_row, text="00:00", width=6)
         self.time_current.pack(side=tk.LEFT)
         # Fortschrittsbalken extra hoch + klobiger Griff, damit man ihn mit der Maus leicht trifft
         self.progress = tk.Scale(seek_row, from_=0, to=1000, orient=tk.HORIZONTAL,
                                   showvalue=False, highlightthickness=0, bd=0, relief=tk.FLAT,
-                                  width=20, sliderlength=22, troughcolor="#1e1e1e",  # width = Balkendicke (horizontal)
+                                  width=px(20), sliderlength=px(22), troughcolor="#1e1e1e",  # width = Balkendicke (horizontal)
                                   command=lambda _v: None)
-        self.progress.pack(side=tk.LEFT, fill=tk.X, expand=True, padx=6)
+        self.progress.pack(side=tk.LEFT, fill=tk.X, expand=True, padx=px(6))
         self.progress.configure(troughcolor=theme.palette()["trough"])  # Theme-Farbe
         self.time_total = ttk.Label(seek_row, text="00:00", width=6)
         self.time_total.pack(side=tk.LEFT)
-        ttk.Label(seek_row, text="🔊").pack(side=tk.RIGHT, padx=(12, 2))
+        ttk.Label(seek_row, text="🔊").pack(side=tk.RIGHT, padx=px((12, 2)))
 
     # ---------- Toolbar / Menü / Alt ----------
 
@@ -593,9 +602,9 @@ class SePlayerApp:
             self._spacer_r.pack(side=tk.LEFT, fill=tk.X, expand=True)
         elif zone == "right":
             self._spacer_l.pack(side=tk.LEFT, fill=tk.X, expand=True)
-            self.star_frame.pack(side=tk.LEFT, padx=(0, 10))
+            self.star_frame.pack(side=tk.LEFT, padx=px((0, 10)))
         else:  # "left"
-            self.star_frame.pack(side=tk.LEFT, padx=(14, 0))
+            self.star_frame.pack(side=tk.LEFT, padx=px((14, 0)))
 
     def _toggle_toolbar_lock(self):
         """🔒/🔓: Drag des Sternefelds fixieren/freigeben."""
@@ -618,7 +627,7 @@ class SePlayerApp:
     def _apply_toolbar_visibility(self):
         if self._toolbar_visible:
             self.toolbar_strip.pack_forget()
-            self.toolbar.pack(fill=tk.X, padx=4, pady=(2, 0))
+            self.toolbar.pack(fill=tk.X, padx=px(4), pady=px((2, 0)))
             self.collapse_button.config(text="▴")
         else:
             self.toolbar.pack_forget()
@@ -652,11 +661,15 @@ class SePlayerApp:
         if not getattr(self, "_star_dragging", False):
             return
         self._star_dragging = False
-        tw = max(1, self.toolbar.winfo_width())
-        frac = (event.x_root - self.toolbar.winfo_rootx()) / tw
-        if frac < 0.30:
+        # Lage des Feldes im freien Platz zwischen „Ordner öffnen“ und Suche, nicht die Mausposition
+        # im ganzen Fenster: der Griff sitzt links am Feld und erreichte „rechts“ fast nie.
+        first = self._open_button.winfo_x() + self._open_button.winfo_width()
+        last = self._search_label.winfo_x() - self.star_frame.winfo_width()
+        left = event.x_root - self.toolbar.winfo_rootx() - self._star_drag_offset
+        frac = (left - first) / max(1, last - first)
+        if frac < 1 / 3:
             zone = "left"
-        elif frac > 0.70:
+        elif frac > 2 / 3:
             zone = "right"
         else:
             zone = "center"
@@ -685,7 +698,7 @@ class SePlayerApp:
             fid = col["id"]
             anchor = tk.CENTER if fid in CENTER_ANCHOR else tk.W
             w = max(col["width"], 130) if fid == "rating" else col["width"]  # 5 Sterne brauchen Platz
-            self.listbox.column(fid, width=w, stretch=False, anchor=anchor)  # kein stretch -> h-Scrollbar nutzbar
+            self.listbox.column(fid, width=px(w), stretch=False, anchor=anchor)  # kein stretch -> h-Scrollbar nutzbar
         self._update_headings()
         self._fill_list()
 
@@ -755,7 +768,15 @@ class SePlayerApp:
     def _bind_events(self):
         self.tree.bind("<<TreeviewOpen>>", self._on_tree_open)
         self.tree.bind("<<TreeviewSelect>>", self._on_tree_select)
-        self.tree.bind("<Button-1>", self._mark_panel_tree, add="+")
+        self.tree.bind("<Button-1>", self._on_tree_click, add="+")
+        self.tree.bind("<KeyPress>", self._on_tree_key, add="+")
+        for seq in ("<Return>", "<KP_Enter>"):
+            self.tree.bind(seq, self._on_tree_enter)
+            self.listbox.bind(seq, self._on_play_selected)
+        self.tree.bind("<BackSpace>", self._tree_go_up)
+        self.tree.bind("<Tab>", self._focus_list)
+        for seq in ("<Tab>", "<BackSpace>", "<Left>"):
+            self.listbox.bind(seq, self._focus_tree)
         self.listbox.bind("<Button-1>", self._mark_panel_list, add="+")
         self.fav_list.bind("<Button-1>", self._mark_panel_fav, add="+")
         # Type-Ahead GLOBAL binden (bind_all): faengt Tastendruecke zuverlaessig ab, egal
@@ -771,7 +792,7 @@ class SePlayerApp:
         self.fav_list.bind("<ButtonRelease-1>", self._on_fav_select)
         self.listbox.bind("<<TreeviewSelect>>", self._on_list_select)
         self.listbox.bind("<Double-1>", self._on_play_selected)
-        self.listbox.bind("<Return>", self._on_play_selected)
+        self.listbox.bind("<<StarDoubleClick>>", self._on_play_selected)
         self.listbox.bind("<Control-a>", self._on_select_all)
         self.listbox.bind("<Button-3>", self._on_right_click)
         self.listbox.bind("<Button-2>", self._on_right_click)  # macOS: rechte Taste = Button-2
@@ -783,9 +804,16 @@ class SePlayerApp:
         self.progress.bind("<ButtonPress-1>", self._on_progress_press)
         self.progress.bind("<B1-Motion>", self._on_progress_motion)
         self.progress.bind("<ButtonRelease-1>", self._on_progress_release)
-        self.root.bind("<space>", lambda _e: self.toggle_play())
-        self.root.bind("<Right>", lambda _e: self.play_next())
-        self.root.bind("<Left>", lambda _e: self.play_previous())
+        self.root.bind("<space>", self._player_key(self.toggle_play))
+        # Titel wechseln mit Strg+←/→. Die Pfeile allein gehören dem Baum und der Liste; als globales
+        # Kürzel sprang beim Navigieren die Musik mit. Auch direkt auf Baum/Liste binden, sonst
+        # wertet Tk Strg+← dort zusätzlich als ←.
+        for w in (self.root, self.tree, self.listbox):
+            w.bind("<Control-Right>", self._player_key(self.play_next))
+            w.bind("<Control-Left>", self._player_key(self.play_previous))
+            if sys.platform == "darwin":  # Strg+Pfeil wechselt auf dem Mac den Schreibtisch
+                w.bind("<Command-Right>", self._player_key(self.play_next))
+                w.bind("<Command-Left>", self._player_key(self.play_previous))
         self.root.bind("<Control-f>", lambda _e: self._open_search())
 
     def _mark_panel_tree(self, _event):
@@ -803,22 +831,9 @@ class SePlayerApp:
         self._update_cover()
         self._refresh_stars()
 
-    def _stars_from_x(self, x, cell_bbox, shown_text):
-        """Sterne aus Klick-X in der Bewertungszelle. Die sichtbare Stern-Textbreite wird mit der
-        Listen-Schrift gemessen (nicht die ganze Zellbreite) und der Text ist zentriert
-        (anchor=CENTER) — dadurch liegen die Hitboxen exakt auf den 5 Sternen, auch für 4 und 5."""
-        shown = shown_text or "☆☆☆☆☆"
-        try:
-            text_w = self._list_font.measure(shown)
-        except Exception:
-            text_w = 0
-        if text_w <= 0:
-            text_w = cell_bbox[2]
-        x0 = cell_bbox[0] + (cell_bbox[2] - text_w) / 2.0
-        frac = (x - x0) / max(1.0, text_w)
-        if frac < 0:
-            return 1
-        return min(5, int(frac * 5) + 1)
+    def _rating_of_row(self, iid):
+        index = int(iid)
+        return (self.tracks[index].get("rating") or 0) if index < len(self.tracks) else 0
 
     def _on_list_press(self, event):
         self._press_region = self.listbox.identify_region(event.x, event.y)
@@ -853,6 +868,18 @@ class SePlayerApp:
             self._sync_columns_from_display()
         self._drag_anchor = None
 
+    def _cancel_pending_clear(self):
+        if getattr(self, "_clear_after_id", None):
+            self.root.after_cancel(self._clear_after_id)
+            self._clear_after_id = None
+
+    def _clear_rating(self, path):
+        """Bewertung löschen; über den Pfad, falls die Liste inzwischen neu sortiert wurde."""
+        self._clear_after_id = None
+        indices = [i for i, t in enumerate(self.tracks) if t["path"] == path]
+        if indices:
+            self._set_rating(0, indices=indices[:1])
+
     def _cancel_pending_edit(self):
         if getattr(self, "_edit_after_id", None):
             try:
@@ -882,14 +909,19 @@ class SePlayerApp:
         if not 0 <= index < len(ids):
             return
         self._cancel_pending_edit()
+        self._cancel_pending_clear()
         if ids[index] == "rating":
             # Sterne per Klick nur bei Einfachauswahl; bei Mehrfachauswahl über Rechtsklick-Menü
             if len(self._selected_indices()) <= 1:
                 bbox = self.listbox.bbox(row, "rating")
                 if bbox:
-                    shown = self._row_dict(int(row))["rating"]
-                    stars = self._stars_from_x(event.x, bbox, shown)
-                    if stars:
+                    stars = stars_from_x(event.x, bbox[0], bbox[2])
+                    if stars == (self.tracks[int(row)].get("rating") or 0):
+                        # Klick auf den letzten goldenen Stern löscht die Bewertung. Verzögert, damit
+                        # ein Doppelklick (= Abspielen) nicht versehentlich löscht.
+                        path = self.tracks[int(row)]["path"]
+                        self._clear_after_id = self.root.after(300, lambda: self._clear_rating(path))
+                    else:
                         self._set_rating(stars)
             return
         field = EDITABLE_COLUMNS.get(ids[index])
@@ -1082,6 +1114,7 @@ class SePlayerApp:
             self._debug_log(f"key={ch!r} focus={type(focus_w).__name__ if focus_w else 'None'} "
                             f"state={event.state:#x} -> last_panel={panel}")
         self._debug_log(f"key={ch!r} panel={panel} -> typeahead buf")
+        self._tree_key_nav = panel == "tree"
         self._type_buf = getattr(self, "_type_buf", "") + ch.lower()
         if getattr(self, "_type_timer", None):
             self.root.after_cancel(self._type_timer)
@@ -1305,7 +1338,7 @@ class SePlayerApp:
 
     def _populate_node(self, node, path):
         try:
-            entries = sorted(os.listdir(path))
+            entries = sorted(os.listdir(path), key=lambda n: (n.casefold(), n))
         except OSError:
             return False
         existing = set()
@@ -1339,7 +1372,7 @@ class SePlayerApp:
     def _find_child(self, node, path):
         for child in self.tree.get_children(node):
             values = self.tree.item(child, "values")
-            if values and values[0] == path:
+            if values and os.path.normcase(values[0]) == os.path.normcase(path):
                 return child
         return None
 
@@ -1357,33 +1390,58 @@ class SePlayerApp:
         if best_node is None:
             return
         node, current = best_node, best_path
-        self.tree.selection_set(node)
         rel = path[len(current.rstrip(os.sep)):].lstrip(os.sep)
         for part in (rel.split(os.sep) if rel else []):
             current = os.path.join(current, part)
+            # Erst alle Geschwister laden: nur den einen Ordner einzusetzen brachte die
+            # alphabetische Reihenfolge durcheinander (er stand dann vor allen anderen).
+            self._ensure_populated(node)
             child = self._find_child(node, current)
             if child is None:
-                child = self._insert_dir(node, current)
-                ph = self._placeholder_child(child)
-                if ph:
-                    self.tree.delete(ph)
-                self._populate_node(child, current)
+                child = self._insert_dir(node, current)  # z. B. versteckter Ordner
             self.tree.item(node, open=True)
             node = child
+        self._ensure_populated(node)
+        self._tree_key_nav = False
         self.tree.selection_set(node)
-        self.tree.see(node)
         self.tree.focus(node)
+        self.tree.update_idletasks()  # sonst kennt see() die eben eingefügten Zeilen noch nicht
+        self.tree.see(node)
 
     def _on_tree_select(self, _event):
+        """Auswahl im Baum: per Maus sofort laden. Beim Durchlaufen mit Tasten erst, wenn man kurz
+        stehen bleibt — sonst lädt jeder Zwischenschritt (und „Alle“ durchsucht ganze Laufwerke)."""
         selection = self.tree.selection()
         if not selection:
             return
-        node = selection[0]
         self._last_panel = "tree"
         try:
             self.tree.focus_set()
         except Exception:
             pass
+        self._cancel_tree_load()
+        if getattr(self, "_tree_key_nav", False):
+            self._tree_key_nav = False
+            is_all = {"allnode", "allroot"} & set(self.tree.item(selection[0], "tags") or ())
+            self._tree_load_id = self.root.after(TREE_ALL_DELAY_MS if is_all else TREE_KEY_DELAY_MS,
+                                                 self._load_selected_node)
+        else:
+            self._load_selected_node()
+
+    def _cancel_tree_load(self):
+        """Ausstehendes Laden abbrechen; True, wenn eines ausstand."""
+        pending = getattr(self, "_tree_load_id", None)
+        if pending:
+            self.root.after_cancel(pending)
+            self._tree_load_id = None
+        return bool(pending)
+
+    def _load_selected_node(self):
+        self._tree_load_id = None
+        selection = self.tree.selection()
+        if not selection:
+            return
+        node = selection[0]
         tags = self.tree.item(node, "tags") or ()
         values = self.tree.item(node, "values")
         if "allroot" in tags:
@@ -1402,6 +1460,111 @@ class SePlayerApp:
             self._debug_log(f"tree select: {path}")
             self._ensure_populated(node)
             self.load_folder(path)
+
+    # ---------- Tastatur: Baum <-> Liste ----------
+
+    def _on_tree_key(self, _event):
+        self._tree_key_nav = True
+
+    def _on_tree_click(self, event):
+        """Klick auf einen übergeordneten Ordner: dessen Unterordner einklappen, sodass man die
+        Ebene wieder als Übersicht sieht (sonst bliebe der tief geöffnete Zweig im Weg)."""
+        self._tree_key_nav = False
+        self._mark_panel_tree(event)
+        row = self.tree.identify_row(event.y)
+        if row and "indicator" not in self.tree.identify_element(event.x, event.y):
+            if self._is_above_selection(row):
+                # erst nach der Auswahl: beim Einklappen kann der Baum rutschen, und der Klick
+                # träfe sonst einen anderen Ordner
+                self.root.after_idle(lambda: self._fold_children(row))
+
+    def _is_above_selection(self, node):
+        selection = self.tree.selection()
+        parent = self.tree.parent(selection[0]) if selection else ""
+        while parent and parent != node:
+            parent = self.tree.parent(parent)
+        return bool(parent)
+
+    def _fold_children(self, node):
+        if self.tree.exists(node):
+            for child in self.tree.get_children(node):
+                self.tree.item(child, open=False)
+            self.tree.see(node)
+
+    def _tree_go_up(self, _event=None):
+        """Rücktaste: eine Ebene höher."""
+        selection = self.tree.selection()
+        parent = self.tree.parent(selection[0]) if selection else ""
+        if parent:
+            self._fold_children(parent)
+            self._tree_key_nav = True
+            self.tree.selection_set(parent)
+            self.tree.focus(parent)
+            self.tree.see(parent)
+        return "break"
+
+    def _on_tree_enter(self, _event=None):
+        """Enter im Baum: Ordner abspielen und in die Titelliste wechseln. Liegen darin nur
+        Unterordner, wird er aufgeklappt und der erste ausgewählt."""
+        selection = self.tree.selection()
+        if not selection:
+            return "break"
+        node = selection[0]
+        is_all = {"allnode", "allroot"} & set(self.tree.item(node, "tags") or ())
+        token = self._load_token
+        if self._cancel_tree_load():
+            self._load_selected_node()
+        if is_all:
+            if self.tracks:
+                self._play_first()
+            elif self._show_all or self._load_token != token:
+                self._play_when_loaded = self._load_token  # lädt noch im Hintergrund
+            return "break"
+        if self.tracks:
+            self._play_first()
+            return "break"
+        folders = [c for c in self.tree.get_children(node)
+                   if (self.tree.item(c, "values") or ("",))[0]]
+        if folders:
+            self.tree.item(node, open=True)
+            self._tree_key_nav = True
+            self.tree.selection_set(folders[0])
+            self.tree.focus(folders[0])
+            self.tree.see(folders[0])
+        return "break"
+
+    def _play_first(self):
+        self.listbox.selection_set("0")
+        self._focus_list()
+        self.play_index(0)
+
+    def _focus_list(self, _event=None):
+        """Tastatur in die Titelliste; ohne Auswahl wird der erste Titel markiert."""
+        if self.tracks:
+            selection = self.listbox.selection() or ("0",)
+            self.listbox.selection_set(*selection)
+            self.listbox.focus(selection[0])
+            self.listbox.see(selection[0])
+            self.listbox.focus_set()
+            self._last_panel = "list"
+        return "break"
+
+    def _focus_tree(self, _event=None):
+        selection = self.tree.selection()
+        if selection:
+            self.tree.focus(selection[0])
+        self.tree.focus_set()
+        self._last_panel = "tree"
+        return "break"
+
+    def _player_key(self, action):
+        """Tastenkürzel für die Wiedergabe — nicht, während man in ein Textfeld tippt."""
+        def run(_event):
+            if isinstance(self.root.focus_get(), (tk.Entry, ttk.Entry, tk.Text, tk.Spinbox)):
+                return None
+            action()
+            return "break"
+        return run
 
     def _ask_folder(self):
         path = filedialog.askdirectory(title="Musikordner wählen")
@@ -1510,7 +1673,11 @@ class SePlayerApp:
             for src in sources:
                 for rootdir, dirs, files in os.walk(src):
                     dirs[:] = [d for d in dirs if os.name == "nt" or not d.startswith(".")]
+                    if token != self._load_token:
+                        return  # Nutzer ist schon woanders — nicht im Hintergrund weitersuchen
                     for fname in sorted(files):
+                        if token != self._load_token:
+                            return
                         if len(found) >= 50000:
                             break
                         if not taglib.is_audio_file(fname):
@@ -1539,6 +1706,9 @@ class SePlayerApp:
         self._apply_filter_and_sort()
         self._update_cover()
         self._save_state()
+        if getattr(self, "_play_when_loaded", None) == token and self.tracks:
+            self._play_first()
+        self._play_when_loaded = None
 
     def _sort_tracks(self):
         self.tracks.sort(key=SORT_KEYS[self._sort_column], reverse=self._sort_reverse)
@@ -1610,11 +1780,13 @@ class SePlayerApp:
         playing_path = None
         if 0 <= self.current_index < len(self.queue) and (self.engine.is_playing() or self.engine.paused):
             playing_path = self.queue[self.current_index]["path"]
-        for i in range(len(self.tracks)):
-            tags = [t for t in self.listbox.item(str(i), "tags") if t != "playing"]
-            if playing_path and self.tracks[i]["path"] == playing_path:
-                tags.append("playing")
-            self.listbox.item(str(i), tags=tuple(tags))
+        want = {str(i) for i, t in enumerate(self.tracks) if playing_path and t["path"] == playing_path}
+        have = set(self.listbox.tag_has("playing"))
+        # Nur Änderungen schreiben: läuft bei jedem Tick, und jedes item() zeichnet die Liste neu
+        for iid in have - want:
+            self.listbox.item(iid, tags=())
+        for iid in want - have:
+            self.listbox.item(iid, tags=("playing",))
 
     def _selected_indices(self):
         result = []
@@ -1629,6 +1801,7 @@ class SePlayerApp:
 
     def _on_play_selected(self, _event):
         self._cancel_pending_edit()
+        self._cancel_pending_clear()
         indices = self._selected_indices()
         if indices:
             self.play_index(indices[0])
@@ -1810,7 +1983,7 @@ class SePlayerApp:
             return None
         try:
             image = Image.open(io.BytesIO(data)).convert("RGB")
-            image.thumbnail((COVER_MAX, COVER_MAX))
+            image.thumbnail((px(COVER_MAX), px(COVER_MAX)))
             buffer = io.BytesIO()
             image.save(buffer, format="PNG")
             return tk.PhotoImage(data=buffer.getvalue())
@@ -2210,6 +2383,7 @@ class SePlayerApp:
 
 
 def main():
+    dpi.enable()  # vor dem ersten Fenster
     root = tk.Tk()
 
     def _on_callback_error(exc, val, tb):
