@@ -13,7 +13,7 @@ jobs:
   test:
     name: ${{ matrix.os }}
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 15
+    timeout-minutes: 20
     strategy:
       fail-fast: false
       matrix:
@@ -37,6 +37,7 @@ jobs:
         env:
           QT_QPA_PLATFORM: offscreen
         run: |
-          for i in $(seq 1 25); do
-            python -m unittest tests.test_qt.TestTree.test_arrows_never_change_playback tests.test_qt.TestTree.test_enter_plays_and_moves_to_list tests.test_qt.TestList.test_rating_syncs_with_player_bar || exit 1
+          for i in $(seq 1 12); do
+            echo "Runde $i"
+            python -m unittest tests.test_qt > lauf.txt 2>&1 || { cat lauf.txt; exit 1; }
           done
