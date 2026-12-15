@@ -112,7 +112,7 @@ class TrackTable(QTableView):
         self.setSelectionBehavior(QAbstractItemView.SelectRows)
         self.setSelectionMode(QAbstractItemView.ExtendedSelection)
         # Klick auf eine schon markierte Zelle oder F2 bearbeitet sie (wie bisher)
-        self.setEditTriggers(QAbstractItemView.SelectedClicked | QAbstractItemView.EditKeyPressed)
+        self.setEditTriggers(QAbstractItemView.SelectedClicked)
         self.setShowGrid(False)
         self.setWordWrap(False)
         self.setTabKeyNavigation(False)
@@ -212,6 +212,9 @@ class TrackTable(QTableView):
     def keyPressEvent(self, event):
         key, mods = event.key(), event.modifiers() & ~Qt.KeypadModifier
         if self.state() != QAbstractItemView.EditingState and mods == Qt.NoModifier:
+            if key == Qt.Key_F2:  # selbst behandelt: unter macOS kennt Qt F2 nicht als Bearbeiten-Taste
+                self.edit(self.currentIndex())
+                return
             if key in (Qt.Key_Return, Qt.Key_Enter):
                 rows = self.selected_rows()
                 if rows:

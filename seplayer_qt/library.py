@@ -141,6 +141,23 @@ class FolderModel(QStandardItemModel):
                 [make_item("Alle", "all", path)] + [make_item(display_name(p), "dir", p) for p in subs])
 
 
+    def reveal(self, parent, path):
+        """Versteckten Ordner auf dem Weg zu `path` einblenden: er wurde ausdrücklich gewählt
+        (Ordner öffnen, Favorit, zuletzt gehört). Ungültiger Index, wenn es ihn nicht gibt."""
+        above = parent.data(PATH)
+        if not os.path.isdir(path):
+            return QModelIndex()
+        name = os.path.relpath(os.path.abspath(path), above).split(os.sep)[0]
+        item = self.itemFromIndex(parent)
+        if not item.rowCount():
+            item.appendRow(make_item("Alle", "all", above))
+        key = name.casefold()
+        row = next((r for r in range(1, item.rowCount()) if item.child(r).text().casefold() > key), item.rowCount())
+        self._has_sub[above] = True
+        item.insertRow(row, [make_item(name, "dir", os.path.join(above, name))])  # als Liste: sonst räumt Python das Element weg
+        return self.index(row, 0, parent)
+
+
 class _Delegate(QStyledItemDelegate):
     def sizeHint(self, option, index):
         return QSize(60, 27 if index.data(KIND) == "head" else ROW_H)
@@ -213,7 +230,9 @@ class FolderTree(QTreeView):
                     best = child
                     break
             else:
-                return QModelIndex()
+                best = self.folders.reveal(best, path)
+                if best.isValid():
+                    self.expand(best.parent())
         return best
 
     def select_path(self, path, all_node=False):

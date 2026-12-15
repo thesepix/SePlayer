@@ -252,6 +252,14 @@ class TestTree(QtCase):
         self.open("zebra")
         self.assertFalse(self.tree.folders.check_children(self.tree.currentIndex()))
 
+    def test_chosen_folder_below_hidden_one_is_shown(self):
+        deep = self.path("Aaron", ".versteckt", "Tief")
+        os.makedirs(deep)
+        self.open("zebra")
+        self.assertTrue(self.tree.select_path(deep))
+        self.assertEqual(self.current(), "Tief")
+        self.assertFalse(self.tree.select_path(self.path("Aaron", "gibt es nicht")))
+
     def test_refresh_shows_new_folder(self):
         self.open("Aaron")
         os.makedirs(self.path("Neu"))
