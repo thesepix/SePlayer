@@ -65,8 +65,9 @@ Desktop-Musikplayer für **Windows, macOS und Linux** — geschrieben in Python 
 - **Mehrfachauswahl:** mehrere Titel markieren (Klick, Maus-Ziehen, Strg+Klick, Shift+Klick, **Strg+A** = alle)
   — Rechtsklick-Menü (Bewertung, Eigenschaften) wirkt auf **alle** markierten Dateien, z. B. Artist eines
   ganzen Albums ändern
-- **Tastenkürzel:** Enter = Wiedergabe des markierten Titels starten, Leertaste = Play/Pause,
-  → = nächster Titel, ← = vorheriger Titel
+- **Tastenkürzel:** Enter = markierten Titel bzw. im Ordnerbaum den ganzen Ordner abspielen,
+  Leertaste = Play/Pause, Strg+→ / Strg+← = nächster/vorheriger Titel. Im Baum: Pfeiltasten = bewegen und
+  auf-/zuklappen, Rücktaste = eine Ebene höher, Tab = zur Liste; in der Liste bringt ← zurück zum Baum
 - **Spalten per Rechtsklick auf die Kopfzeile** ein-/ausblenden und per Drag verschieben
   (Reihenfolge wird gespeichert); Felder: Nr., Titel, Interpret, Album, Bewertung, Dauer, Bitrate,
   Genre, Jahr, Kommentar, Größe, Format, Datei, Pfad

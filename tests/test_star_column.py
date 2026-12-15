@@ -98,7 +98,8 @@ class TestStarColumn(_FreshConfig, unittest.TestCase):
         slots = self.slots()
         self.assertGreater(len(slots), 5)
         for k, (image, _bg) in enumerate(slots):
-            want = self.lb._image(self.app.tracks[row + k]["rating"], str(row + k) in selected)
+            want = self.lb._image(self.app.tracks[row + k]["rating"],
+                                  self.lb.row_look(str(row + k), selected)[1])
             self.assertEqual(image, str(want), row + k)
 
     def test_drawn_and_scrolled(self):

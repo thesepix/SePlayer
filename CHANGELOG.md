@@ -16,10 +16,21 @@ Tags nie löschen/re-pushen). Nie unfertiges auf `main` — WIP auf Branch `wip/
   damit ein komplettes Neuzeichnen — jetzt nur noch bei Titelwechsel.
 - **Bewertung in der Liste löschen:** Klick auf den letzten goldenen Stern setzt 0 Sterne (vorher nur über ✕ oben
   oder Rechtsklick). Ein Doppelklick spielt weiterhin ab und löscht nicht.
+- **Ordnerbaum und Tastatur:**
+  - ←/→ wechseln nicht mehr den Titel (galt im ganzen Fenster, auch im Suchfeld). Titelwechsel jetzt Strg+←/→,
+    auf dem Mac Cmd+←/→. Die Leertaste pausiert nicht mehr, während man ins Suchfeld tippt.
+  - Enter im Baum spielt den Ordner und wechselt in die Liste (nur Unterordner: aufklappen). Rücktaste = eine Ebene
+    höher, Tab wechselt zwischen Baum und Liste, ← in der Liste führt zurück zum Baum.
+  - Klick auf einen übergeordneten Ordner klappt dessen Unterordner ein.
+  - Der Bereich ohne Tastatur zeigt seine Auswahl grau statt blau.
+  - Immer alphabetisch, ohne Groß-/Kleinschreibung; der zuletzt offene Ordner stand vorher ganz oben.
+  - Beim Durchlaufen mit Tasten wird nur der Ordner geladen, bei dem man stehen bleibt; verlassene
+    „Alle“-Suchen brechen ab statt im Hintergrund weiterzulaufen.
+  - Beim Erststart war der Ordnerbaum nicht sichtbar (Favoriten belegten den ganzen Platz).
 - Sternefeld in der Toolbar bleibt rechts, wenn man es dorthin zieht (sprang in die Mitte).
 - Eigenschaften-, Einstellungs- und Spalten-Dialog etwas breiter (rechts war Text abgeschnitten).
 - Tests: `tests/test_star_column.py` (Klick, Doppelklick, Shift, Ziehen, Kontextmenü, Mausrad, Spalten,
-  Theme — jeweils bei 100 % und 175 %).
+  Theme — jeweils bei 100 % und 175 %), `tests/test_tree_navigation.py`.
 
 ## v1.3.55 — ID3v1-Tags bleiben beim Schreiben unangetastet (MP3)
 - mutagen lud beim Bearbeiten auch das ID3v1-Tag am Dateiende und übernahm dessen Felder

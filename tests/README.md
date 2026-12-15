@@ -11,6 +11,7 @@ Vor jedem Commit reicht: **`python3 tools/check.py`** (Syntax + AST + Workflow-Y
 
 ## GUI-Tests
 
+`test_tree_navigation.py` — Ordnerbaum per Tastatur und Maus.
 `test_star_column.py` — gezeichnete Sterne und Skalierung (100 % und 175 %).
 
 `test_gui_typeahead.py` laeuft unter **Windows und macOS direkt** (`python tools/check.py`), unter Linux

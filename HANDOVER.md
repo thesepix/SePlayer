@@ -60,6 +60,8 @@ Technik-Kurzreferenz (aktueller Code):
 - Bewertung: normale Text-Spalte, darüber das Sterne-Canvas aus `star_column.StarTreeview` (zeichnet sich bei jeder
   Listenänderung selbst neu). Hitbox `stars_from_x`. Tk erkennt bei weitergereichten Klicks keinen Doppelklick →
   eigenes `<<StarDoubleClick>>`.
+- Baum-Bedienung (Nutzerwunsch, auch für die Qt-Version verbindlich, siehe `tests/test_tree_navigation.py`):
+  Navigieren darf nie die Wiedergabe ändern; Enter spielt den Ordner; immer alphabetisch; verzögert laden.
 - Skalierung: `dpi.enable()` vor `tk.Tk()`, `dpi.init(root)` danach. **Jedes neue Pixelmaß durch `px()` schicken**;
   in `state.json` nur unskalierte Werte (`unpx`, `unscale_geometry`).
 - Test-Isolation: `SEPLAYER_CONFIG_DIR` (überschreibt das Konfig-Verzeichnis), `SEPLAYER_NO_TRAY`.

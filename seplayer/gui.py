@@ -42,6 +42,8 @@ from .tray import start_tray
 from .util import format_size, format_time, resource_path, stars_text, title_from_filename
 
 POLL_MS = 200
+TREE_KEY_DELAY_MS = 180   # Pfeiltasten im Baum: erst laden, wenn man stehen bleibt
+TREE_ALL_DELAY_MS = 700   # „Alle“ lädt rekursiv — nicht beim bloßen Vorbeilaufen
 COVER_MAX = 240
 
 FIELD_DEFS = [
@@ -278,7 +280,9 @@ class SePlayerApp:
     def _apply_layout(self):
         try:
             self.main_pane.sashpos(0, px(int(self._state.get("sash_main", 300))))
-            self.left_pane.sashpos(0, px(int(self._state.get("sash_left", 400))))
+            # Der Ordnerbaum behält immer Platz (beim Erststart war er früher komplett verdeckt)
+            room = self.left_pane.winfo_height() - px(160)
+            self.left_pane.sashpos(0, max(px(60), min(px(int(self._state.get("sash_left", 120))), room)))
         except Exception:
             pass
 
@@ -764,7 +768,15 @@ class SePlayerApp:
     def _bind_events(self):
         self.tree.bind("<<TreeviewOpen>>", self._on_tree_open)
         self.tree.bind("<<TreeviewSelect>>", self._on_tree_select)
-        self.tree.bind("<Button-1>", self._mark_panel_tree, add="+")
+        self.tree.bind("<Button-1>", self._on_tree_click, add="+")
+        self.tree.bind("<KeyPress>", self._on_tree_key, add="+")
+        for seq in ("<Return>", "<KP_Enter>"):
+            self.tree.bind(seq, self._on_tree_enter)
+            self.listbox.bind(seq, self._on_play_selected)
+        self.tree.bind("<BackSpace>", self._tree_go_up)
+        self.tree.bind("<Tab>", self._focus_list)
+        for seq in ("<Tab>", "<BackSpace>", "<Left>"):
+            self.listbox.bind(seq, self._focus_tree)
         self.listbox.bind("<Button-1>", self._mark_panel_list, add="+")
         self.fav_list.bind("<Button-1>", self._mark_panel_fav, add="+")
         # Type-Ahead GLOBAL binden (bind_all): faengt Tastendruecke zuverlaessig ab, egal
@@ -781,7 +793,6 @@ class SePlayerApp:
         self.listbox.bind("<<TreeviewSelect>>", self._on_list_select)
         self.listbox.bind("<Double-1>", self._on_play_selected)
         self.listbox.bind("<<StarDoubleClick>>", self._on_play_selected)
-        self.listbox.bind("<Return>", self._on_play_selected)
         self.listbox.bind("<Control-a>", self._on_select_all)
         self.listbox.bind("<Button-3>", self._on_right_click)
         self.listbox.bind("<Button-2>", self._on_right_click)  # macOS: rechte Taste = Button-2
@@ -793,9 +804,16 @@ class SePlayerApp:
         self.progress.bind("<ButtonPress-1>", self._on_progress_press)
         self.progress.bind("<B1-Motion>", self._on_progress_motion)
         self.progress.bind("<ButtonRelease-1>", self._on_progress_release)
-        self.root.bind("<space>", lambda _e: self.toggle_play())
-        self.root.bind("<Right>", lambda _e: self.play_next())
-        self.root.bind("<Left>", lambda _e: self.play_previous())
+        self.root.bind("<space>", self._player_key(self.toggle_play))
+        # Titel wechseln mit Strg+←/→. Die Pfeile allein gehören dem Baum und der Liste; als globales
+        # Kürzel sprang beim Navigieren die Musik mit. Auch direkt auf Baum/Liste binden, sonst
+        # wertet Tk Strg+← dort zusätzlich als ←.
+        for w in (self.root, self.tree, self.listbox):
+            w.bind("<Control-Right>", self._player_key(self.play_next))
+            w.bind("<Control-Left>", self._player_key(self.play_previous))
+            if sys.platform == "darwin":  # Strg+Pfeil wechselt auf dem Mac den Schreibtisch
+                w.bind("<Command-Right>", self._player_key(self.play_next))
+                w.bind("<Command-Left>", self._player_key(self.play_previous))
         self.root.bind("<Control-f>", lambda _e: self._open_search())
 
     def _mark_panel_tree(self, _event):
@@ -1096,6 +1114,7 @@ class SePlayerApp:
             self._debug_log(f"key={ch!r} focus={type(focus_w).__name__ if focus_w else 'None'} "
                             f"state={event.state:#x} -> last_panel={panel}")
         self._debug_log(f"key={ch!r} panel={panel} -> typeahead buf")
+        self._tree_key_nav = panel == "tree"
         self._type_buf = getattr(self, "_type_buf", "") + ch.lower()
         if getattr(self, "_type_timer", None):
             self.root.after_cancel(self._type_timer)
@@ -1319,7 +1338,7 @@ class SePlayerApp:
 
     def _populate_node(self, node, path):
         try:
-            entries = sorted(os.listdir(path))
+            entries = sorted(os.listdir(path), key=lambda n: (n.casefold(), n))
         except OSError:
             return False
         existing = set()
@@ -1353,7 +1372,7 @@ class SePlayerApp:
     def _find_child(self, node, path):
         for child in self.tree.get_children(node):
             values = self.tree.item(child, "values")
-            if values and values[0] == path:
+            if values and os.path.normcase(values[0]) == os.path.normcase(path):
                 return child
         return None
 
@@ -1371,33 +1390,58 @@ class SePlayerApp:
         if best_node is None:
             return
         node, current = best_node, best_path
-        self.tree.selection_set(node)
         rel = path[len(current.rstrip(os.sep)):].lstrip(os.sep)
         for part in (rel.split(os.sep) if rel else []):
             current = os.path.join(current, part)
+            # Erst alle Geschwister laden: nur den einen Ordner einzusetzen brachte die
+            # alphabetische Reihenfolge durcheinander (er stand dann vor allen anderen).
+            self._ensure_populated(node)
             child = self._find_child(node, current)
             if child is None:
-                child = self._insert_dir(node, current)
-                ph = self._placeholder_child(child)
-                if ph:
-                    self.tree.delete(ph)
-                self._populate_node(child, current)
+                child = self._insert_dir(node, current)  # z. B. versteckter Ordner
             self.tree.item(node, open=True)
             node = child
+        self._ensure_populated(node)
+        self._tree_key_nav = False
         self.tree.selection_set(node)
-        self.tree.see(node)
         self.tree.focus(node)
+        self.tree.update_idletasks()  # sonst kennt see() die eben eingefügten Zeilen noch nicht
+        self.tree.see(node)
 
     def _on_tree_select(self, _event):
+        """Auswahl im Baum: per Maus sofort laden. Beim Durchlaufen mit Tasten erst, wenn man kurz
+        stehen bleibt — sonst lädt jeder Zwischenschritt (und „Alle“ durchsucht ganze Laufwerke)."""
         selection = self.tree.selection()
         if not selection:
             return
-        node = selection[0]
         self._last_panel = "tree"
         try:
             self.tree.focus_set()
         except Exception:
             pass
+        self._cancel_tree_load()
+        if getattr(self, "_tree_key_nav", False):
+            self._tree_key_nav = False
+            is_all = {"allnode", "allroot"} & set(self.tree.item(selection[0], "tags") or ())
+            self._tree_load_id = self.root.after(TREE_ALL_DELAY_MS if is_all else TREE_KEY_DELAY_MS,
+                                                 self._load_selected_node)
+        else:
+            self._load_selected_node()
+
+    def _cancel_tree_load(self):
+        """Ausstehendes Laden abbrechen; True, wenn eines ausstand."""
+        pending = getattr(self, "_tree_load_id", None)
+        if pending:
+            self.root.after_cancel(pending)
+            self._tree_load_id = None
+        return bool(pending)
+
+    def _load_selected_node(self):
+        self._tree_load_id = None
+        selection = self.tree.selection()
+        if not selection:
+            return
+        node = selection[0]
         tags = self.tree.item(node, "tags") or ()
         values = self.tree.item(node, "values")
         if "allroot" in tags:
@@ -1416,6 +1460,111 @@ class SePlayerApp:
             self._debug_log(f"tree select: {path}")
             self._ensure_populated(node)
             self.load_folder(path)
+
+    # ---------- Tastatur: Baum <-> Liste ----------
+
+    def _on_tree_key(self, _event):
+        self._tree_key_nav = True
+
+    def _on_tree_click(self, event):
+        """Klick auf einen übergeordneten Ordner: dessen Unterordner einklappen, sodass man die
+        Ebene wieder als Übersicht sieht (sonst bliebe der tief geöffnete Zweig im Weg)."""
+        self._tree_key_nav = False
+        self._mark_panel_tree(event)
+        row = self.tree.identify_row(event.y)
+        if row and "indicator" not in self.tree.identify_element(event.x, event.y):
+            if self._is_above_selection(row):
+                # erst nach der Auswahl: beim Einklappen kann der Baum rutschen, und der Klick
+                # träfe sonst einen anderen Ordner
+                self.root.after_idle(lambda: self._fold_children(row))
+
+    def _is_above_selection(self, node):
+        selection = self.tree.selection()
+        parent = self.tree.parent(selection[0]) if selection else ""
+        while parent and parent != node:
+            parent = self.tree.parent(parent)
+        return bool(parent)
+
+    def _fold_children(self, node):
+        if self.tree.exists(node):
+            for child in self.tree.get_children(node):
+                self.tree.item(child, open=False)
+            self.tree.see(node)
+
+    def _tree_go_up(self, _event=None):
+        """Rücktaste: eine Ebene höher."""
+        selection = self.tree.selection()
+        parent = self.tree.parent(selection[0]) if selection else ""
+        if parent:
+            self._fold_children(parent)
+            self._tree_key_nav = True
+            self.tree.selection_set(parent)
+            self.tree.focus(parent)
+            self.tree.see(parent)
+        return "break"
+
+    def _on_tree_enter(self, _event=None):
+        """Enter im Baum: Ordner abspielen und in die Titelliste wechseln. Liegen darin nur
+        Unterordner, wird er aufgeklappt und der erste ausgewählt."""
+        selection = self.tree.selection()
+        if not selection:
+            return "break"
+        node = selection[0]
+        is_all = {"allnode", "allroot"} & set(self.tree.item(node, "tags") or ())
+        token = self._load_token
+        if self._cancel_tree_load():
+            self._load_selected_node()
+        if is_all:
+            if self.tracks:
+                self._play_first()
+            elif self._show_all or self._load_token != token:
+                self._play_when_loaded = self._load_token  # lädt noch im Hintergrund
+            return "break"
+        if self.tracks:
+            self._play_first()
+            return "break"
+        folders = [c for c in self.tree.get_children(node)
+                   if (self.tree.item(c, "values") or ("",))[0]]
+        if folders:
+            self.tree.item(node, open=True)
+            self._tree_key_nav = True
+            self.tree.selection_set(folders[0])
+            self.tree.focus(folders[0])
+            self.tree.see(folders[0])
+        return "break"
+
+    def _play_first(self):
+        self.listbox.selection_set("0")
+        self._focus_list()
+        self.play_index(0)
+
+    def _focus_list(self, _event=None):
+        """Tastatur in die Titelliste; ohne Auswahl wird der erste Titel markiert."""
+        if self.tracks:
+            selection = self.listbox.selection() or ("0",)
+            self.listbox.selection_set(*selection)
+            self.listbox.focus(selection[0])
+            self.listbox.see(selection[0])
+            self.listbox.focus_set()
+            self._last_panel = "list"
+        return "break"
+
+    def _focus_tree(self, _event=None):
+        selection = self.tree.selection()
+        if selection:
+            self.tree.focus(selection[0])
+        self.tree.focus_set()
+        self._last_panel = "tree"
+        return "break"
+
+    def _player_key(self, action):
+        """Tastenkürzel für die Wiedergabe — nicht, während man in ein Textfeld tippt."""
+        def run(_event):
+            if isinstance(self.root.focus_get(), (tk.Entry, ttk.Entry, tk.Text, tk.Spinbox)):
+                return None
+            action()
+            return "break"
+        return run
 
     def _ask_folder(self):
         path = filedialog.askdirectory(title="Musikordner wählen")
@@ -1524,7 +1673,11 @@ class SePlayerApp:
             for src in sources:
                 for rootdir, dirs, files in os.walk(src):
                     dirs[:] = [d for d in dirs if os.name == "nt" or not d.startswith(".")]
+                    if token != self._load_token:
+                        return  # Nutzer ist schon woanders — nicht im Hintergrund weitersuchen
                     for fname in sorted(files):
+                        if token != self._load_token:
+                            return
                         if len(found) >= 50000:
                             break
                         if not taglib.is_audio_file(fname):
@@ -1553,6 +1706,9 @@ class SePlayerApp:
         self._apply_filter_and_sort()
         self._update_cover()
         self._save_state()
+        if getattr(self, "_play_when_loaded", None) == token and self.tracks:
+            self._play_first()
+        self._play_when_loaded = None
 
     def _sort_tracks(self):
         self.tracks.sort(key=SORT_KEYS[self._sort_column], reverse=self._sort_reverse)

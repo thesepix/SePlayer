@@ -64,7 +64,7 @@ class StarTreeview(ttk.Treeview):
         # Eigenes Bindtag: gui.py bindet dieselben Ereignisse direkt (ohne add) und würde sie ersetzen
         tag = f"SeStars{self}"
         self.bindtags(self.bindtags() + (tag,))
-        for seq in ("<<TreeviewSelect>>", "<Configure>", "<B1-Motion>"):  # B1 = Spaltenbreite ziehen
+        for seq in ("<<TreeviewSelect>>", "<Configure>", "<FocusIn>", "<FocusOut>", "<B1-Motion>"):  # B1 = Spaltenbreite ziehen
             self.bind_class(tag, seq, self.schedule_stars)
         for seq in ("<ButtonPress>", "<ButtonRelease>", "<Motion>", "<MouseWheel>"):
             self._canvas.bind(seq, self._forward)
@@ -145,12 +145,19 @@ class StarTreeview(ttk.Treeview):
             self.event_generate(f"<{name}>", button=event.num, **opts)
         return "break"
 
-    def _image(self, stars, selected):
-        key = (stars, selected)
+    def row_look(self, row, selected):
+        """Aussehen einer Zeile passend zur Treeview: Schlüssel der Hintergrund-/Sternfarbe."""
+        if row in selected:
+            return ("select_bg", "star_off_selected") if self.instate(("focus",)) else ("idle_bg", "star_off_idle")
+        if "playing" in super().item(row, "tags"):
+            return "heading_bg", "star_off"
+        return "field_bg", "star_off"
+
+    def _image(self, stars, off_key):
+        key = (stars, off_key)
         if key not in self._images:
             p = theme.palette()
-            off = p["star_off_selected"] if selected else p["star_off"]
-            self._images[key] = ImageTk.PhotoImage(render_stars(stars, p["star_on"], off), master=self)
+            self._images[key] = ImageTk.PhotoImage(render_stars(stars, p["star_on"], p[off_key]), master=self)
         return self._images[key]
 
     def _first_visible(self):
@@ -180,20 +187,14 @@ class StarTreeview(ttk.Treeview):
         canvas.configure(bg=p["field_bg"])
         used, y = 0, top
         while row and y < bottom:
-            is_selected = row in selected
-            if is_selected:
-                bg = p["select_bg"]
-            elif "playing" in super().item(row, "tags"):
-                bg = p["heading_bg"]
-            else:
-                bg = p["field_bg"]
+            bg_key, off_key = self.row_look(row, selected)
             if used == len(self._slots):
                 self._slots.append((canvas.create_rectangle(0, 0, 0, 0, width=0), canvas.create_image(0, 0)))
             rect, image = self._slots[used]
             canvas.coords(rect, 0, y - top, width, y - top + row_h)
-            canvas.itemconfigure(rect, fill=bg, state="normal")
+            canvas.itemconfigure(rect, fill=p[bg_key], state="normal")
             canvas.coords(image, width // 2, y - top + row_h // 2)
-            canvas.itemconfigure(image, image=self._image(self._rating_of(row), is_selected), state="normal")
+            canvas.itemconfigure(image, image=self._image(self._rating_of(row), off_key), state="normal")
             used += 1
             y += row_h
             row = self.next(row)
