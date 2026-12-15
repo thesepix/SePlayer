@@ -25,6 +25,8 @@ try:
     from seplayer_qt.stars import STAR_GAP, STAR_SIZE, stars_rect
     HAVE_QT = True
 except ImportError:
+    if os.environ.get("SEPLAYER_REQUIRE_QT"):  # CI: still übersprungene Tests wären wertlos
+        raise
     HAVE_QT = False
 
 from seplayer import fileops
