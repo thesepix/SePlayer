@@ -35,6 +35,7 @@ TAKE_OVER = ("favorites", "last_folder", "last_track", "last_position", "theme",
              "autoload_last", "resume_last")
 
 WM_SETTEXT, WM_SETICON, WM_NCPAINT, WM_NCACTIVATE = 0x0C, 0x80, 0x85, 0x86
+WM_NCHITTEST, HTCLIENT = 0x84, 1
 WM_NCUAHDRAWCAPTION, WM_NCUAHDRAWFRAME = 0xAE, 0xAF  # undokumentiert: Titelleiste im Fensterdesign malen
 if sys.platform == "win32":
     _def_window_proc = ctypes.windll.user32.DefWindowProcW
@@ -83,6 +84,13 @@ def _number(value, default):
         return float(value)
     except (TypeError, ValueError):
         return default
+
+
+def hit_code(x, y, width, height, edge, vertical=True):
+    """Windows-Code für einen Punkt im Fenster: 10–17 = Rand oder Ecke zum Vergrößern, 1 = innen."""
+    col = 0 if x < edge else 2 if x >= width - edge else 1
+    row = 1 if not vertical else 0 if y < edge else 2 if y >= height - edge else 1
+    return ((13, 12, 14), (10, HTCLIENT, 11), (16, 15, 17))[row][col]
 
 
 class MainWindow(QMainWindow):
@@ -144,6 +152,10 @@ class MainWindow(QMainWindow):
         über unsere obere Zeile. Diese Malaufträge fangen wir ab."""
         if sys.platform == "win32" and self._frameless:
             msg = wintypes.MSG.from_address(int(message))
+            # Qt schickt bei dieser Frage (was liegt unter der Maus?) schon selbst einen Mausklick, danach kommt
+            # der echte: jeder Klick zählte doppelt. Deshalb antworten wir selbst.
+            if msg.message == WM_NCHITTEST:
+                return True, self._hit(msg.hWnd, msg.lParam)
             if msg.message == WM_NCACTIVATE:  # lParam -1: aktivieren, ohne den Rahmen zu malen
                 return True, _def_window_proc(msg.hWnd, msg.message, msg.wParam, -1)
             if msg.message in (WM_NCPAINT, WM_NCUAHDRAWCAPTION, WM_NCUAHDRAWFRAME):
@@ -151,6 +163,18 @@ class MainWindow(QMainWindow):
             if msg.message in (WM_SETTEXT, WM_SETICON):  # malt die Titelleiste direkt, ohne Auftrag
                 QTimer.singleShot(0, self._repaint_top)
         return super().nativeEvent(kind, message)
+
+    def _hit(self, hwnd, lparam):
+        """Antwort auf WM_NCHITTEST: Rand zum Vergrößern oder Fensterinneres (verschieben macht TopBar selbst)."""
+        hwnd, user32, r = wintypes.HWND(hwnd), ctypes.windll.user32, wintypes.RECT()
+        if user32.IsZoomed(hwnd):
+            return HTCLIENT
+        p = wintypes.POINT(ctypes.c_short(lparam & 0xFFFF).value, ctypes.c_short(lparam >> 16 & 0xFFFF).value)
+        user32.ScreenToClient(hwnd, ctypes.byref(p))
+        user32.GetClientRect(hwnd, ctypes.byref(r))
+        dpi = user32.GetDpiForWindow(hwnd)
+        edge = sum(user32.GetSystemMetricsForDpi(n, dpi) for n in (32, 92))  # SIZEFRAME + PADDEDBORDER
+        return hit_code(p.x, p.y, r.right, r.bottom, edge, self.minimumHeight() < self.maximumHeight())
 
     def _repaint_top(self):
         if hasattr(self, "top"):

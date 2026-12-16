@@ -16,6 +16,8 @@ Eigener Zustand in `state_qt.json`. Beim ersten Start werden Favoriten, Ordner u
 
 - Klicken in der Liste wählt nur aus, Doppelklick spielt ab (eigene Erkennung, verträgt leichtes Verrutschen und kurze
   Hänger). Bearbeitet wird mit F2, Rechtsklick oder wie in MediaMonkey: markierte Zeile anklicken und stillhalten.
+- Windows: `WM_NCHITTEST` beantwortet das Fenster selbst (`_hit`). Qt schickt sonst bei dieser Frage schon einen
+  Mausklick voraus, jeder echte Klick zählt doppelt. Nur mit echten Klicks sichtbar, nicht mit QTest/PostMessage.
 - Windows malt beim Aktivieren/Verschieben seine eigene Titelleiste über die obere Zeile; `MainWindow.nativeEvent`
   fängt diese Malaufträge ab.
 

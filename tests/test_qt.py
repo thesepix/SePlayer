@@ -412,6 +412,34 @@ class TestList(QtCase):
             self.assertFalse(read.called)
             self.wait(lambda: read.called)
 
+    def test_tree_arrow_opens_and_closes_by_mouse(self):
+        self.open("Aaron")
+        self.win.goto_folder(self.path("Music"))
+        self.settle(100)
+        idx = self.tree.currentIndex()
+        for expected in (True, False, True):
+            QTest.mouseClick(self.tree.viewport(), Qt.LeftButton,
+                             pos=QPoint(self.tree.visualRect(idx).x() - 9, self.tree.visualRect(idx).center().y()))
+            self.settle(QApplication.doubleClickInterval() + 50)
+            self.assertEqual(self.tree.isExpanded(idx), expected)
+
+    def test_window_edges(self):
+        hit = lambda x, y, **kw: window.hit_code(x, y, 1000, 600, 12, **kw)
+        self.assertEqual([hit(*p) for p in ((500, 300), (3, 300), (997, 300), (500, 3), (500, 597), (3, 3), (997, 3),
+                                            (3, 597), (997, 597), (-5, 300), (12, 12))],
+                         [1, 10, 11, 12, 15, 13, 14, 16, 17, 10, 1])
+        self.assertEqual(hit(500, 3, vertical=False), 1)  # Mini-Player: feste Höhe
+
+    @unittest.skipUnless(sys.platform == "win32", "nur Windows")
+    def test_hit_test_is_answered_by_us(self):
+        """Fragt Qt selbst, was unter der Maus liegt, schickt es einen zweiten Mausklick: alles zählte doppelt."""
+        self.open("Aaron")
+        msg = window.wintypes.MSG(hWnd=int(self.win.winId()), message=window.WM_NCHITTEST, lParam=0)
+        self.win._frameless = True
+        with mock.patch.object(self.win, "_hit", return_value=1) as hit:
+            self.assertEqual(self.win.nativeEvent(b"windows_generic_MSG", window.ctypes.addressof(msg)), (True, 1))
+        hit.assert_called_once()
+
     def test_clicking_through_list_never_edits(self):
         self.open("Aaron")
         self.focus_list()
