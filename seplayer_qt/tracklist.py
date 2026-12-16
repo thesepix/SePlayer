@@ -1,7 +1,7 @@
 """Titelliste: zeichnet Zeilen und Sterne, Klick-Bewertung, Bearbeiten in der Zelle, Tasten."""
 import time
 
-from PySide6.QtCore import QEvent, QItemSelectionModel, QPointF, QRect, QRectF, Qt, QTimer, Signal
+from PySide6.QtCore import QEvent, QItemSelectionModel, QPersistentModelIndex, QPointF, QRect, QRectF, Qt, QTimer, Signal
 from PySide6.QtGui import QFont, QPainter, QPen
 from PySide6.QtWidgets import (QAbstractItemView, QApplication, QHeaderView, QLineEdit,
                                QStyledItemDelegate, QTableView)
@@ -12,6 +12,9 @@ from .stars import paint_stars, stars_from_x, stars_rect
 
 ROW_H = 26
 PAD = 10
+DOUBLE_CLICK_SLACK = 16  # so weit darf die Maus zwischen zwei Klicks verrutschen (Qt erlaubt nur 4)
+EDIT_DELAY = 900         # ms Stillhalten nach einem Klick auf die markierte Zeile, dann wird bearbeitet
+EDIT_SLACK = 3
 FLEX_MIN = 70
 FLEX_COLS = [COLUMN_IDS.index(c) for c in ("title", "artist", "album", "comment", "filename", "path")]
 
@@ -105,13 +108,20 @@ class TrackTable(QTableView):
         self._press_row = self._clear_row = -1
         self._clear_timer = QTimer(self, singleShot=True)
         self._clear_timer.timeout.connect(lambda: self.rate_clicked.emit(self._clear_row, 0))
+        self._click_row, self._click_pos, self._click_at = -1, QPointF(), 0.0
+        self._focus_at = 0.0
+        self._edit_index, self._edit_pos, self._arm_edit = QPersistentModelIndex(), QPointF(), False
+        self._edit_timer = QTimer(self, singleShot=True)
+        self._edit_timer.timeout.connect(self._edit_after_wait)
         self.setModel(proxy)
         proxy.modelReset.connect(self._clear_timer.stop)
         proxy.layoutChanged.connect(self._clear_timer.stop)
+        proxy.modelReset.connect(self._edit_timer.stop)
+        proxy.layoutChanged.connect(self._edit_timer.stop)
         self.setItemDelegate(RowDelegate(self))
         self.setSelectionBehavior(QAbstractItemView.SelectRows)
         self.setSelectionMode(QAbstractItemView.ExtendedSelection)
-        # Klicken wählt nur aus. Bearbeitet wird ausdrücklich: F2 oder Rechtsklick (edit_cell)
+        # Qt soll nie selbst bearbeiten: das machen F2, Rechtsklick und Klicken-und-Stillhalten (edit_cell)
         self.setEditTriggers(QAbstractItemView.NoEditTriggers)
         self.setShowGrid(False)
         self.setWordWrap(False)
@@ -223,6 +233,7 @@ class TrackTable(QTableView):
 
     # ---------- Tasten ----------
     def keyPressEvent(self, event):
+        self._edit_timer.stop()
         key, mods = event.key(), event.modifiers() & ~Qt.KeypadModifier
         if self.state() != QAbstractItemView.EditingState and mods == Qt.NoModifier:
             if key == Qt.Key_F2:  # selbst behandelt: unter macOS kennt Qt F2 nicht als Bearbeiten-Taste
@@ -283,38 +294,76 @@ class TrackTable(QTableView):
     def mouseMoveEvent(self, event):
         if self._press_row >= 0:
             return  # auf einem Stern gedrückt: keine Auswahl aufziehen
+        if (event.position() - self._edit_pos).manhattanLength() > EDIT_SLACK:
+            self._cancel_edit()
         self._set_hover(self.indexAt(event.position().toPoint()).row(), self._stars_at(event.position())[1])
         super().mouseMoveEvent(event)
 
     def viewportEvent(self, event):
         if event.type() == QEvent.Leave:
             self._set_hover(-1, 0)
+            self._cancel_edit()
         return super().viewportEvent(event)
 
     def scrollContentsBy(self, dx, dy):
         super().scrollContentsBy(dx, dy)
+        self._edit_timer.stop()
         if dy and self.hover_row >= 0:
             self.hover_row, self.hover_stars = -1, 0
             self.viewport().update()
 
+    # Ein Klick auf eine Zeile, die schon allein markiert ist, und danach Stillhalten öffnet das Feld.
+    # Jede Bewegung, Taste oder jeder weitere Klick bricht das ab; Durchklicken bearbeitet also nie.
+    def _cancel_edit(self):
+        self._arm_edit = False
+        self._edit_timer.stop()
+
+    def _edit_after_wait(self):
+        idx = self._edit_index
+        if idx.isValid() and self.hasFocus() and self.selected_rows() == [idx.row()]:
+            self.edit_cell(self.model().index(idx.row(), idx.column()))
+
+    def _is_second_click(self, row, pos):
+        """Eigene Doppelklick-Erkennung: Qt verliert ihn, wenn die Maus leicht verrutscht. Die Zeit zählt ab
+        dem Ende der Verarbeitung des ersten Klicks, damit eine kurze Denkpause des Programms nicht stört."""
+        return (row >= 0 and row == self._click_row
+                and (pos - self._click_pos).manhattanLength() <= DOUBLE_CLICK_SLACK
+                and (time.monotonic() - self._click_at) * 1000 <= QApplication.doubleClickInterval())
+
     def mousePressEvent(self, event):
+        self._cancel_edit()
         row, stars = self._stars_at(event.position())
         if stars and event.button() == Qt.LeftButton and event.modifiers() == Qt.NoModifier:
             self.setFocus()
             self.select_only(row)
-            self._press_row = row
+            self._press_row, self._click_row = row, -1
             return
         if event.button() == Qt.RightButton:
             row = self.indexAt(event.position().toPoint()).row()
             if row >= 0 and row not in self.selected_rows():
                 self.select_only(row)
             return
+        pos, idx = event.position(), self.indexAt(event.position().toPoint())
+        row = idx.row()
+        plain = event.button() == Qt.LeftButton and event.modifiers() == Qt.NoModifier
+        second = plain and self._is_second_click(row, pos)
+        arm = (plain and not second and idx.isValid() and COLUMN_IDS[idx.column()] in EDITABLE
+               and self.state() != QAbstractItemView.EditingState and self.selected_rows() == [row]
+               and self.hasFocus() and time.monotonic() - self._focus_at > 0.5)  # nicht beim Klick ins Fenster
         super().mousePressEvent(event)
+        self._arm_edit, self._edit_index, self._edit_pos = arm, QPersistentModelIndex(idx), pos
+        self._click_row, self._click_pos = row if plain and not second else -1, pos
+        self._click_at = time.monotonic()
+        if second:
+            self.play_row.emit(row)
 
     def mouseReleaseEvent(self, event):
         pressed, self._press_row = self._press_row, -1
         if pressed < 0:
             super().mouseReleaseEvent(event)
+            if self._arm_edit:
+                self._arm_edit = False
+                self._edit_timer.start(max(EDIT_DELAY, QApplication.doubleClickInterval() + 300))
             return
         row, stars = self._stars_at(event.position())
         if row != pressed:
@@ -330,6 +379,8 @@ class TrackTable(QTableView):
         if event.button() != Qt.LeftButton:
             return
         self._clear_timer.stop()
+        self._cancel_edit()
+        self._click_row = -1
         idx = self.indexAt(event.position().toPoint())
         if idx.column() != RATING_COL:
             super().mouseDoubleClickEvent(event)
@@ -338,10 +389,12 @@ class TrackTable(QTableView):
 
     def focusInEvent(self, event):
         super().focusInEvent(event)
+        self._focus_at = time.monotonic()
         self.viewport().update()
 
     def focusOutEvent(self, event):
         super().focusOutEvent(event)
+        self._cancel_edit()
         self.viewport().update()
 
     # ---------- Hinweis bei leerer Liste ----------

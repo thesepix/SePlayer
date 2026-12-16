@@ -34,6 +34,9 @@ from seplayer import state as statelib
 from seplayer import tags as taglib
 
 
+EDIT_WAIT = 1300  # länger als das Warten bis zum Bearbeiten
+
+
 def _wav(path, seconds=30):
     with wave.open(path, "wb") as w:
         w.setnchannels(1)
@@ -364,14 +367,86 @@ class TestList(QtCase):
         self.assertNotEqual(self.table.state(), self.table.State.EditingState)
         self.assertIsNotNone(self.playing())
 
-    def test_clicking_never_opens_an_editor(self):
+    def cell(self, row, col=TITLE_COL):
+        return self.table.visualRect(self.win.proxy.index(row, col)).center()
+
+    def editing(self):
+        return self.table.state() == self.table.State.EditingState
+
+    def click(self, pos, **kw):
+        QTest.mouseClick(self.table.viewport(), Qt.LeftButton, pos=pos, **kw)
+
+    def focus_list(self):
+        self.table.setFocus()
+        self.settle(600)  # ein Klick, der das Fenster erst aktiviert, soll nicht bearbeiten
+
+    def test_double_click_plays_although_mouse_slipped(self):
         self.open("Aaron")
-        vp = self.table.viewport()
-        for row in (0, 0, 1, 1, 0):
-            QTest.mouseClick(vp, Qt.LeftButton, pos=self.table.visualRect(self.win.proxy.index(row, TITLE_COL)).center())
-            self.settle(QApplication.doubleClickInterval() + 100)
-            self.assertNotEqual(self.table.state(), self.table.State.EditingState)
+        self.click(self.cell(1))
+        self.settle(100)
+        self.click(self.cell(1) + QPoint(9, 2))
+        self.assertEqual(self.playing(), self.path("Aaron", self.win._track_at(1)["filename"]))
+
+    def test_double_click_plays_although_first_click_was_slow(self):
+        self.open("Aaron")
+        slow = lambda *_: time.sleep(QApplication.doubleClickInterval() / 1000 + 0.1)
+        self.table.selectionModel().selectionChanged.connect(slow)
+        self.click(self.cell(1))
+        self.click(self.cell(1) + QPoint(1, 0))
+        self.table.selectionModel().selectionChanged.disconnect(slow)
+        self.assertIsNotNone(self.playing())
+
+    def test_two_slow_clicks_or_two_rows_do_not_play(self):
+        self.open("Aaron")
+        self.click(self.cell(0))
+        self.click(self.cell(1))
+        self.settle(QApplication.doubleClickInterval() + 100)
+        self.click(self.cell(1))
+        self.assertIsNone(self.playing())
+
+    def test_selecting_does_not_read_cover_before_second_click(self):
+        self.open("Aaron")
+        self.settle(700)
+        with mock.patch.object(taglib, "read_cover", return_value=None) as read:
+            self.click(self.cell(1))
+            self.assertFalse(read.called)
+            self.wait(lambda: read.called)
+
+    def test_clicking_through_list_never_edits(self):
+        self.open("Aaron")
+        self.focus_list()
+        for row in (1, 0, 1):
+            self.click(self.cell(row))
+            self.settle(EDIT_WAIT)
+            self.assertFalse(self.editing())
             self.assertEqual(self.table.selected_rows(), [row])
+
+    def test_click_on_selected_row_and_holding_still_edits_that_cell(self):
+        self.open("Aaron")
+        self.focus_list()
+        self.table.select_only(1)
+        self.click(self.cell(1, COLUMN_IDS.index("artist")))
+        self.settle(400)
+        self.assertFalse(self.editing())
+        self.wait(self.editing)
+        self.assertEqual(self.table.findChild(dialogs.QLineEdit, "cell").text(), "Band")
+        self.assertIsNone(self.playing())
+
+    def test_moving_key_or_double_click_cancels_waiting_edit(self):
+        self.open("Aaron")
+        self.focus_list()
+        self.table.select_only(1)
+        vp, pos = self.table.viewport(), self.cell(1)
+        for cancel in (lambda: QTest.mouseMove(vp, pos + QPoint(12, 0)),
+                       lambda: self.key(Qt.Key_Right, self.table),
+                       lambda: self.click(pos)):
+            self.click(pos)
+            self.settle(100)
+            cancel()
+            self.settle(EDIT_WAIT)
+            self.assertFalse(self.editing())
+            self.assertEqual(self.table.selected_rows(), [1])
+        self.assertIsNotNone(self.playing())  # der letzte war ein Doppelklick
 
     def test_f2_edits_clicked_column_or_title(self):
         self.open("Aaron")

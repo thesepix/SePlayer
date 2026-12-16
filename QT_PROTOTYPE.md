@@ -14,7 +14,8 @@ Eigener Zustand in `state_qt.json`. Beim ersten Start werden Favoriten, Ordner u
 - Große Ordner laden in Portionen, Konvertieren und Suchen laufen im Hintergrund.
 - Systemordner und versteckte Ordner (`$…`, `.…`) erscheinen nicht im Baum.
 
-- Klicken in der Liste wählt nur aus; bearbeitet wird mit F2 oder Rechtsklick (Nutzerwunsch).
+- Klicken in der Liste wählt nur aus, Doppelklick spielt ab (eigene Erkennung, verträgt leichtes Verrutschen und kurze
+  Hänger). Bearbeitet wird mit F2, Rechtsklick oder wie in MediaMonkey: markierte Zeile anklicken und stillhalten.
 - Windows malt beim Aktivieren/Verschieben seine eigene Titelleiste über die obere Zeile; `MainWindow.nativeEvent`
   fängt diese Malaufträge ab.
 

@@ -398,6 +398,8 @@ class MainWindow(QMainWindow):
 
         self._foot_timer = QTimer(self, singleShot=True)
         self._foot_timer.timeout.connect(self._update_foot)
+        self._cover_timer = QTimer(self, singleShot=True)
+        self._cover_timer.timeout.connect(self._update_cover)
         self._save_timer = QTimer(self, interval=15000)  # Absturz/Stromausfall: Stelle nicht verlieren
         self._save_timer.timeout.connect(self._persist)
         self._save_timer.start()
@@ -747,7 +749,8 @@ class MainWindow(QMainWindow):
     # ---------- Anzeige ----------
     def _on_selection(self, *_):
         self._update_foot()
-        self._update_cover()
+        # Cover erst nach der Doppelklick-Zeit lesen: das kann dauern und würde den zweiten Klick verschlucken
+        self._cover_timer.start(self.app.doubleClickInterval() + 50)
 
     def _update_view(self):
         """Pfadzeile, Hinweis in der leeren Liste und Fußzeile."""
@@ -945,7 +948,8 @@ class MainWindow(QMainWindow):
                 ("Enter", "Ordner oder Titel abspielen"), ("Rücktaste", "eine Ebene höher"),
                 ("Tab", "zwischen Baum und Liste wechseln"), ("Leertaste", "Wiedergabe/Pause"),
                 (f"{ctrl} + ← / →", "voriger/nächster Titel"), (f"{ctrl} + 1 … 5, 0", "markierte Titel bewerten, 0 entfernt"),
-                ("F2", "angeklicktes Feld in der Liste bearbeiten (auch per Rechtsklick)"), (f"{ctrl} + F", "in der Liste suchen"),
+                ("F2", "angeklicktes Feld in der Liste bearbeiten (auch per Rechtsklick, oder die markierte "
+                 "Zeile anklicken und die Maus kurz stillhalten)"), (f"{ctrl} + F", "in der Liste suchen"),
                 (f"{ctrl} + Umschalt + F", "überall suchen"), ("Buchstaben", "zum passenden Ordner/Titel springen"),
                 (f"{ctrl} + B / {ctrl} + M", "Seitenleiste / Mini-Player"), ("F5", "neu einlesen")]
         QMessageBox.about(self, "Tastenkürzel", "<table cellpadding=4>" + "".join(
