@@ -11,8 +11,8 @@ from ctypes import wintypes
 
 from PySide6.QtCore import QByteArray, QEvent, QPersistentModelIndex, Qt, QTimer
 from PySide6.QtGui import QAction, QActionGroup, QIcon, QKeySequence, QShortcut
-from PySide6.QtWidgets import (QApplication, QFileDialog, QFrame, QHBoxLayout, QLabel, QMainWindow, QMenu,
-                               QMessageBox, QSplitter, QSystemTrayIcon, QVBoxLayout, QWidget)
+from PySide6.QtWidgets import (QApplication, QFileDialog, QFrame, QHBoxLayout, QInputDialog, QLabel, QLineEdit,
+                               QMainWindow, QMenu, QMessageBox, QSplitter, QStackedWidget, QSystemTrayIcon, QVBoxLayout, QWidget)
 
 from seplayer import gonic
 from seplayer import state as statelib
@@ -20,10 +20,11 @@ from seplayer import tags as taglib
 from seplayer.util import title_from_filename
 
 from . import __version__, theme
+from .albums import AlbumView
 from .dialogs import ConvertDialog, OrganizeDialog, PreferencesDialog, PropertiesDialog, SearchDialog
 from .gonic_link import GonicLink
-from .library import KIND, PATH, FavoriteList, FolderTree, display_name, same_path
-from .models import COLUMN_IDS, COLUMNS, TrackModel, TrackView, format_time, load_async
+from .library import KIND, LIST_ID, PATH, FavoriteList, FolderTree, display_name, same_path
+from .models import COLUMN_IDS, COLUMNS, TrackModel, TrackView, format_time, load_async, scan_folder
 from .player import Player
 from .stars import StarBar
 from .tracklist import TrackTable
@@ -34,6 +35,7 @@ STATE_FILE = "state_qt.json"
 LAYOUT = 2  # erhöhen, wenn gespeicherte Spalten/Aufteilungen nicht mehr passen
 PLAYBAR_H = 62
 MINI_WIDTH = 720
+MAX_ADD = 2000  # so viele Titel eines Ordners kommen höchstens auf einmal in eine Playlist
 TAKE_OVER = ("favorites", "last_folder", "last_track", "last_position", "theme", "volume", "loop_mode",
              "autoload_last", "resume_last")
 
@@ -116,6 +118,10 @@ class MainWindow(QMainWindow):
         self.setWindowTitle(f"SePlayer {__version__}")
         self._folder = None       # angezeigter Ordner (None bei „Alle Favoriten“)
         self._recursive = False
+        self._playlist = None     # angezeigte Playlist (gonic.OpenPlaylist)
+        self._entries = []        # Zeile im TrackModel -> Stelle in der Playlist
+        self._want = 0            # zählt, was der Nutzer ansehen will: späte Antworten des Servers verwerfen
+        self._folder_sort = None  # Sortierung der Ordner, solange eine Playlist in ihrer Reihenfolge steht
         self._loader = None
         self._then = None         # sobald Titel da sind auszuführen: f(tracks)
         self._growing_queue = None
@@ -201,7 +207,7 @@ class MainWindow(QMainWindow):
         folders = QWidget()
         fl = QVBoxLayout(folders)
         fl.setContentsMargins(0, 4, 0, 0)
-        fl.setSpacing(0)
+        fl.setSpacing(5)
         fl.addWidget(self.favs)
         fl.addWidget(self.tree, 1)
         self.cover = CoverView()
@@ -227,7 +233,11 @@ class MainWindow(QMainWindow):
         rl = QVBoxLayout(right)
         rl.setContentsMargins(0, 0, 0, 0)
         rl.setSpacing(0)
-        rl.addWidget(self.table, 1)
+        self.albums = AlbumView()
+        self.pages = QStackedWidget()
+        self.pages.addWidget(self.table)
+        self.pages.addWidget(self.albums)
+        rl.addWidget(self.pages, 1)
         rl.addWidget(self.foot)
         rl.addWidget(self.offer_bar)
 
@@ -375,22 +385,29 @@ class MainWindow(QMainWindow):
         self.top.mini_btn.clicked.connect(self._toggle_mini)
         self.top.where.navigate.connect(self.goto_folder)
         self.search.textChanged.connect(self._on_search)
-        self.search.returnPressed.connect(self.table.take_focus)
+        self.search.returnPressed.connect(self._focus_main)
+        self.top.heart_btn.clicked.connect(self._toggle_love)
 
         for view, other in ((self.favs, self.tree), (self.tree, self.favs)):
             view.setContextMenuPolicy(Qt.CustomContextMenu)
             view.chosen.connect(lambda path, rec: self.show_folder(path, rec))
             view.play_requested.connect(self._play_folder)
             view.favorites_chosen.connect(self.show_all_favorites)
-            view.focus_list.connect(self.table.take_focus)
+            view.albums_chosen.connect(self.show_albums)
+            view.playlist_chosen.connect(self.show_playlist)
+            view.focus_list.connect(self._focus_main)
             view.toggle_play.connect(self.toggle_play)
             view.customContextMenuRequested.connect(lambda pos, v=view: self._tree_menu(v, pos))
             view.selectionModel().selectionChanged.connect(
                 lambda _new, _old, v=view, o=other: self._on_nav_selection(v, o))
         self.favs.leave.connect(lambda d: self.tree.enter_from(d) if d > 0 else None)
-        self.tree.leave.connect(lambda d: self.favs.enter_from(d) if d < 0 and self.favs.favorites else None)
+        self.tree.leave.connect(lambda d: self.favs.enter_from(d) if d < 0 and not self.favs.isHidden() else None)
         self.favs.up_requested.connect(self._up_from_favorite)
 
+        self.albums.play.connect(self._play_album)
+        self.albums.focus_tree.connect(lambda: self._last_nav.setFocus())
+        self.albums.toggle_play.connect(self.toggle_play)
+        self.albums.customContextMenuRequested.connect(self._album_menu)
         self.table.play_row.connect(self.play_row)
         self.table.rate_clicked.connect(self._rate_row)
         self.table.focus_tree.connect(lambda: self._last_nav.setFocus())
@@ -416,6 +433,9 @@ class MainWindow(QMainWindow):
             lambda playing: self.btn_play.set_icon("pause" if playing else "play"))
         self.player.error.connect(self._on_play_error)
         self.link = GonicLink(self.player, self)
+        self.link.lists_changed.connect(self._on_lists)
+        self.link.failed.connect(self._on_server_failed)
+        self.tree.loved = self.favs.loved = self.link.loved
         self.link.offer_changed.connect(self._show_offer)
         self.link.continued.connect(lambda path: self.goto_folder(os.path.dirname(path)))
         self.offer_bar.accepted.connect(self.link.accept)
@@ -436,7 +456,7 @@ class MainWindow(QMainWindow):
             shortcut(f"Ctrl+{n}", lambda n=n: self.rate_selection(n))
         esc = QShortcut(QKeySequence(Qt.Key_Escape), self.search, self._leave_search)
         esc.setContext(Qt.WidgetShortcut)
-        down = QShortcut(QKeySequence(Qt.Key_Down), self.search, self.table.take_focus)
+        down = QShortcut(QKeySequence(Qt.Key_Down), self.search, self._focus_main)
         down.setContext(Qt.WidgetShortcut)
 
         self._foot_timer = QTimer(self, singleShot=True)
@@ -494,7 +514,11 @@ class MainWindow(QMainWindow):
         self._folder, self._recursive = None, True
         self._load(list(self.favs.favorites), True, self._play_loaded if play else None)
 
-    def _load(self, paths, recursive, then):
+    def _load(self, paths, recursive, then, playlist=None):
+        """Ordner laden oder, mit `playlist`, deren Dateien in ihrer Reihenfolge."""
+        self._want += 1
+        self._playlist = playlist
+        self.pages.setCurrentWidget(self.table)
         if self._loader:
             self._loader.cancelled = True
         self.tree.forget_pending()
@@ -503,7 +527,7 @@ class MainWindow(QMainWindow):
         self._then = then
         self._fresh = True  # die alte Liste bleibt stehen, bis die ersten neuen Titel da sind
         self._progress = "Lade …"
-        self._loader = load_async(paths, recursive, self._on_batch, self._on_loaded)
+        self._loader = load_async(paths, recursive, self._on_batch, self._on_loaded, files=playlist is not None)
         self._update_view()
 
     def _on_batch(self, loader, tracks, total):
@@ -512,6 +536,7 @@ class MainWindow(QMainWindow):
         if self._fresh:
             self._fresh = False
             self.model.playing_path = self.player.current["path"] if self.player.current else None
+            self._set_playlist_order(self._playlist is not None)
             self.model.set_tracks(tracks)
             self.table.scrollToTop()
         else:
@@ -537,10 +562,224 @@ class MainWindow(QMainWindow):
         if growing is not None and growing is self.player.queue:
             self.player.extend_queue(self._visible_tracks())
         self._update_view()
-        self.watch.watch(loader.paths, loader.recursive, loader.dirs)
+        self.watch.watch([] if self._playlist else loader.paths, loader.recursive, loader.dirs)
         then, self._then = self._then, None
         if then:  # leerer Ordner
             then([])
+
+    # ---------- Lieblingsalben und Playlists (Musikserver) ----------
+    def _focus_main(self):
+        self.pages.currentWidget().take_focus()
+
+    def _on_lists(self):
+        self.favs.set_server(self.link.sync is not None, self.link.playlists)
+        self.albums.set_albums(self.link.albums)
+        if self.link.sync is None and (self._playlist or self._albums_shown()):  # gerade ausgeschaltet
+            self._clear_list()
+        self.tree.viewport().update()
+        self.favs.viewport().update()
+        self._update_view()
+
+    def _albums_shown(self):
+        return self.pages.currentWidget() is self.albums
+
+    def _clear_list(self):
+        """Liste leeren, ohne etwas anderes zu laden."""
+        self._want += 1
+        if self._loader:
+            self._loader.cancelled = True
+            self._loader = None
+        self._then = self._growing_queue = self._playlist = self._folder = None
+        self._recursive = False
+        self.tree.forget_pending()
+        self.favs.forget_pending()
+        self.watch.pause()
+        self._set_playlist_order(False)
+        self.model.set_tracks([])  # sonst träfen Strg+1…5 eine unsichtbare Auswahl
+        self.pages.setCurrentWidget(self.table)
+
+    def show_albums(self, enter=False):
+        self._clear_list()
+        self.pages.setCurrentWidget(self.albums)
+        self.albums.set_filter(self.search.text())
+        self._foot_timer.stop()
+        self.link.refresh_lists(now=True)
+        self._update_view()
+        if enter:
+            self.albums.take_focus()
+
+    def _play_album(self, album):
+        if not album.path:
+            self.message("Dieses Album liegt nicht auf diesem Rechner")
+            return
+        self.search.clear()
+        self.show_folder(album.path, then=self._play_loaded)
+        self.tree.select_path(album.path)
+
+    def _album_menu(self, pos):
+        album = self.albums.album_at(pos)
+        if not album:
+            return
+        m = QMenu(self)
+        m.setAttribute(Qt.WA_DeleteOnClose)
+        entries = [("Aus Lieblingsalben entfernen", lambda: self._unlove(album))]
+        if album.path:
+            entries += [("Abspielen", lambda: self._play_album(album)),
+                        ("Im Dateimanager öffnen", lambda: reveal(album.path)),
+                        ("Im Ordnerbaum zeigen", lambda: self.goto_folder(album.path))]
+            entries.append(("Zu Playlist hinzufügen", None))
+        self._fill_sorted(m, entries, lambda: scan_folder(album.path, True))
+        m.popup(self.albums.viewport().mapToGlobal(pos))
+
+    def _fill_sorted(self, menu, entries, paths):
+        """Einträge alphabetisch; ohne Funktion = Untermenü der Playlists für `paths()`."""
+        for text, slot in sorted(entries, key=lambda e: e[0].casefold()):
+            if slot:
+                menu.addAction(text, slot)
+            else:
+                self._add_playlist_menu(menu, paths)
+
+    def _on_server_failed(self, text):
+        self._foot_timer.stop()
+        self._update_foot()
+        QMessageBox.information(self, "Musikserver", text)
+
+    def _unlove(self, album):
+        self.link.unlove(album, lambda: self.message(f"„{album.name}“ ist kein Lieblingsalbum mehr"))
+
+    def _love(self, path, on):
+        name = display_name(path)
+        self.link.love(path, on, lambda: self.message(
+            f"„{name}“ ist jetzt ein Lieblingsalbum" if on else f"„{name}“ ist kein Lieblingsalbum mehr"))
+
+    def _toggle_love(self):
+        if self._folder:
+            self._love(self._folder, not self.link.loved(self._folder))
+
+    def show_playlist(self, list_id, play=False, note=""):
+        """`note`: Meldung stehen lassen und nicht nach oben springen (nach einer Änderung neu geladen)."""
+        self._want += 1
+        want = self._want
+        self.message(note or "Lade Playlist …")
+        scroll = self.table.verticalScrollBar().value()
+
+        def opened(playlist):
+            if want != self._want:
+                return  # inzwischen etwas anderes gewählt
+            self._folder, self._recursive = None, False
+            self._entries = [i for i, (_id, path) in enumerate(playlist.entries) if path]
+            then = self._play_loaded if play else None
+            if note:
+                def then(_tracks):
+                    self.table.verticalScrollBar().setValue(scroll)
+            else:
+                self._foot_timer.stop()
+            self._load([path for _id, path in playlist.entries if path], False, then, playlist)
+        self.link.run(lambda shelf: shelf.open(list_id), opened)
+
+    def _set_playlist_order(self, on):
+        """Playlists stehen in ihrer eigenen Reihenfolge, Ordner danach wieder wie vorher sortiert."""
+        header = self.table.horizontalHeader()
+        if on:
+            if self._folder_sort is None:
+                self._folder_sort = header.sortIndicatorSection(), header.sortIndicatorOrder()
+            self.table.sortByColumn(-1, Qt.AscendingOrder)
+        elif self._folder_sort is not None:
+            sort, self._folder_sort = self._folder_sort, None
+            self.table.sortByColumn(*sort)
+
+    def _add_playlist_menu(self, menu, paths):
+        """Untermenü „Zu Playlist hinzufügen“; `paths()` läuft im Hintergrund."""
+        sub = menu.addMenu("Zu Playlist hinzufügen")
+        sub.addAction("Neue Playlist …", lambda: self._new_playlist(paths))
+        own = [p for p in self.link.playlists if p.own]
+        if own:
+            sub.addSeparator()
+        for p in own:
+            sub.addAction(p.name.replace("&", "&&"), lambda p=p: self._add_to_playlist(p, paths))
+        return sub
+
+    @staticmethod
+    def _limited(paths):
+        found = paths()
+        if len(found) > MAX_ADD:
+            raise gonic.GonicError("server", f"Das sind {len(found)} Titel. Auf einmal gehen höchstens {MAX_ADD}.")
+        if not found:
+            raise gonic.GonicError("server", "Darin sind keine Titel.")
+        return found
+
+    def _added_text(self, name, result):
+        added, already, unknown = result
+        text = f"{added} Titel zu „{name}“ hinzugefügt" if added else f"Nichts zu „{name}“ hinzugefügt"
+        if already:
+            text += f", {already} schon enthalten"
+        if unknown:
+            text += f", {unknown} kennt der Server nicht"
+        return text
+
+    def _add_to_playlist(self, playlist, paths):
+        def done(result):
+            text = self._added_text(playlist.name, result)
+            if self._playlist and self._playlist.id == playlist.id:
+                self.show_playlist(playlist.id, note=text)
+            self.message(text, 7000)
+        self.message(f"Füge zu „{playlist.name}“ hinzu …", 60000)
+        self.link.change_playlist(lambda shelf: shelf.add(playlist.id, self._limited(paths)), done)
+
+    def _ask_name(self, title, name=""):
+        text, ok = QInputDialog.getText(self, title, "Name der Playlist:", QLineEdit.Normal, name)
+        return text.strip() if ok else ""
+
+    def _new_playlist(self, paths):
+        name = self._ask_name("Neue Playlist")
+        if name:
+            self.link.change_playlist(lambda shelf: shelf.create(name, self._limited(paths)),
+                                      lambda result: self.message(self._added_text(name, result), 7000))
+
+    def _rename_playlist(self, playlist):
+        name = self._ask_name("Playlist umbenennen", playlist.name)
+        if name and name != playlist.name:
+            def done(_result):
+                if self._playlist and self._playlist.id == playlist.id:
+                    self._playlist.name = name
+                    self._update_view()
+            self.link.change_playlist(lambda shelf: shelf.client.update_playlist(playlist.id, name=name), done)
+
+    def _delete_playlist(self, playlist):
+        if QMessageBox.question(self, "Playlist löschen", f"Playlist „{playlist.name}“ mit {playlist.count} Titeln "
+                                "endgültig löschen? Sie verschwindet auch am Handy. Die Musikdateien bleiben.") \
+                != QMessageBox.Yes:
+            return
+
+        def done(_result):
+            if self._playlist and self._playlist.id == playlist.id:
+                self._clear_list()
+                self._update_view()
+            self.message(f"Playlist „{playlist.name}“ gelöscht")
+        self.link.change_playlist(lambda shelf: shelf.client.delete_playlist(playlist.id), done)
+
+    def _remove_from_playlist(self):
+        opened = self._playlist
+        rows = [self._entries[self.proxy.source_row(r)] for r in self.table.selected_rows()]
+        if not opened or not rows:
+            return
+        self.link.change_playlist(
+            lambda shelf: shelf.remove(opened, rows),
+            lambda _r: self.message(f"{len(rows)} Titel aus „{opened.name}“ entfernt"))
+        if self._playlist is opened:
+            self.show_playlist(opened.id, note="Entferne …")  # läuft danach; auch wenn das Entfernen nicht ging, stimmt die Anzeige wieder
+
+    def _playlist_menu(self, view, pos, list_id):
+        playlist = next((p for p in self.link.playlists if p.id == list_id), None)
+        if not playlist:
+            return
+        m = QMenu(self)
+        m.setAttribute(Qt.WA_DeleteOnClose)
+        m.addAction("Abspielen", lambda: self.show_playlist(playlist.id, True))
+        if playlist.own:
+            m.addAction("Löschen …", lambda: self._delete_playlist(playlist))
+            m.addAction("Umbenennen …", lambda: self._rename_playlist(playlist))
+        m.popup(view.viewport().mapToGlobal(pos))
 
     def _may_update(self):
         """Darf die Liste sich gerade von selbst ändern? Nicht beim Bearbeiten, Ziehen, in Menüs oder Dialogen."""
@@ -637,6 +876,11 @@ class MainWindow(QMainWindow):
             self.show_folder(self._folder, self._recursive)
         elif self._recursive:
             self.show_all_favorites()
+        elif self._playlist:
+            self.show_playlist(self._playlist.id)
+        elif self._albums_shown():
+            self.albums.forget_covers()
+        self.link.refresh_lists(now=True)
 
     def _open_folder_dialog(self):
         path = QFileDialog.getExistingDirectory(self, "Ordner öffnen", self._folder or "")
@@ -646,6 +890,8 @@ class MainWindow(QMainWindow):
     def _tree_menu(self, view, pos):
         idx = view.indexAt(pos)
         kind, path = idx.data(KIND), idx.data(PATH)
+        if kind == "playlist":
+            self._playlist_menu(view, pos, idx.data(LIST_ID))
         if not path:
             return
         pinned = any(same_path(path, f) for f in self.favs.favorites)
@@ -657,8 +903,13 @@ class MainWindow(QMainWindow):
                    ("Im Dateimanager öffnen", lambda: reveal(path))]
         if kind == "fav":
             entries.append(("Im Ordnerbaum zeigen", lambda: self.goto_folder(path)))
-        for text, slot in sorted(entries, key=lambda e: e[0].casefold()):
-            m.addAction(text, slot)
+        if self.link.sync:
+            if kind != "all":
+                loved = bool(self.link.loved(path))
+                entries.append(("Aus Lieblingsalben entfernen" if loved else "Zu Lieblingsalben",
+                                lambda: self._love(path, not loved)))
+            entries.append(("Zu Playlist hinzufügen", None))
+        self._fill_sorted(m, entries, lambda: scan_folder(path, True))
         m.popup(view.viewport().mapToGlobal(pos))
 
     # ---------- Favoriten ----------
@@ -756,6 +1007,15 @@ class MainWindow(QMainWindow):
             a = QAction(text, m)
             a.triggered.connect(lambda _=False, slot=slot: slot())
             actions.append(a)
+        if self.link.sync:
+            paths = [t["path"] for t in tracks]
+            sub = self._add_playlist_menu(m, lambda: paths)
+            sub.setTitle(sub.title() + n)
+            actions.append(sub.menuAction())
+        if self._playlist and self._playlist.own:
+            a = QAction("Aus Playlist entfernen" + n, m)
+            a.triggered.connect(self._remove_from_playlist)
+            actions.append(a)
         m.addActions(sorted(actions, key=lambda a: a.text().casefold()))  # alphabetisch (Nutzerwunsch)
         m.popup(self.table.viewport().mapToGlobal(pos))
 
@@ -830,10 +1090,11 @@ class MainWindow(QMainWindow):
         if self.search.text():
             self.search.clear()
         else:
-            self.table.take_focus()
+            self._focus_main()
 
     def _on_search(self, text):
         self.proxy.set_filter_text(text)
+        self.albums.set_filter(text)
         self._update_view()
 
     # ---------- Anzeige ----------
@@ -851,15 +1112,30 @@ class MainWindow(QMainWindow):
             hint = "Keine Treffer in dieser Liste"
         elif self._folder:
             hint = "Keine Titel in diesem Ordner"
+        elif self._playlist:
+            hint = "Kein Titel dieser Playlist liegt auf diesem Rechner" if self._playlist.entries \
+                else "Diese Playlist ist leer"
         else:
             hint = "Links einen Ordner auswählen"
         self.table.set_hint(hint)
+        self.albums.set_hint("Keine Treffer in den Lieblingsalben" if self.search.text() and self.link.albums else
+                             "Noch keine Lieblingsalben. Öffne links ein Album und klicke oben auf das Herz.")
+        heart = self.top.heart_btn
+        loved = bool(self.link.loved(self._folder))
+        heart.setVisible(bool(self.link.sync and self._folder and not self._recursive and self._mini_restore is None
+                              and (loved or self.model.rowCount() and not self._loader)))
+        heart.set_icon("heart_on" if loved else "heart", active=loved)
+        heart.set_tip("Aus Lieblingsalben entfernen" if loved else "Zu Lieblingsalben")
         self._length = sum(t.get("duration") or 0 for t in self._visible_tracks()) if not self._loader else 0
         self._update_foot()
 
     def _path_parts(self):
         if self._mini_restore is not None:
             return [("SePlayer", "")]
+        if self._albums_shown():
+            return [("Lieblingsalben", "")]
+        if self._playlist:
+            return [(f"Playlist: {self._playlist.name}", "")]
         if not self._folder:
             return [("Alle Favoriten", "")] if self._recursive else [("SePlayer", "")]
         parts, path = [], os.path.normpath(self._folder)
@@ -877,10 +1153,17 @@ class MainWindow(QMainWindow):
         if self._loader:
             self.foot.setText(self._progress)
             return
+        if self._albums_shown():
+            total, shown = self.albums.count(), self.albums.visible_count()
+            self.foot.setText(f"{shown} Lieblingsalben" if shown == total else f"{shown} von {total} Lieblingsalben")
+            return
         total, shown = self.model.rowCount(), self.proxy.rowCount()
         text = f"{shown} Titel" if shown == total else f"{shown} von {total} Titeln"
         if shown:
             text += f"  ·  {format_time(self._length)}"
+        missing = len(self._playlist.entries) - len(self._entries) + self._playlist.hidden if self._playlist else 0
+        if missing:
+            text += f"  ·  {missing} weitere nicht auf diesem Rechner"
         selected = self.selected_tracks()
         if selected:
             text += f"  ·  {len(selected)} ausgewählt"
@@ -888,10 +1171,10 @@ class MainWindow(QMainWindow):
                 text += f" ({format_time(sum(t.get('duration') or 0 for t in selected))})"
         self.foot.setText(text)
 
-    def message(self, text):
+    def message(self, text, ms=4000):
         """Kurze Meldung in der Fußzeile."""
         self.foot.setText(text)
-        self._foot_timer.start(4000)
+        self._foot_timer.start(ms)
 
     def _update_cover(self):
         """Cover des laufenden Titels, sonst des markierten, sonst des ersten."""
@@ -1034,7 +1317,7 @@ class MainWindow(QMainWindow):
                 if not gonic.save_config(cfg):
                     QMessageBox.warning(self, "Einstellungen", "Die Einstellungen für gonic ließen sich nicht speichern.")
                 self.link.configure(cfg)
-                self.message("Weiterhören mit gonic ist " + ("eingeschaltet" if self.link.sync else "ausgeschaltet"))
+                self.message("Abgleich mit gonic ist " + ("eingeschaltet" if self.link.sync else "ausgeschaltet"))
             self.state["autoload_last"] = dialog.autoload.isChecked()
             self.state["resume_last"] = dialog.resume.isChecked()
             if dialog.dark.isChecked() != self.dark:
@@ -1089,7 +1372,17 @@ class MainWindow(QMainWindow):
         if self._mini_restore is None:  # im Mini-Player gilt weiter die Größe des großen Fensters
             self.state.update(geometry=_b64(self.saveGeometry()), split_main=_b64(self.main.saveState()),
                               split_left=_b64(self.left.saveState()), side_hidden=self.left.isHidden(), layout=LAYOUT)
-        self.state.update(header=_b64(self.table.horizontalHeader().saveState()), favorites=self.favs.favorites,
+        header = self.table.horizontalHeader()
+        if self._folder_sort:  # Playlist offen: die Sortierung der Ordner merken
+            shown = header.sortIndicatorSection(), header.sortIndicatorOrder()
+            header.blockSignals(True)
+            header.setSortIndicator(*self._folder_sort)
+            saved = header.saveState()
+            header.setSortIndicator(*shown)
+            header.blockSignals(False)
+        else:
+            saved = header.saveState()
+        self.state.update(header=_b64(saved), favorites=self.favs.favorites,
                           last_folder=self._folder or self.state.get("last_folder") or "",
                           theme="dark" if self.dark else "light", volume=self.volume.value(),
                           loop_mode=self.player.loop_mode)
@@ -1099,6 +1392,7 @@ class MainWindow(QMainWindow):
         self._persist()
         self._save_timer.stop()
         self.watch.stop()
+        self.albums.stop()
         if self._loader:
             self._loader.cancelled = True
         self.hide()  # das Melden an gonic darf kurz dauern

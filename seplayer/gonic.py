@@ -2,6 +2,7 @@
 
 Client   Aufrufe mit Salt+Token, klare Fehlerarten
 Library  lokale Datei <-> Titel am Server, immer über den Pfad relativ zum Musikordner
+Shelf    Lieblingsalben (star) und Playlists des Servers; läuft in demselben Hintergrund-Thread
 Sync     Hintergrund-Thread: meldet die Wiedergabe (Lesezeichen + Play-Queue) und sucht den Stand anderer Geräte
 
 Regeln: nie raten (kein eindeutiger Treffer = überspringen), fremde Lesezeichen nie löschen, Server weg = still weiter.
@@ -18,6 +19,7 @@ import unicodedata
 import urllib.error
 import urllib.parse
 import urllib.request
+from collections import deque
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from email.utils import parsedate_to_datetime
@@ -184,6 +186,33 @@ class Client:
     def play_queue(self):
         return self.call("getPlayQueue").get("playQueue") or {}
 
+    def starred_albums(self):
+        return (self.call("getStarred2").get("starred2") or {}).get("album") or []
+
+    def star(self, album_id, on):
+        self.call("star" if on else "unstar", albumId=album_id)
+
+    def album_path(self, album_id):
+        """Ordner eines Albums, wie der Server ihn kennt; '' wenn es keine Titel (mehr) hat."""
+        children = (self.call("getMusicDirectory", id=album_id).get("directory") or {}).get("child") or []
+        path = next((c["path"] for c in children if not c.get("isDir") and c.get("path")), "")
+        return "/".join(split_path(path)[:-1])
+
+    def playlists(self):
+        return (self.call("getPlaylists").get("playlists") or {}).get("playlist") or []
+
+    def playlist(self, playlist_id):
+        return self.call("getPlaylist", id=playlist_id).get("playlist") or {}
+
+    def create_playlist(self, name, song_ids):
+        return self.call("createPlaylist", name=name, songId=song_ids).get("playlist") or {}
+
+    def update_playlist(self, playlist_id, **changes):
+        self.call("updatePlaylist", playlistId=playlist_id, **changes)
+
+    def delete_playlist(self, playlist_id):
+        self.call("deletePlaylist", id=playlist_id)
+
 
 # ---------- Pfade ----------
 
@@ -223,13 +252,14 @@ def relative_parts(path, root):
     return p[len(r):]
 
 
-def local_path(root, server_path):
-    """Lokale Datei zum Pfad vom Server; None, wenn es sie nicht gibt. Verlässt nie den Musikordner."""
+def local_path(root, server_path, exists=os.path.isfile):
+    """Lokale Datei zum Pfad vom Server; None, wenn es sie nicht gibt. Verlässt nie den Musikordner.
+    Mit `exists=os.path.isdir` für Ordner."""
     parts = split_path(server_path or "")
     if any(p in ("", ".", "..") or (os.name == "nt" and any(c in p for c in ':\\')) for p in parts):
         return None
     direct = os.path.join(root, *parts)
-    if os.path.isfile(direct):
+    if exists(direct):
         return direct
     here = root
     for part in parts:  # andere Schreibweise (NFD, Groß/Klein)?
@@ -240,7 +270,7 @@ def local_path(root, server_path):
         if not found:
             return None
         here = os.path.join(here, found)
-    return here if os.path.isfile(here) else None
+    return here if exists(here) else None
 
 
 class Library:
@@ -279,12 +309,26 @@ class Library:
         parts = relative_parts(path, self.root)
         if not parts or len(parts) < 2:  # Dateien direkt im Musikordner führt getIndexes nicht auf
             return None
+        folder = self._folder(parts[:-1])
+        return pick(self._directory(folder)[1], parts[-1]) if folder is not None else None
+
+    def _folder(self, parts):
         folder = pick(self._top_folders(), parts[0])
-        for name in parts[1:-1]:
+        for name in parts[1:]:
             if folder is None:
                 return None
             folder = pick(self._directory(folder)[0], name)
-        return pick(self._directory(folder)[1], parts[-1]) if folder is not None else None
+        return folder
+
+    def album_id(self, path):
+        """ID des Ordners, wenn er selbst Titel enthält: nur dann ist er für den Server ein Album."""
+        parts = relative_parts(path, self.root)
+        folder = self._folder(parts) if parts else None
+        return folder if folder is not None and self._directory(folder)[1] else None
+
+    def forget(self):
+        """Nächstes Mal alles neu nachsehen."""
+        self._top, self._dirs = None, {}
 
 
 def check_connection(client, root):
@@ -303,6 +347,142 @@ def check_connection(client, root):
     if not found:
         return "Verbunden, aber kein Ordner vom Server liegt in diesem Musikordner. Ist es der richtige?"
     return f"Verbunden. {found} von {len(names)} Ordnern vom Server liegen auch im Musikordner."
+
+
+# ---------- Lieblingsalben und Playlists ----------
+
+@dataclass
+class Album:
+    id: str
+    name: str
+    artist: str
+    year: int
+    path: str | None       # Ordner auf diesem Rechner; None, wenn es ihn hier nicht gibt
+
+
+@dataclass
+class Playlist:
+    id: str
+    name: str
+    count: int
+    own: bool              # nur eigene lassen sich ändern
+
+
+@dataclass
+class OpenPlaylist:
+    id: str
+    name: str
+    own: bool
+    entries: list          # [(Titel-ID, Datei auf diesem Rechner oder None)] in der Reihenfolge der Playlist
+    hidden: int            # Einträge, deren Datei der Server selbst nicht mehr findet
+
+
+class Shelf:
+    """Alles hier ruft den Server auf und läuft im Hintergrund (Sync.submit)."""
+
+    def __init__(self, client, library):
+        self.client, self.library = client, library
+        self._paths = {}   # Album-ID -> Pfad am Server; ändert sich nicht, einmal fragen genügt
+
+    def albums(self):
+        """Lieblingsalben, zuletzt gewähltes zuerst."""
+        out = []
+        for a in self.client.starred_albums():
+            path = self._paths.get(a["id"])
+            if not path:
+                try:
+                    path = self._paths[a["id"]] = self.client.album_path(a["id"])
+                except GonicError as exc:
+                    if exc.kind != "server":
+                        raise
+                    continue
+            out.append(Album(a["id"], a.get("name") or path.rsplit("/", 1)[-1],
+                             a.get("displayArtist") or a.get("artist") or "", a.get("year") or 0,
+                             local_path(self.library.root, path, os.path.isdir) if path else None))
+        return out
+
+    def star(self, path, on):
+        album = self._find(self.library.album_id, path)
+        if album is None:
+            raise GonicError("server", "Der Server kennt diesen Ordner nicht als Album. Er muss dort liegen, "
+                                       "eingelesen sein und selbst Titel enthalten.")
+        self.client.star(album, on)
+        return self.albums()
+
+    def unstar_id(self, album_id):
+        self.client.star(album_id, False)
+        return self.albums()
+
+    def playlists(self):
+        found = [Playlist(p["id"], p.get("name") or "Playlist", p.get("songCount") or 0,
+                          (p.get("owner") or self.client.user).casefold() == self.client.user.casefold())
+                 for p in self.client.playlists()]
+        return sorted(found, key=lambda p: (p.name.casefold(), p.id))
+
+    def open(self, playlist_id):
+        stored = next((p for p in self.playlists() if p.id == playlist_id), None)
+        if stored is None:
+            raise GonicError("server", "Diese Playlist gibt es am Server nicht mehr.")
+        entries = [(e["id"], local_path(self.library.root, e.get("path")))
+                   for e in self.client.playlist(playlist_id).get("entry") or []]
+        return OpenPlaylist(stored.id, stored.name, stored.own, entries, max(0, stored.count - len(entries)))
+
+    def add(self, playlist_id, paths):
+        """Titel hinten anfügen. Ergebnis: (angefügt, schon enthalten, dem Server unbekannt)."""
+        there = {e["id"] for e in self.client.playlist(playlist_id).get("entry") or []}
+
+        def send(ids):
+            new = [i for i in ids if i not in there]
+            if new:
+                self.client.update_playlist(playlist_id, songIdToAdd=new)
+            return len(new), len(ids) - len(new)
+        return self._with_songs(paths, send)
+
+    def create(self, name, paths):
+        """Neue Playlist. Ergebnis wie bei `add`."""
+        if any(p.name.casefold() == name.casefold() for p in self.playlists()):
+            raise GonicError("server", f"Eine Playlist „{name}“ gibt es schon.")
+
+        def send(ids):
+            if paths and not ids:
+                raise GonicError("server", "Der Server kennt keinen dieser Titel. Die Playlist wurde nicht angelegt.")
+            self.client.create_playlist(name, ids)
+            return len(ids), 0
+        return self._with_songs(paths, send)
+
+    def remove(self, opened, rows):
+        """Einträge (Stellen in `opened.entries`) entfernen. Der Server kennt nur Nummern: hat sich die Playlist
+        inzwischen geändert oder zählt er Einträge mit, die er nicht mehr anzeigt, träfe es die falschen Titel."""
+        now = self.open(opened.id)
+        if now.hidden:
+            raise GonicError("server", "In dieser Playlist stehen Titel, die der Server nicht mehr findet. "
+                                       "Entfernen würde deshalb die falschen treffen.")
+        if [i for i, _ in now.entries] != [i for i, _ in opened.entries]:
+            raise GonicError("server", "Die Playlist wurde inzwischen woanders geändert. Sie ist jetzt neu geladen, "
+                                       "bitte noch einmal versuchen.")
+        self.client.update_playlist(opened.id, songIndexToRemove=sorted(rows))
+
+    def _with_songs(self, paths, send):
+        """`send(Titel-IDs)`. Fehlt ein Titel oder lehnt der Server ab, einmal mit frisch gelesenen Ordnern:
+        Musik kann inzwischen neu eingelesen worden sein."""
+        paths = list(dict.fromkeys(paths))
+        for last in (False, True):
+            found = [self.library.song_id(p) for p in paths]
+            if None not in found or last:
+                try:
+                    return *send(list(dict.fromkeys(i for i in found if i is not None))), found.count(None)
+                except GonicError as exc:
+                    if last or exc.kind != "server":
+                        raise
+            self.library.forget()
+
+    def _find(self, lookup, path):
+        """Frisch eingelesene Musik steht vielleicht noch nicht im Speicher: einmal neu nachsehen."""
+        found = lookup(path)
+        if found is None:
+            self.library.forget()
+            found = lookup(path)
+        return found
 
 
 # ---------- Melden und Angebot ----------
@@ -353,6 +533,7 @@ class Sync:
     def __init__(self, cfg, on_offer, client=None):
         self.client = client or Client(cfg["url"], cfg["user"], cfg["salt"], cfg["token"])
         self.library = Library(self.client, cfg["music_dir"])
+        self.shelf = Shelf(self.client, self.library)
         self.on_offer = on_offer
         self.armed = False
         self.last_error = None
@@ -364,6 +545,8 @@ class Sync:
         self._cond = threading.Condition()
         self._report = self._finished = None
         self._check = self._stopping = False
+        self._jobs = deque()   # (Aufgabe, Rückmeldung, ändert etwas?)
+        self._in_job = False
         self._actions = 0      # zählt, wann der Nutzer zuletzt selbst etwas abgespielt hat
         self._done = None      # zuletzt erfolgreich gemeldet
         self._current = None   # (Pfad, Titel-ID, Kommentar) des laufenden Titels
@@ -393,6 +576,13 @@ class Sync:
                 self._report, self._finished = None, path
                 self._cond.notify()
 
+    def submit(self, work, done, changes=False):
+        """`work()` im Hintergrund ausführen, danach dort `done(Ergebnis, Fehler)`. Was am Server etwas ändert,
+        wird auch beim Beenden noch erledigt."""
+        with self._cond:
+            self._jobs.append((work, done, changes))
+            self._cond.notify()
+
     def check(self):
         with self._cond:
             self._check = True
@@ -408,7 +598,9 @@ class Sync:
     def stop(self, timeout=2.0):
         """Letzten Stand noch melden, aber höchstens `timeout` Sekunden darauf warten."""
         with self._cond:
-            self._stopping = self.library.cached_only = True
+            self._stopping = True
+            # eine laufende Änderung (Playlist) darf noch nachsehen, sonst fehlten ihr still Titel
+            self.library.cached_only = not self._in_job
             self.client.timeout = min(self.client.timeout, timeout * 0.7)
             self._cond.notify()
         self._thread.join(timeout if self.last_error is None else timeout / 2)
@@ -418,12 +610,22 @@ class Sync:
     def _run(self):
         while True:
             with self._cond:
-                while not (self._report or self._finished or self._check or self._stopping):
+                while not (self._report or self._finished or self._check or self._stopping or self._jobs):
                     self._cond.wait()
+                jobs = [j for j in self._jobs if j[2] or not self._stopping]
+                self._jobs.clear()
+                self._in_job = bool(jobs)
+                if jobs:
+                    self.library.cached_only = False
                 report, self._report = self._report, None
                 ended, self._finished = self._finished, None
                 check, self._check = self._check, False
-                if self._stopping and not (report or ended):
+            for work, done, _changes in jobs:
+                self._do(work, done)
+            with self._cond:
+                self._in_job = False
+                self.library.cached_only = self._stopping
+                if self._stopping and not (report or ended or self._jobs):
                     return
             try:
                 if ended:
@@ -443,6 +645,16 @@ class Sync:
         if self.last_error is not None:
             return f"Letzter Versuch fehlgeschlagen: {self.last_error}"
         return self.note or "Eingeschaltet. Gemeldet wird, sobald du hier einen Titel abspielst."
+
+    @staticmethod
+    def _do(work, done):
+        try:
+            result, error = work(), None
+        except GonicError as exc:
+            result, error = None, exc
+        except Exception as exc:  # unerwartete Antwort
+            result, error = None, GonicError("server", f"Unerwartete Antwort vom Server ({exc}).")
+        done(result, error)
 
     def needs_check(self):
         """Beim Start war der Server weg und der Nutzer hat noch nichts selbst abgespielt."""

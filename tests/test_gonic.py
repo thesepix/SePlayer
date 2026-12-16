@@ -272,5 +272,79 @@ class TestOffer(GonicCase):
                          ["vom Handy", "von Laptop", "von Web", "von einem anderen Gerät"])
 
 
+
+class TestShelf(GonicCase):
+    """Lieblingsalben und Playlists."""
+
+    def setUp(self):
+        super().setUp()
+        client = self.client()
+        self.shelf = gonic.Shelf(client, gonic.Library(client, self.root))
+
+    def files(self, *paths):
+        return [self.local(p) for p in paths]
+
+    def test_star_and_unstar_folder(self):
+        folder = self.local(ALBUM)
+        albums = self.shelf.star(folder, True)
+        self.assertEqual([(a.path, a.artist) for a in albums], [(folder, "Band")])
+        self.assertEqual(self.server.stars, [self.server.dirs[ALBUM]])
+        self.server.stars.append(self.server.dirs["Björk/Début"])  # am Handy, hier nicht vorhanden
+        self.assertEqual([a.path for a in self.shelf.albums()], [None, folder])
+        self.assertEqual(len(self.shelf.star(folder, False)), 1)
+
+    def test_only_folders_with_songs_can_be_starred(self):
+        for folder in ("µ-Ziq", "Unbekannt", ""):
+            with self.assertRaises(gonic.GonicError):
+                self.shelf.star(self.local(folder) if folder else self.root, True)
+        self.assertEqual(self.server.stars, [])
+
+    def test_create_add_rename_remove_delete(self):
+        self.assertEqual(self.shelf.create("Mix", self.files(B, A)), (2, 0, 0))
+        with self.assertRaises(gonic.GonicError):
+            self.shelf.create("mix", [])
+        (mix,) = self.shelf.playlists()
+        self.assertEqual((mix.name, mix.count, mix.own), ("Mix", 2, True))
+        self.assertEqual(self.shelf.add(mix.id, self.files(A, C, "Band/fehlt.mp3")), (1, 1, 1))
+        opened = self.shelf.open(mix.id)
+        self.assertEqual([p for _i, p in opened.entries], self.files(B, A, C))
+        self.shelf.remove(opened, [0, 2])
+        self.assertEqual(self.server.lists[mix.id][1], [self.server.id(A)])
+        with self.assertRaises(gonic.GonicError):  # alter Stand: träfe jetzt andere Titel
+            self.shelf.remove(opened, [0])
+        self.assertEqual(self.server.lists[mix.id][1], [self.server.id(A)])
+
+    def test_remove_refused_when_server_hides_entries(self):
+        self.server.lists["pl-9"] = ["Alt", ["tr-999", self.server.id(A), self.server.id(OTHER)], USER]
+        opened = self.shelf.open("pl-9")
+        self.assertEqual((opened.hidden, [p for _i, p in opened.entries]), (1, [self.local(A), None]))
+        with self.assertRaises(gonic.GonicError):
+            self.shelf.remove(opened, [0])
+        self.assertEqual(len(self.server.lists["pl-9"][1]), 3)
+
+    def test_nothing_known_creates_no_playlist(self):
+        with self.assertRaises(gonic.GonicError):
+            self.shelf.create("Leer", [self.local("Band/fehlt.mp3")])
+        self.assertEqual(self.server.lists, {})
+
+    def test_stale_song_ids_are_resolved_again(self):
+        self.shelf.library.song_id(self.local(A))
+        self.server.songs = {f"neu-{i}": f for i, f in enumerate(FILES)}
+        self.assertEqual(self.shelf.create("Mix", self.files(A)), (1, 0, 0))
+        self.assertEqual(self.server.lists["pl-1"][1], ["neu-0"])
+
+    def test_foreign_playlist_is_not_own(self):
+        self.server.lists["pl-1"] = ["Fremd", [], "andere"]
+        self.assertFalse(self.shelf.playlists()[0].own)
+
+    def test_change_is_finished_when_closing(self):
+        s, done = self.sync(), []
+        self.server.delay = 0.05
+        s.submit(lambda: s.shelf.create("Mix", self.files(A, B, C)), lambda r, e: done.append((r, e)), changes=True)
+        s.submit(s.shelf.albums, lambda r, e: done.append("gelesen"))
+        s.stop(2)
+        self.assertEqual(done, [((3, 0, 0), None)])
+
+
 if __name__ == "__main__":
     unittest.main()

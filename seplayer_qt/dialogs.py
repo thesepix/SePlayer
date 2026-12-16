@@ -490,9 +490,9 @@ class GonicSettings(QGroupBox):
     _tested = Signal(int, str)
 
     def __init__(self, cfg):
-        super().__init__("Weiterhören mit gonic")
+        super().__init__("Musikserver gonic")
         self._cfg, self._run = cfg, 0
-        self.enabled = QCheckBox("Wiedergabe mit dem Musikserver abgleichen")
+        self.enabled = QCheckBox("Mit dem Musikserver abgleichen: Weiterhören, Lieblingsalben und Playlists")
         self.url = QLineEdit(cfg.get("url") or "")
         self.url.setPlaceholderText("http://musikserver:4747")
         self.user = QLineEdit(cfg.get("user") or "")

@@ -55,6 +55,9 @@ ICONS = {
     "win_max": (False, '<rect x="6" y="6" width="12" height="12" rx="1"/>'),
     "win_restore": (False, '<rect x="5.5" y="8.5" width="10" height="10" rx="1"/><path d="M8.5 8.5v-3h10v10h-3"/>'),
     "win_close": (False, '<path d="M6.5 6.5l11 11M17.5 6.5l-11 11"/>'),
+    "heart": (False, '<path d="M12 19.5C6 15.3 3.5 12.3 3.5 9A4.4 4.4 0 0 1 12 7.2 4.4 4.4 0 0 1 20.5 9c0 3.3-2.5 6.3-8.5 10.5z"/>'),
+    "heart_on": (True, '<path d="M12 20.3C5.5 15.8 2.7 12.6 2.7 9A5.2 5.2 0 0 1 12 6 5.2 5.2 0 0 1 21.3 9c0 3.6-2.8 6.8-9.3 11.3z"/>'),
+    "playlist": (False, '<path d="M4 6.5h16M4 11.5h9M4 16.5h9"/><path d="M16.5 12v7l4.5-3.5z"/>'),
     "note": (False, '<circle cx="8" cy="17" r="2.5"/><circle cx="17" cy="15" r="2.5"/><path d="M10.5 17V6l9-2v11"/>'),
 }
 _renderers = {}
@@ -109,6 +112,7 @@ QLineEdit, QPlainTextEdit, QListWidget {{ background: {c['field']}; border: 1px 
     padding: 4px 8px; selection-background-color: {c['acc']}; selection-color: #ffffff; }}
 QLineEdit:focus {{ border-color: {c['acc']}; }}
 QLineEdit#cell {{ border-radius: 0; padding: 0 8px; border-color: {c['acc']}; }}
+QListWidget#albums {{ background: {c['bg']}; border: 0; border-radius: 0; padding: 6px; }}
 QListWidget::item {{ padding: 2px; }}
 QListWidget::item:selected {{ background: {c['sel']}; color: {c['fg']}; }}
 QPushButton {{ background: {c['hover']}; border: 1px solid {c['line']}; border-radius: 6px; padding: 6px 16px; }}

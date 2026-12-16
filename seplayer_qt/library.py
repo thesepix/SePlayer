@@ -21,8 +21,9 @@ TYPE_RESET_S = 0.9
 INDENT = 15
 ROW_H = 25
 
-KIND = Qt.UserRole + 1   # head | fav | favall | dir | all
+KIND = Qt.UserRole + 1   # head | fav | favall | albums | playlist | dir | all
 PATH = Qt.UserRole + 2
+LIST_ID = Qt.UserRole + 3  # nur bei Playlists
 
 
 def _norm(path):
@@ -219,6 +220,8 @@ class _Delegate(QStyledItemDelegate):
 class FolderTree(QTreeView):
     chosen = Signal(str, bool)          # Pfad, rekursiv — Titel anzeigen
     play_requested = Signal(str, bool)  # Enter: Titel abspielen
+    albums_chosen = Signal(bool)        # „Lieblingsalben“ (True = mit Enter)
+    playlist_chosen = Signal(str, bool)  # Playlist-ID, True = abspielen
     favorites_chosen = Signal(bool)     # „Alle Favoriten“ (True = abspielen)
     focus_list = Signal()
     toggle_play = Signal()
@@ -227,6 +230,7 @@ class FolderTree(QTreeView):
     def __init__(self, parent=None):
         super().__init__(parent)
         self.folders = FolderModel(self)
+        self.loved = lambda path: False  # ist dieser Ordner ein Lieblingsalbum? setzt das Fenster
         self._hover = QModelIndex()
         self._pressed = QPersistentModelIndex()
         self._by_key = False
@@ -349,10 +353,22 @@ class FolderTree(QTreeView):
         self._timer.stop()
         idx = self.currentIndex()
         kind, path = idx.data(KIND), idx.data(PATH)
-        if kind == "favall":
-            self.favorites_chosen.emit(False)
-        elif path:
+        if self._choose_special(idx, False):
+            return
+        if path:
             self.chosen.emit(path, kind == "all")
+
+    def _choose_special(self, idx, enter):
+        kind = idx.data(KIND)
+        if kind == "favall":
+            self.favorites_chosen.emit(enter)
+        elif kind == "albums":
+            self.albums_chosen.emit(enter)
+        elif kind == "playlist":
+            self.playlist_chosen.emit(idx.data(LIST_ID), enter)
+        else:
+            return False
+        return True
 
     def forget_pending(self):
         """Vorgemerktes Laden verwerfen: es wurde inzwischen etwas anderes gewählt."""
@@ -416,9 +432,7 @@ class FolderTree(QTreeView):
         if mods == Qt.NoModifier:
             if key in (Qt.Key_Return, Qt.Key_Enter):
                 self._timer.stop()
-                if cur.data(KIND) == "favall":
-                    self.favorites_chosen.emit(True)
-                elif cur.data(PATH):
+                if not self._choose_special(cur, True) and cur.data(PATH):
                     self.play_requested.emit(cur.data(PATH), cur.data(KIND) == "all")
                 return
             if key == Qt.Key_Backspace:
@@ -450,13 +464,14 @@ class FolderTree(QTreeView):
 
     def _row_above(self, idx):
         above = self.indexAbove(idx)
-        return QModelIndex() if above.data(KIND) == "head" else above
+        while above.data(KIND) == "head":
+            above = self.indexAbove(above)
+        return above
 
     def enter_from(self, direction):
         """Fokus kommt mit ↓ (+1) von oben oder mit ↑ (-1) von unten."""
-        idx = self.folders.index(1, 0)
-        if direction < 0:
-            idx = self.folders.index(self.folders.rowCount() - 1, 0)
+        rows = [r for r in range(self.folders.rowCount()) if self.folders.index(r, 0).data(KIND) != "head"]
+        idx = self.folders.index(rows[0 if direction > 0 else -1], 0) if rows else QModelIndex()
         if idx.isValid():
             self.setFocus()
             self.selectionModel().clear()
@@ -581,10 +596,17 @@ class FolderTree(QTreeView):
         if kind == "dir" and self.folders.check_children(index):
             theme.draw_icon(p, "open" if self.isExpanded(index) else "closed",
                             QRectF(x - 13, cy - 6.5, 13, 13), c["dim"])
-        theme.draw_icon(p, {"fav": "pin", "dir": "folder"}.get(kind, "all"), QRectF(x + 3, cy - 8, 16, 16), c["dim"])
+        theme.draw_icon(p, {"fav": "pin", "dir": "folder", "albums": "heart", "playlist": "playlist"}.get(kind, "all"), QRectF(x + 3, cy - 8, 16, 16), c["dim"])
         p.setPen(theme.color("dim" if kind in ("all", "favall") and not selected else "fg"))
         text = QRectF(x + 25, row.y(), row.right() - x - 35, row.height())
-        p.drawText(text, Qt.AlignVCenter, p.fontMetrics().elidedText(index.data(), Qt.ElideRight, int(text.width())))
+        loved = kind in ("dir", "fav") and self.loved(index.data(PATH))
+        if loved:
+            text.setWidth(text.width() - 18)
+        shown = p.fontMetrics().elidedText(index.data(), Qt.ElideRight, int(text.width()))
+        p.drawText(text, Qt.AlignVCenter, shown)
+        if loved:
+            theme.draw_icon(p, "heart_on", QRectF(text.x() + p.fontMetrics().horizontalAdvance(shown) + 5, cy - 6, 12, 12),
+                            c["acc"])
         p.restore()
 
 
@@ -595,6 +617,7 @@ class FavoriteList(FolderTree):
 
     def __init__(self, parent=None):
         self.favorites = []
+        self.server, self.playlists = False, []  # Lieblingsalben und Playlists gibt es nur mit Musikserver
         super().__init__(parent)
         self.setAccessibleName("Favoriten")
 
@@ -602,21 +625,52 @@ class FavoriteList(FolderTree):
         self._hover = QModelIndex()
         self.folders.forget()
         root = self.folders.invisibleRootItem()
-        root.appendRow(make_item("Favoriten", "head"))
+        if self.favorites:
+            root.appendRow(make_item("Favoriten", "head"))
         for path in self.favorites:
             root.appendRow(make_item(display_name(path), "fav", path))
         if len(self.favorites) > 1:
             root.appendRow(make_item("Alle Favoriten", "favall"))
-        rows = root.rowCount() - 1
-        self.setVisible(rows > 0)
-        self.setFixedHeight(27 + min(rows, 8) * ROW_H + 4)
+        if self.server:
+            root.appendRow(make_item("Lieblingsalben", "albums"))
+        if self.playlists:
+            root.appendRow(make_item("Playlists", "head"))
+        for p in self.playlists:
+            item = make_item(p.name, "playlist")
+            item.setData(p.id, LIST_ID)
+            item.setToolTip(f"{p.name}: {p.count} Titel")
+            root.appendRow(item)
+        self.setVisible(root.rowCount() > 0)
+        heads = bool(self.favorites) + bool(self.playlists)
+        self.setFixedHeight(min(heads * 27 + (root.rowCount() - heads) * ROW_H + 4, 11 * ROW_H))
 
     def set_favorites(self, paths):
         self.favorites = list(dict.fromkeys(p for p in paths if isinstance(p, str) and p))
         self.refresh()
 
+    def set_server(self, on, playlists):
+        if (on, playlists) != (self.server, self.playlists):
+            self.server, self.playlists = on, playlists
+            self.refresh()
+
+    def refresh(self):
+        cur, scroll = self.currentIndex(), self.verticalScrollBar().value()
+        kind, list_id, selected = cur.data(KIND), cur.data(LIST_ID), self.selectionModel().hasSelection()
+        super().refresh()
+        if selected and kind in ("favall", "albums", "playlist"):
+            self.select_kind(kind, list_id)
+        self.verticalScrollBar().setValue(scroll)
+
+    def select_kind(self, kind, list_id=None):
+        """Eintrag ohne Pfad markieren, ohne ihn zu laden."""
+        for i in range(self.folders.rowCount()):
+            idx = self.folders.index(i, 0)
+            if idx.data(KIND) == kind and idx.data(LIST_ID) == list_id:
+                self._select_quietly(idx)
+                self.scrollTo(idx)
+
     def index_of(self, path):
-        for i in range(1, self.folders.rowCount()):
+        for i in range(self.folders.rowCount()):
             idx = self.folders.index(i, 0)
             if idx.data(PATH) and same_path(idx.data(PATH), path):
                 return idx

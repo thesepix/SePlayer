@@ -1,15 +1,23 @@
-"""Verbindet den Player mit seplayer.gonic: wann gemeldet wird und wie ein Angebot abgespielt wird."""
+"""Verbindet die Oberfläche mit seplayer.gonic: wann gemeldet wird, wie ein Angebot abgespielt wird,
+Lieblingsalben und Playlists."""
+import os
 import threading
+import time
 
 from PySide6.QtCore import QObject, QTimer, Signal
 
 from seplayer import gonic
 from seplayer import tags as taglib
 
+LISTS_EVERY = 20  # Sekunden: öfter fragt das Zurückkehren ins Fenster nicht nach
+
 
 class GonicLink(QObject):
     offer_changed = Signal(object)          # gonic.Offer oder None
     continued = Signal(str)                 # angenommen: dieser Titel spielt jetzt
+    lists_changed = Signal()                # Lieblingsalben oder Playlists neu (auch leer: ausgeschaltet)
+    failed = Signal(str)                    # etwas, das der Nutzer wollte, ging nicht
+    _answer = Signal(object, object, object, object, bool)  # Sync, was dann, Ergebnis, Fehler, leise?
     _found = Signal(object, object)         # aus dem Hintergrund: Sync, Angebot
     _loaded = Signal(object, object)        # aus dem Hintergrund: Angebot, Titel
 
@@ -18,6 +26,10 @@ class GonicLink(QObject):
         self.player, self.sync, self.offer = player, None, None
         self._ended = False      # Queue zu Ende: das Stoppen danach ist keine Pause
         self._accepting = None
+        self.albums, self.playlists = [], []
+        self._by_path = {}       # Ordner -> Album
+        self._lists_at, self._lists_ok = None, False  # zuletzt gefragt / schon einmal geklappt
+        self._answer.connect(self._on_answer)
         self._soon = QTimer(self, singleShot=True, interval=700)  # schnelles Weiterklicken = eine Meldung
         self._soon.timeout.connect(self._report)
         self._tick = QTimer(self, interval=30000)
@@ -42,6 +54,8 @@ class GonicLink(QObject):
             else:
                 sync.check()
             self._tick.start()
+            self.lists_changed.emit()
+            self.refresh_lists(now=True)
 
     def close(self, timeout=2.0):
         self._tick.stop()
@@ -50,6 +64,8 @@ class GonicLink(QObject):
         if sync:
             self._report(sync)
             sync.stop(timeout)
+            self._set_lists([], [])
+            self._lists_at, self._lists_ok = None, False
         self._set_offer(None)
 
     # --- Melden ---
@@ -63,6 +79,8 @@ class GonicLink(QObject):
     def _on_tick(self):
         if self.sync and self.sync.needs_check():
             self.sync.check()
+        if not self._lists_ok:  # Server war weg
+            self.refresh_lists()
         if self.player.is_playing():
             self._report()
 
@@ -93,6 +111,7 @@ class GonicLink(QObject):
     def window_activated(self):
         if self.sync and not self.player.is_playing():
             self.sync.check()
+        self.refresh_lists()
 
     def _on_found(self, sync, offer):
         if sync is self.sync:
@@ -121,3 +140,59 @@ class GonicLink(QObject):
             self.player.play_queue(tracks, offer.index, start=offer.position)
             self.player.user_played.emit()
             self.continued.emit(tracks[offer.index]["path"])
+
+    # --- Lieblingsalben und Playlists ---
+    def run(self, work, then, changes=False, quiet=False):
+        """`work(shelf)` im Hintergrund, danach hier `then(Ergebnis)`; Fehler meldet `failed`."""
+        sync = self.sync
+        if sync:
+            sync.submit(lambda: work(sync.shelf), lambda result, error: self._answer.emit(sync, then, result, error, quiet),
+                        changes)
+
+    def _on_answer(self, sync, then, result, error, quiet):
+        if sync is not self.sync:
+            return  # inzwischen ausgeschaltet oder anderer Server
+        if error is None:
+            then(result)
+        elif not quiet:
+            self.failed.emit(str(error))
+
+    def refresh_lists(self, now=False):
+        """Im Hintergrund nachsehen, was am Handy geändert wurde."""
+        if self.sync and (now or self._lists_at is None or time.monotonic() - self._lists_at > LISTS_EVERY):
+            self._lists_at = time.monotonic()
+            self.run(lambda shelf: (shelf.albums(), shelf.playlists()), lambda r: self._set_lists(*r), quiet=True)
+
+    def _set_lists(self, albums, playlists):
+        self._lists_ok = True
+        if (albums, playlists) != (self.albums, self.playlists):
+            self.albums, self.playlists = albums, playlists
+            self._by_path = {os.path.normcase(a.path): a for a in albums if a.path}
+        self.lists_changed.emit()
+
+    def loved(self, path):
+        """Das Lieblingsalbum zu diesem Ordner oder None."""
+        return self._by_path.get(os.path.normcase(os.path.normpath(path))) if path else None
+
+    def love(self, path, on, then):
+        def done(albums):
+            self._set_lists(albums, self.playlists)
+            then()
+        self.run(lambda shelf: shelf.star(path, on), done, changes=True)
+
+    def unlove(self, album, then):
+        def done(albums):
+            self._set_lists(albums, self.playlists)
+            then()
+        self.run(lambda shelf: shelf.unstar_id(album.id), done, changes=True)
+
+    def change_playlist(self, work, then):
+        """`work(shelf)` ändert eine Playlist; die Liste der Playlists wird danach neu gelesen."""
+        def both(shelf):
+            result = work(shelf)
+            return result, shelf.playlists()
+
+        def done(answer):
+            self._set_lists(self.albums, answer[1])
+            then(answer[0])
+        self.run(both, done, changes=True)

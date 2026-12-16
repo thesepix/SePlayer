@@ -20,7 +20,7 @@ try:
     from PySide6.QtCore import SIGNAL, QEvent, QPoint, Qt
     from PySide6.QtTest import QTest
     from PySide6.QtWidgets import QApplication, QMessageBox
-    from seplayer_qt import dialogs, models, watch, window
+    from seplayer_qt import albums, dialogs, models, watch, window
     from seplayer_qt.library import PATH
     from seplayer_qt.models import COLUMN_IDS, RATING_COL, TITLE_COL
     from seplayer_qt.stars import STAR_GAP, STAR_SIZE, stars_rect
@@ -1005,6 +1005,117 @@ class TestGonic(QtCase):
             self.assertTrue(self.win.player.is_playing())
             self.win.close()
         self.assertEqual((self.server.log, self.warnings), ([], []))
+
+    def menu(self, widget, pos, show):
+        """Rechtsklick-Menü öffnen: {Text: Aktion}, Untermenüs als „Menü/Eintrag“."""
+        show(pos)
+        m = QApplication.activePopupWidget()
+        self.assertIsNotNone(m)
+        out = {}
+        for a in m.actions():
+            out[a.text()] = a
+            for b in a.menu().actions() if a.menu() else []:
+                out[f"{a.text()}/{b.text()}"] = b
+        m.hide()
+        return out
+
+    def list_menu(self, row=0):
+        return self.menu(self.table, self.table.visualRect(self.win.proxy.index(row, TITLE_COL)).center(), self.win._table_menu)
+
+    def side(self):
+        m = self.win.favs.folders
+        return [m.index(r, 0).data() for r in range(m.rowCount())]
+
+    def test_love_album_and_play_it_from_the_view(self):
+        self.start("Aaron")
+        heart = self.win.top.heart_btn
+        self.wait(lambda: not heart.isHidden())
+        self.assertEqual(self.side(), ["Lieblingsalben"])
+        heart.click()
+        self.wait(lambda: self.server.stars)
+        self.wait(lambda: heart.name == "heart_on")
+        self.assertTrue(self.tree.loved(self.path("Aaron")))
+        self.server.stars.append(self.server.dirs["AK1200"])  # inzwischen am Handy
+        self.win.favs.setCurrentIndex(self.win.favs.folders.index(0, 0))
+        self.wait(lambda: self.win.albums.count() == 2)
+        self.assertTrue(self.win.albums.isVisible())
+        self.assertIn("2 Lieblingsalben", self.win.foot.text())
+        self.assertTrue(heart.isHidden())
+        self.assertEqual(self.win.albums.item(0).data(albums.ALBUM).path, self.path("AK1200"))
+        self.win.search.setText("aaron")
+        self.assertEqual(self.win.albums.visible_count(), 1)
+        self.win.search.clear()
+        self.win.albums.take_focus()
+        self.key(Qt.Key_Return, self.win.albums)
+        self.wait(self.playing)
+        self.assertEqual(self.playing(), self.path("AK1200", "01 - Alpha.wav"))
+        self.assertTrue(self.table.isVisible())
+        self.assertEqual(self.current(), "AK1200")
+        self.win._unlove(self.win.link.loved(self.path("AK1200")))
+        self.wait(lambda: len(self.server.stars) == 1)
+
+    def test_playlist_from_creation_to_deletion(self):
+        self.start("Aaron")
+        self.table.sortByColumn(TITLE_COL, Qt.DescendingOrder)
+        self.table.selectAll()
+        with mock.patch.object(window.QInputDialog, "getText", return_value=("Mix", True)):
+            self.list_menu()["Zu Playlist hinzufügen (2 Dateien)/Neue Playlist …"].trigger()
+            self.wait(lambda: "Mix" in self.side())
+        self.assertIn("2 Titel zu „Mix“", self.win.foot.text())
+        self.go("AK1200")
+        self.table.select_only(1)
+        self.list_menu(1)["Zu Playlist hinzufügen/Mix"].trigger()
+        self.wait(lambda: len(self.server.lists["pl-1"][1]) == 3)
+        self.settle(50)
+        favs = self.win.favs
+        self.assertEqual(self.side(), ["Lieblingsalben", "Playlists", "Mix"])
+        favs.setCurrentIndex(favs.folders.index(2, 0))
+        self.wait(lambda: self.win._playlist and not self.win._loader)
+        expected = [self.BETA, self.ALPHA, "AK1200/01 - Alpha.wav"]  # eigene Reihenfolge, nicht sortiert
+        self.assertEqual([os.path.relpath(t["path"], self.base).replace(os.sep, "/") for t in self.win._visible_tracks()],
+                         expected)
+        self.win.play_row(1)
+        self.wait(lambda: self.current_is(self.ALPHA))
+        self.assertEqual(len(self.server.queue["ids"]), 3)
+        self.table.select_only(0)
+        self.list_menu()["Aus Playlist entfernen"].trigger()
+        self.wait(lambda: self.win.proxy.rowCount() == 2)
+        self.assertEqual(self.server.lists["pl-1"][1], [self.server.id(p) for p in expected[1:]])
+        self.assertEqual(self.playing(), self.path("Aaron", "01 - Alpha.wav"))
+        self.go("Aaron")  # Ordner wieder sortiert wie vorher
+        self.assertEqual([t["title"] for t in self.win._visible_tracks()], ["Beta", "Alpha"])
+        with mock.patch.object(QMessageBox, "question", return_value=QMessageBox.Yes):
+            self.win._delete_playlist(self.win.link.playlists[0])
+            self.wait(lambda: self.side() == ["Lieblingsalben"])
+
+    def test_whole_folder_to_playlist_and_failures_are_told(self):
+        self.server.lists["pl-1"] = ["Mix", [], USER]
+        self.start("Aaron")
+        self.wait(lambda: "Mix" in self.side())
+        pos = self.tree.visualRect(self.tree.currentIndex()).center()
+        self.menu(self.tree, pos, lambda p: self.win._tree_menu(self.tree, p))["Zu Playlist hinzufügen/Mix"].trigger()
+        self.wait(lambda: len(self.server.lists["pl-1"][1]) == 2)
+        self.win._love(self.path("zebra"), True)  # kennt der Server nicht
+        self.wait(lambda: self.warnings)
+        self.assertIn("nicht als Album", self.warnings[0])
+        self.assertEqual(self.server.stars, [])
+
+    def test_late_playlist_does_not_replace_newer_choice(self):
+        self.server.lists["pl-1"] = ["Mix", [self.server.id(self.ALPHA)], USER]
+        self.start("Aaron")
+        self.settle(200)
+        self.server.delay = 0.15
+        self.win.show_playlist("pl-1")
+        self.go("AK1200")
+        self.settle(900)
+        self.assertIsNone(self.win._playlist)
+        self.assertEqual(len(self.win.model.tracks), 2)
+
+    def test_without_server_nothing_is_shown(self):
+        self.open("Aaron")
+        self.assertTrue(self.win.top.heart_btn.isHidden())
+        self.assertEqual(self.side(), [])
+        self.assertFalse(any("Playlist" in t or "Lieblings" in t for t in self.list_menu()))
 
     def test_saving_settings_starts_sync_and_says_so(self):
         self.open("Aaron")

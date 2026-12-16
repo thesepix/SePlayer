@@ -15,6 +15,7 @@ class FakeGonic:
         """files: Pfade relativ zum Musikordner, wie der Server sie kennt."""
         self.songs = {f"tr-{i}": f for i, f in enumerate(files, 1)}
         self.dirs, self.bookmarks, self.queue = {}, {}, None
+        self.stars, self.lists = [], {}  # Album-IDs; Playlist-ID -> [Name, Titel-IDs, Besitzer]
         for path in files:
             parts = path.split("/")[:-1]
             for n in range(1, len(parts) + 1):
@@ -86,7 +87,35 @@ class FakeGonic:
         if name == "getBookmarks":
             return {"bookmarks": {"bookmark": [{"entry": self._child(s), "comment": c, "position": p}
                                                for s, (p, c) in self.bookmarks.items()]}}
-        if name == "createBookmark":
+        if name == "getStarred2":
+            names = {i: d for d, i in self.dirs.items()}
+            return {"starred2": {"album": [{"id": i, "name": "Album " + names[i].rsplit("/", 1)[-1], "displayArtist": "Band"}
+                                           for i in reversed(self.stars)]}}
+        if name in ("getPlaylists", "getPlaylist"):
+            def shown(key, entries):
+                title, songs, owner = self.lists[key]
+                out = {"id": key, "name": title, "owner": owner, "songCount": len(songs)}
+                # wie gonic: verschwundene Dateien zählen in der Übersicht mit, fehlen aber in den Einträgen
+                return {**out, "entry": [self._child(s) for s in songs if s in self.songs]} if entries else out
+            if name == "getPlaylists":
+                return {"playlists": {"playlist": [shown(k, False) for k in self.lists]}}
+            return {"playlist": shown(one("id"), True)} if one("id") in self.lists else error(70, "playlist not found")
+        if any(s not in self.songs for k in ("songId", "songIdToAdd") for s in params.get(k, [])):
+            return error(70, "couldn't find a track with that id")
+        if name == "star":
+            self.stars.append(one("albumId"))
+        elif name == "unstar":
+            self.stars = [s for s in self.stars if s != one("albumId")]
+        elif name == "createPlaylist":
+            self.lists[f"pl-{len(self.lists) + 1}"] = [one("name"), params.get("songId", []), USER]
+        elif name == "deletePlaylist":
+            del self.lists[one("id")]
+        elif name == "updatePlaylist":
+            entry = self.lists[one("playlistId")]
+            entry[0] = params.get("name", [entry[0]])[0]
+            gone = {int(i) for i in params.get("songIndexToRemove", [])}
+            entry[1] = [s for i, s in enumerate(entry[1]) if i not in gone] + params.get("songIdToAdd", [])
+        elif name == "createBookmark":
             self.bookmarks[one("id")] = (int(one("position")), params.get("comment", [""])[0])
         elif name == "deleteBookmark":
             self.bookmarks.pop(one("id"), None)

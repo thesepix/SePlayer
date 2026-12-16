@@ -28,9 +28,9 @@ Eigener Zustand in `state_qt.json`. Beim ersten Start werden Favoriten, Ordner u
 - Windows malt beim Aktivieren/Verschieben seine eigene Titelleiste über die obere Zeile; `MainWindow.nativeEvent`
   fängt diese Malaufträge ab.
 
-## Weiterhören mit gonic (Branch `wip/gonic`)
+## Musikserver gonic: Weiterhören, Lieblingsalben, Playlists (Branch `wip/gonic`)
 
-Einstellungen → „Weiterhören mit gonic“, standardmäßig aus. Logik in `seplayer/gonic.py` (nur Standardbibliothek, ein
+Einstellungen → „Musikserver gonic“, standardmäßig aus. Logik in `seplayer/gonic.py` (nur Standardbibliothek, ein
 Hintergrund-Thread), Anbindung an den Player in `seplayer_qt/gonic_link.py`, Leiste `OfferBar` unter der Liste.
 
 - Zugang in `gonic.json` im Konfig-Verzeichnis: nur Salt+Token, nie das Passwort. Das Paar genügt aber zum Anmelden.
@@ -42,7 +42,13 @@ Hintergrund-Thread), Anbindung an den Player in `seplayer_qt/gonic_link.py`, Lei
   selbst abspielt. Pausiert wird vor dem Melden nachgesehen, ob ein anderes Gerät inzwischen weitergespielt hat.
 - Zuordnung nur über den Pfad unterhalb des Musikordners; mehrdeutig oder unbekannt = überspringen. Dateien direkt im
   Musikordner führt `getIndexes` nicht auf.
-- Noch offen: Lieblingsalben (star/unstar), Playlists.
+- Lieblingsalben und Playlists liegen nur am Server (`gonic.Shelf`, Aufrufe im selben Hintergrund-Thread über `Sync.submit`).
+  Neu gelesen wird beim Start, beim Zurückkehren ins Fenster (höchstens alle 20 s), bei F5 und nach eigenen Änderungen.
+- Ein Album ist für gonic genau ein Ordner mit Titeln: Das Herz schickt die Ordner-ID als `albumId`. Getrennt von den
+  Ordner-Favoriten, die nur in SePlayer existieren. Ansicht mit Covern in `seplayer_qt/albums.py`.
+- `updatePlaylist` entfernt nach Nummer. Vorher wird neu gelesen: hat sich die Playlist geändert oder zählt der Server
+  Einträge mit, deren Datei er nicht mehr findet, wird nicht entfernt, sonst träfe es falsche Titel.
+- Noch offen: Titel in einer Playlist umsortieren. Bewertungen gleicht SePlayer bewusst nicht mit gonic ab.
 
 ## Offen
 - Test durch den Nutzer unter Windows; macOS und Linux bisher nur automatisch getestet, nie von Hand.

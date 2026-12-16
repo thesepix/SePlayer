@@ -237,6 +237,9 @@ class TrackView(QAbstractTableModel):
     def tracks(self):
         return [self.source.tracks[i] for i in self._order]
 
+    def source_row(self, row):
+        return self._order[row]
+
     def row_of_source(self, source_row):
         if self._back is None:
             self._back = {s: r for r, s in enumerate(self._order)}
@@ -372,11 +375,14 @@ class FolderLoader(QRunnable):
         self.dirs = {}  # besuchte Ordner -> Änderungszeit
         self.signals = _LoaderSignals()
 
-    def run(self):
+    def _files(self):
         files = []
         for path in self.paths:
             files += scan_folder(path, self.recursive, lambda: self.cancelled, self.dirs)
-        files = list(dict.fromkeys(files))  # Favoriten können ineinander liegen
+        return list(dict.fromkeys(files))  # Favoriten können ineinander liegen
+
+    def run(self):
+        files = self._files()
         if len(files) <= self.FIRST:
             tracks = []
             for f in files:
@@ -400,8 +406,16 @@ class FolderLoader(QRunnable):
         return None if self.cancelled else taglib.read_metadata(path)
 
 
-def load_async(paths, recursive, on_batch, on_finished):
-    loader = FolderLoader(paths, recursive)
+class FileLoader(FolderLoader):
+    """Bestimmte Dateien in fester Reihenfolge (Playlist); dieselbe Datei darf mehrmals vorkommen."""
+
+    def _files(self):
+        return list(self.paths)
+
+
+def load_async(paths, recursive, on_batch, on_finished, files=False):
+    """`files`: `paths` sind Dateien statt Ordner."""
+    loader = FileLoader(paths, recursive) if files else FolderLoader(paths, recursive)
     loader.signals.batch.connect(on_batch)
     loader.signals.finished.connect(on_finished)
     QThreadPool.globalInstance().start(loader)
