@@ -49,6 +49,9 @@ Hintergrund-Thread), Anbindung an den Player in `seplayer_qt/gonic_link.py`, Lei
 - `updatePlaylist` entfernt nach Nummer. Vorher wird neu gelesen: hat sich die Playlist geändert oder zählt der Server
   Einträge mit, deren Datei er nicht mehr findet, wird nicht entfernt, sonst träfe es falsche Titel.
 - Herz: oben neben der Suche (angezeigter Ordner), auf dem Cover und per Doppelklick darauf (Ordner des Titels im Cover).
+- Wiedergabe-Knopf auf jedem Cover der Album-Ansicht: spielt/pausiert, die Ansicht bleibt. Doppelklick öffnet das Album.
+- Tempus 4.34 (Quellcode gelesen): Lieblingsalben stehen auf der Startseite unter „★ Starred albums“ und werden dort nur
+  einmal je App-Start geladen. Nach dem Start zeigt der Mini-Player 5 s lang ein Lesezeichen, das die Warteschlange lädt.
 - Playlists mit einem Klick: „Sammeln“ (Knopf oben, Strg+P) zeigt in jeder Zeile Plus/Häkchen für die gewählte Playlist;
   das Plus beim laufenden Titel öffnet alle Playlists mit Häkchen. Häkchen wechseln sofort (`GonicLink.mark`), bis
   alle Änderungen beantwortet sind, dann gilt der Stand vom Server.

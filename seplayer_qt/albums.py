@@ -1,16 +1,19 @@
-"""Ansicht „Lieblingsalben“: Cover als Kacheln, Doppelklick oder Enter spielt das Album."""
+"""Ansicht „Lieblingsalben“: Cover als Kacheln. Der Knopf auf dem Cover spielt das Album, ohne die Ansicht
+zu verlassen; Doppelklick oder Enter öffnet und spielt es."""
 import os
 
 from PySide6.QtCore import QObject, QRect, QRectF, QRunnable, QSize, Qt, QThreadPool, Signal
-from PySide6.QtGui import QFont, QImage, QPainter, QPainterPath
+from PySide6.QtGui import QColor, QFont, QImage, QPainter, QPainterPath
 from PySide6.QtWidgets import QAbstractItemView, QListWidget, QListWidgetItem, QStyledItemDelegate
 
 from seplayer import tags as taglib
 
 from . import theme
+from .library import same_path
 from .models import scan_folder
 
 COVER, PAD, TEXT_H = 152, 12, 42
+BUTTON = 40
 ALBUM = Qt.UserRole + 1
 
 
@@ -38,6 +41,12 @@ class _Covers(QRunnable):
                     image = image.scaled(self.size, self.size, Qt.KeepAspectRatio, Qt.SmoothTransformation)
                     break
             self.signals.loaded.emit(path, image)
+
+
+def button_rect(rect):
+    """Platz des Wiedergabe-Knopfs in einer Kachel: unten rechts auf dem Cover."""
+    end = PAD + COVER - BUTTON - 7
+    return QRectF(rect.x() + end, rect.y() + end, BUTTON, BUTTON)
 
 
 class _Delegate(QStyledItemDelegate):
@@ -72,10 +81,18 @@ class _Delegate(QStyledItemDelegate):
             p.setClipPath(clip)
             p.drawImage(target, image)
             p.setClipping(False)
+        current = bool(album.path) and album.path == view.playing_path
+        if album.path:
+            button, on = button_rect(r), view.on_button == index.row()
+            p.setPen(Qt.NoPen)
+            p.setBrush(theme.color("acc") if on or current else QColor(0, 0, 0, 150))
+            p.drawEllipse(button)
+            inner = QRectF(button.center().x() - 11, button.center().y() - 11, 22, 22)
+            theme.draw_icon(p, "pause" if current and view.playing else "play", inner, "#ffffff")
         line = QRect(r.x() + PAD, r.y() + PAD + COVER + 6, COVER, 19)
         bold = QFont(p.font())
         bold.setBold(True)
-        for text, font, color in ((album.name, bold, "fg"), (album.artist, p.font(), "dim")):
+        for text, font, color in ((album.name, bold, "acc_sel" if current and selected else "acc" if current else "fg"), (album.artist, p.font(), "dim")):
             p.setFont(font)
             p.setPen(theme.color(color))
             p.drawText(line, Qt.AlignLeft | Qt.AlignVCenter, p.fontMetrics().elidedText(text, Qt.ElideRight, COVER))
@@ -84,13 +101,16 @@ class _Delegate(QStyledItemDelegate):
 
 
 class AlbumView(QListWidget):
-    play = Signal(object)       # gonic.Album
+    play = Signal(object)       # gonic.Album: öffnen und spielen
+    play_here = Signal(object)  # Knopf auf dem Cover: spielen/pausieren, Ansicht bleibt
     focus_tree = Signal()
     toggle_play = Signal()
 
     def __init__(self, parent=None):
         super().__init__(parent)
         self.covers, self.hover, self._job, self._words, self._hint = {}, -1, None, [], ""
+        self.playing_path, self.playing = None, False  # Ordner des laufenden Titels
+        self.on_button, self._pressed = -1, -1         # Zeile, deren Knopf unter der Maus/gedrückt ist
         self.setObjectName("albums")
         self.setItemDelegate(_Delegate(self))
         self.setViewMode(QListWidget.IconMode)
@@ -111,7 +131,7 @@ class AlbumView(QListWidget):
         current = self.current()
         scroll = self.verticalScrollBar().value()
         self.clear()
-        self.hover = -1
+        self.hover = self.on_button = self._pressed = -1
         for album in albums:
             item = QListWidgetItem()
             item.setData(ALBUM, album)
@@ -203,12 +223,49 @@ class AlbumView(QListWidget):
         self.focus_tree.emit()
         return True
 
+    def set_playing(self, path, playing):
+        """`path`: Ordner des laufenden Titels."""
+        path = next((a.path for a in (self.item(i).data(ALBUM) for i in range(self.count()))
+                     if a.path and path and same_path(a.path, path)), None)
+        if (path, playing) != (self.playing_path, self.playing):
+            self.playing_path, self.playing = path, playing
+            self.viewport().update()
+
+    def _button_at(self, pos):
+        index = self.indexAt(pos.toPoint())
+        if index.isValid() and index.data(ALBUM).path and button_rect(self.visualRect(index)).contains(pos):
+            return index.row()
+        return -1
+
+    def mousePressEvent(self, event):
+        self._pressed = self._button_at(event.position()) if event.button() == Qt.LeftButton else -1
+        if self._pressed < 0:
+            super().mousePressEvent(event)
+
+    def mouseReleaseEvent(self, event):
+        pressed, self._pressed = self._pressed, -1
+        if pressed < 0:
+            super().mouseReleaseEvent(event)
+        elif self._button_at(event.position()) == pressed:
+            self.play_here.emit(self.item(pressed).data(ALBUM))
+
+    def mouseDoubleClickEvent(self, event):
+        if self._button_at(event.position()) < 0:  # auf dem Knopf gilt schon der erste Klick
+            super().mouseDoubleClickEvent(event)
+
     def mouseMoveEvent(self, event):
-        super().mouseMoveEvent(event)
+        if self._pressed < 0:
+            super().mouseMoveEvent(event)
+        on = self._button_at(event.position())
+        if on != self.on_button:
+            self.on_button = on
+            self.viewport().setCursor(Qt.PointingHandCursor if on >= 0 else Qt.ArrowCursor)
+            self.viewport().update()
         self._set_hover(self.indexAt(event.position().toPoint()).row())
 
     def leaveEvent(self, event):
         super().leaveEvent(event)
+        self.on_button = -1
         self._set_hover(-1)
 
     def _set_hover(self, row):

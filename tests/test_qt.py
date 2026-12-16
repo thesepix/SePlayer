@@ -1054,6 +1054,40 @@ class TestGonic(QtCase):
         self.win._unlove(self.win.link.loved(self.path("AK1200")))
         self.wait(lambda: len(self.server.stars) == 1)
 
+    def test_play_button_on_cover_keeps_the_view(self):
+        self.server.stars = [self.server.dirs["Aaron"], self.server.dirs["AK1200"]]
+        self.start("Aaron")
+        view = self.win.albums
+        self.wait(lambda: view.count() == 2)
+        self.win.favs.setCurrentIndex(self.win.favs.folders.index(0, 0))
+        self.wait(view.isVisible)
+        row = {view.item(i).data(albums.ALBUM).path: i for i in (0, 1)}
+
+        def press(path, event=QTest.mouseClick):
+            rect = view.visualRect(view.model().index(row[path], 0))
+            event(view.viewport(), Qt.LeftButton, pos=albums.button_rect(rect).center().toPoint())
+        first, second = self.path("Aaron"), self.path("AK1200")
+        press(first)
+        self.wait(lambda: self.playing() and view.playing)
+        self.assertEqual(os.path.dirname(self.playing()), first)
+        self.assertEqual(view.playing_path, first)
+        self.assertEqual(len(self.win.player.queue), 2)
+        self.assertTrue(view.isVisible())
+        press(first)
+        self.wait(lambda: not view.playing)
+        self.assertEqual(view.playing_path, first)
+        press(second)
+        self.wait(lambda: view.playing_path == second)
+        self.assertEqual(self.playing(), self.path("AK1200", "01 - Alpha.wav"))
+        press(second, QTest.mouseDClick)  # öffnet das Album nicht
+        self.settle(100)
+        self.assertTrue(view.isVisible())
+
+    def test_album_order(self):
+        tracks = [dict(title=t, track=n, disc=d) for t, n, d in
+                  (("d", "1/9", "2"), ("c", "10", "1"), ("a", "2", "1"), ("b", "", "2"))]
+        self.assertEqual("".join(t["title"] for t in models.album_order(tracks)), "acdb")
+
     def test_playlist_from_creation_to_deletion(self):
         self.start("Aaron")
         self.table.sortByColumn(TITLE_COL, Qt.DescendingOrder)

@@ -69,6 +69,11 @@ def _sort_key(track, col):
     return _display(track, col).casefold()
 
 
+def album_order(tracks):
+    """Titel eines Albums so, wie sie auf der Platte sind: Disc, Nummer, Titel."""
+    return sorted(tracks, key=lambda t: (_sort_key(t, "disc")[:5], _sort_key(t, "nr")))
+
+
 def _norm(path):
     return os.path.normcase(os.path.normpath(path))
 

@@ -24,7 +24,7 @@ from .albums import AlbumView
 from .dialogs import ConvertDialog, OrganizeDialog, PreferencesDialog, PropertiesDialog, SearchDialog
 from .gonic_link import GonicLink
 from .library import KIND, LIST_ID, PATH, FavoriteList, FolderTree, display_name, same_path
-from .models import COLUMN_IDS, COLUMNS, TrackModel, TrackView, format_time, load_async, scan_folder
+from .models import COLUMN_IDS, COLUMNS, TrackModel, TrackView, album_order, format_time, load_async, scan_folder
 from .player import Player
 from .stars import StarBar
 from .tracklist import TrackTable
@@ -123,6 +123,7 @@ class MainWindow(QMainWindow):
         self._want = 0            # zählt, was der Nutzer ansehen will: späte Antworten des Servers verwerfen
         self._folder_sort = None  # Sortierung der Ordner, solange eine Playlist in ihrer Reihenfolge steht
         self._loader = None
+        self._album_loader = self._album_want = None  # Album, das gleich aus der Cover-Ansicht heraus spielt
         self._then = None         # sobald Titel da sind auszuführen: f(tracks)
         self._growing_queue = None
         self._progress = ""
@@ -417,6 +418,8 @@ class MainWindow(QMainWindow):
         self.table.collect_clicked.connect(self._collect_row)
         self.btn_add.clicked.connect(self._show_add_menu)
         self.albums.play.connect(self._play_album)
+        self.albums.play_here.connect(self._play_album_here)
+        self.player.state_changed.connect(lambda _playing: self._mark_album())
         self.albums.focus_tree.connect(lambda: self._last_nav.setFocus())
         self.albums.toggle_play.connect(self.toggle_play)
         self.albums.customContextMenuRequested.connect(self._album_menu)
@@ -587,6 +590,7 @@ class MainWindow(QMainWindow):
     def _on_lists(self):
         self.favs.set_server(self.link.sync is not None, self.link.playlists)
         self.albums.set_albums(self.link.albums)
+        self._mark_album()
         if self.link.sync is None and (self._playlist or self._albums_shown()):  # gerade ausgeschaltet
             self._clear_list()
         self.tree.viewport().update()
@@ -747,6 +751,30 @@ class MainWindow(QMainWindow):
         self.search.clear()
         self.show_folder(album.path, then=self._play_loaded)
         self.tree.select_path(album.path)
+
+    def _play_album_here(self, album):
+        """Album spielen oder anhalten, ohne die Cover-Ansicht zu verlassen."""
+        if self.player.current and same_path(os.path.dirname(self.player.current["path"]), album.path):
+            self.player.toggle()
+            return
+        tracks, before, want = [], self.player.current, object()
+        self._album_want = want
+
+        def finished(_loader):
+            # inzwischen ein anderes Album angeklickt oder selbst etwas gestartet: das gilt
+            if self._album_want is not want or self.player.current is not before:
+                return
+            self._album_loader = None
+            if tracks:
+                self.player.play_queue(album_order(tracks), 0)
+                self.player.user_played.emit()
+            else:
+                self.message("In diesem Ordner liegen keine Titel mehr")
+        self._album_loader = load_async([album.path], False, lambda _l, new, _total: tracks.extend(new), finished)
+
+    def _mark_album(self):
+        track = self.player.current
+        self.albums.set_playing(os.path.dirname(track["path"]) if track else None, self.player.is_playing())
 
     def _album_menu(self, pos):
         album = self.albums.album_at(pos)
@@ -1340,6 +1368,7 @@ class MainWindow(QMainWindow):
     def _on_track_changed(self, track):
         new = not (self.model.playing_path and same_path(self.model.playing_path, track["path"]))
         self._show_current(track)
+        self._mark_album()
         self._update_collect()
         self.slider.setEnabled(True)
         self.time_total.setText(format_time(track.get("duration") or 0))
@@ -1529,6 +1558,7 @@ class MainWindow(QMainWindow):
         self._save_timer.stop()
         self.watch.stop()
         self.albums.stop()
+        self._album_want = None
         if self._loader:
             self._loader.cancelled = True
         self.hide()  # das Melden an gonic darf kurz dauern
