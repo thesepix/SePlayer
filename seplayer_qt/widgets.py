@@ -235,6 +235,25 @@ class Breadcrumb(QLabel):
         self.setText(f'<span style="white-space:pre">{out}{html.escape(last)}</span>')
 
 
+class Logo(QWidget):
+    """SePlayer-Logo in der oberen Zeile, hell oder dunkel passend zum Design."""
+
+    SIZE = 22
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setFixedSize(self.SIZE + 8, self.SIZE)
+        self.setAttribute(Qt.WA_TransparentForMouseEvents)  # dort lässt sich das Fenster ziehen
+        self._pixmaps = {dark: QPixmap(theme.logo_path(dark)) for dark in (True, False)}
+
+    def paintEvent(self, _event):
+        p = QPainter(self)
+        dpr = self.devicePixelRatioF()
+        px = self._pixmaps[theme.is_dark()].scaledToWidth(round(self.SIZE * dpr), Qt.SmoothTransformation)
+        px.setDevicePixelRatio(dpr)
+        p.drawPixmap(6, 0, px)
+
+
 class TopBar(QFrame):
     """Die eine obere Zeile. Unter Windows/macOS ist sie zugleich die Titelleiste. macOS zeichnet
     seine Ampel selbst (links bleibt Platz), unter Windows stehen rechts eigene Fensterknöpfe;
@@ -262,7 +281,8 @@ class TopBar(QFrame):
         self.search.setMaximumWidth(290)
         self.theme_btn = IconButton("moon", "Hell/Dunkel umschalten")
         self.mini_btn = IconButton("mini", "Mini-Player ein/aus")
-        for w in (self.menu_btn, self.side_btn):
+        self.logo = Logo()
+        for w in (self.logo, self.menu_btn, self.side_btn):
             lay.addWidget(w)
         lay.addSpacing(6)
         lay.addWidget(self.where, 5)

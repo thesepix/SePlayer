@@ -2,19 +2,21 @@
 
 Zustand (Layout, Spalten, Farbschema, letzte Wiedergabe) liegt in state_qt.json."""
 import base64
+import ctypes
 import json
 import os
 import subprocess
 import sys
+from ctypes import wintypes
 
-from PySide6.QtCore import QByteArray, QEvent, Qt, QTimer
+from PySide6.QtCore import QByteArray, QEvent, QPersistentModelIndex, Qt, QTimer
 from PySide6.QtGui import QAction, QActionGroup, QIcon, QKeySequence, QShortcut
 from PySide6.QtWidgets import (QApplication, QFileDialog, QFrame, QHBoxLayout, QLabel, QMainWindow, QMenu,
                                QMessageBox, QSplitter, QSystemTrayIcon, QVBoxLayout, QWidget)
 
 from seplayer import state as statelib
 from seplayer import tags as taglib
-from seplayer.util import resource_path, title_from_filename
+from seplayer.util import title_from_filename
 
 from . import __version__, theme
 from .dialogs import ConvertDialog, OrganizeDialog, PreferencesDialog, PropertiesDialog, SearchDialog
@@ -31,6 +33,13 @@ PLAYBAR_H = 62
 MINI_WIDTH = 720
 TAKE_OVER = ("favorites", "last_folder", "last_track", "last_position", "theme", "volume", "loop_mode",
              "autoload_last", "resume_last")
+
+WM_SETTEXT, WM_SETICON, WM_NCPAINT, WM_NCACTIVATE = 0x0C, 0x80, 0x85, 0x86
+WM_NCUAHDRAWCAPTION, WM_NCUAHDRAWFRAME = 0xAE, 0xAF  # undokumentiert: Titelleiste im Fensterdesign malen
+if sys.platform == "win32":
+    _def_window_proc = ctypes.windll.user32.DefWindowProcW
+    _def_window_proc.argtypes = [wintypes.HWND, wintypes.UINT, ctypes.c_size_t, ctypes.c_ssize_t]
+    _def_window_proc.restype = ctypes.c_ssize_t
 
 
 # ---------- Zustand ----------
@@ -78,6 +87,7 @@ def _number(value, default):
 
 class MainWindow(QMainWindow):
     def __init__(self, app):
+        self._frameless = False
         super().__init__()
         self.app = app
         self.state = load_state()
@@ -90,7 +100,7 @@ class MainWindow(QMainWindow):
                                 | Qt.WindowCloseButtonHint | Qt.ExpandedClientAreaHint | Qt.NoTitleBarBackgroundHint)
             self.setAttribute(Qt.WA_ContentsMarginsRespectsSafeArea, False)
             self._own_title_bar()
-        self._icon = QIcon(resource_path(os.path.join("seplayer", "assets", "icon.png")))
+        self._icon = QIcon(theme.logo_path(theme.taskbar_is_dark()))
         self.setWindowIcon(self._icon)
         self.setWindowTitle(f"SePlayer {__version__}")
         self._folder = None       # angezeigter Ordner (None bei „Alle Favoriten“)
@@ -120,7 +130,7 @@ class MainWindow(QMainWindow):
         Alt+F4, Systemmenü und Minimieren per Taskleiste wie gewohnt gehen."""
         if sys.platform != "win32" or self.app.platformName() != "windows":
             return
-        import ctypes
+        self._frameless = True
         hwnd = ctypes.c_void_p(int(self.winId()))
         self.windowHandle().setFlags(Qt.Window | Qt.CustomizeWindowHint
                                      | Qt.ExpandedClientAreaHint | Qt.NoTitleBarBackgroundHint)
@@ -128,6 +138,23 @@ class MainWindow(QMainWindow):
         style = user32.GetWindowLongW(hwnd, -16)
         user32.SetWindowLongW(hwnd, -16, style | 0x00080000 | 0x00020000 | 0x00010000)  # SYSMENU, MIN-, MAXIMIZEBOX
         user32.SetWindowPos(hwnd, None, 0, 0, 0, 0, 0x37)  # Rahmen neu berechnen
+
+    def nativeEvent(self, kind, message):
+        """Windows malt beim Aktivieren, Verschieben und Umbenennen seine eigene (weiße) Titelleiste
+        über unsere obere Zeile. Diese Malaufträge fangen wir ab."""
+        if sys.platform == "win32" and self._frameless:
+            msg = wintypes.MSG.from_address(int(message))
+            if msg.message == WM_NCACTIVATE:  # lParam -1: aktivieren, ohne den Rahmen zu malen
+                return True, _def_window_proc(msg.hWnd, msg.message, msg.wParam, -1)
+            if msg.message in (WM_NCPAINT, WM_NCUAHDRAWCAPTION, WM_NCUAHDRAWFRAME):
+                return True, 0
+            if msg.message in (WM_SETTEXT, WM_SETICON):  # malt die Titelleiste direkt, ohne Auftrag
+                QTimer.singleShot(0, self._repaint_top)
+        return super().nativeEvent(kind, message)
+
+    def _repaint_top(self):
+        if hasattr(self, "top"):
+            self.top.repaint()
 
     def changeEvent(self, event):
         super().changeEvent(event)
@@ -620,6 +647,12 @@ class MainWindow(QMainWindow):
         m = QMenu(self)
         m.setAttribute(Qt.WA_DeleteOnClose)
         m.addAction("Abspielen", lambda: self.play_row(self.table.selected_rows()[0]))
+        cell = self.table.editable_index(self.table.indexAt(pos))
+        head = self.model.headerData(cell.column(), Qt.Horizontal)
+        edit = m.addAction(f"{head} bearbeiten", lambda c=QPersistentModelIndex(cell): self.table.edit_cell(
+            self.proxy.index(c.row(), c.column())))
+        edit.setShortcut(QKeySequence("F2"))
+        edit.setShortcutContext(Qt.WidgetShortcut)
         rate = m.addMenu("Bewertung" + n)
         for stars in range(5, -1, -1):
             a = rate.addAction("★" * stars or "Keine", lambda s=stars: self.rate_selection(s))
@@ -893,6 +926,7 @@ class MainWindow(QMainWindow):
             if maximized:
                 self.showMaximized()
             self.top.mini_btn.set_icon("mini", active=False)
+            self.table.setFocus()  # sonst landet der Cursor im Suchfeld
         self._update_view()
 
     def _open_preferences(self):
@@ -911,7 +945,7 @@ class MainWindow(QMainWindow):
                 ("Enter", "Ordner oder Titel abspielen"), ("Rücktaste", "eine Ebene höher"),
                 ("Tab", "zwischen Baum und Liste wechseln"), ("Leertaste", "Wiedergabe/Pause"),
                 (f"{ctrl} + ← / →", "voriger/nächster Titel"), (f"{ctrl} + 1 … 5, 0", "markierte Titel bewerten, 0 entfernt"),
-                ("F2", "Feld in der Liste bearbeiten"), (f"{ctrl} + F", "in der Liste suchen"),
+                ("F2", "angeklicktes Feld in der Liste bearbeiten (auch per Rechtsklick)"), (f"{ctrl} + F", "in der Liste suchen"),
                 (f"{ctrl} + Umschalt + F", "überall suchen"), ("Buchstaben", "zum passenden Ordner/Titel springen"),
                 (f"{ctrl} + B / {ctrl} + M", "Seitenleiste / Mini-Player"), ("F5", "neu einlesen")]
         QMessageBox.about(self, "Tastenkürzel", "<table cellpadding=4>" + "".join(

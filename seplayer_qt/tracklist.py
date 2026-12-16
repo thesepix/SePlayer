@@ -7,7 +7,7 @@ from PySide6.QtWidgets import (QAbstractItemView, QApplication, QHeaderView, QLi
                                QStyledItemDelegate, QTableView)
 
 from . import theme
-from .models import COLUMN_IDS, COLUMNS, DEFAULT_VISIBLE, RATING_COL, RIGHT_ALIGNED, TITLE_COL
+from .models import COLUMN_IDS, COLUMNS, DEFAULT_VISIBLE, EDITABLE, RATING_COL, RIGHT_ALIGNED, TITLE_COL
 from .stars import paint_stars, stars_from_x, stars_rect
 
 ROW_H = 26
@@ -111,8 +111,8 @@ class TrackTable(QTableView):
         self.setItemDelegate(RowDelegate(self))
         self.setSelectionBehavior(QAbstractItemView.SelectRows)
         self.setSelectionMode(QAbstractItemView.ExtendedSelection)
-        # Klick auf eine schon markierte Zelle oder F2 bearbeitet sie (wie bisher)
-        self.setEditTriggers(QAbstractItemView.SelectedClicked)
+        # Klicken wählt nur aus. Bearbeitet wird ausdrücklich: F2 oder Rechtsklick (edit_cell)
+        self.setEditTriggers(QAbstractItemView.NoEditTriggers)
         self.setShowGrid(False)
         self.setWordWrap(False)
         self.setTabKeyNavigation(False)
@@ -203,6 +203,19 @@ class TrackTable(QTableView):
         self.selectionModel().setCurrentIndex(idx, QItemSelectionModel.ClearAndSelect | QItemSelectionModel.Rows)
         self.scrollTo(idx)
 
+    def edit_cell(self, index):
+        """Zelle bearbeiten; in nicht änderbaren Spalten (Dauer, Pfad …) den Titel der Zeile."""
+        if index.isValid():
+            index = self.editable_index(index)
+            self.scrollTo(index)
+            self.selectionModel().setCurrentIndex(index, QItemSelectionModel.NoUpdate)
+            self.edit(index)
+
+    def editable_index(self, index):
+        if COLUMN_IDS[index.column()] in EDITABLE and not self.isColumnHidden(index.column()):
+            return index
+        return index.siblingAtColumn(TITLE_COL)
+
     def take_focus(self):
         self.setFocus()
         if not self.selected_rows() and self.model().rowCount():
@@ -213,7 +226,7 @@ class TrackTable(QTableView):
         key, mods = event.key(), event.modifiers() & ~Qt.KeypadModifier
         if self.state() != QAbstractItemView.EditingState and mods == Qt.NoModifier:
             if key == Qt.Key_F2:  # selbst behandelt: unter macOS kennt Qt F2 nicht als Bearbeiten-Taste
-                self.edit(self.currentIndex())
+                self.edit_cell(self.currentIndex())
                 return
             if key in (Qt.Key_Return, Qt.Key_Enter):
                 rows = self.selected_rows()
@@ -319,7 +332,7 @@ class TrackTable(QTableView):
         self._clear_timer.stop()
         idx = self.indexAt(event.position().toPoint())
         if idx.column() != RATING_COL:
-            super().mouseDoubleClickEvent(event)  # bricht auch ein vorgemerktes Bearbeiten ab
+            super().mouseDoubleClickEvent(event)
         if idx.isValid():
             self.play_row.emit(idx.row())
 

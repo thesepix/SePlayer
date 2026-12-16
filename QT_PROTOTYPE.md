@@ -14,6 +14,10 @@ Eigener Zustand in `state_qt.json`. Beim ersten Start werden Favoriten, Ordner u
 - Große Ordner laden in Portionen, Konvertieren und Suchen laufen im Hintergrund.
 - Systemordner und versteckte Ordner (`$…`, `.…`) erscheinen nicht im Baum.
 
+- Klicken in der Liste wählt nur aus; bearbeitet wird mit F2 oder Rechtsklick (Nutzerwunsch).
+- Windows malt beim Aktivieren/Verschieben seine eigene Titelleiste über die obere Zeile; `MainWindow.nativeEvent`
+  fängt diese Malaufträge ab.
+
 ## Offen
 - Test durch den Nutzer unter Windows; macOS und Linux bisher nur automatisch getestet, nie von Hand.
 - Release-Build (`build.yml`) baut weiterhin die tkinter-Version.

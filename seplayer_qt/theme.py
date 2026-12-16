@@ -1,9 +1,12 @@
 """Farben, Icons und Stylesheet der Qt-Oberfläche (hell/dunkel) — eine Quelle für alle Widgets."""
+import os
 import sys
 
 from PySide6.QtCore import QByteArray, QLibraryInfo, QRectF, Qt, QTranslator
 from PySide6.QtGui import QColor, QFont, QPainter, QPalette, QPixmap
 from PySide6.QtSvg import QSvgRenderer
+
+from seplayer.util import resource_path
 
 DARK = {
     "bg": "#1b1c1e", "side": "#232427", "bar": "#26282b", "line": "#34363a", "fg": "#e6e7e9",
@@ -137,6 +140,28 @@ QScrollBar::add-line, QScrollBar::sub-line {{ width: 0; height: 0; }}
 QScrollBar::add-page, QScrollBar::sub-page {{ background: transparent; }}
 QAbstractScrollArea::corner {{ background: transparent; }}
 """
+
+
+def is_dark():
+    return colors.get("bg") == DARK["bg"]
+
+
+def logo_path(dark):
+    """Weißes Logo für dunklen Grund, schwarzes für hellen."""
+    return resource_path(os.path.join("seplayer", "assets", "icon_dark.png" if dark else "icon.png"))
+
+
+def taskbar_is_dark():
+    """Die Windows-Taskleiste hat ihr eigenes Hell/Dunkel, unabhängig vom Design im SePlayer."""
+    if sys.platform != "win32":
+        return is_dark()
+    import winreg
+    try:
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER,
+                            r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize") as key:
+            return not winreg.QueryValueEx(key, "SystemUsesLightTheme")[0]
+    except OSError:
+        return False
 
 
 def install_translation(app):

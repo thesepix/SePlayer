@@ -364,6 +364,28 @@ class TestList(QtCase):
         self.assertNotEqual(self.table.state(), self.table.State.EditingState)
         self.assertIsNotNone(self.playing())
 
+    def test_clicking_never_opens_an_editor(self):
+        self.open("Aaron")
+        vp = self.table.viewport()
+        for row in (0, 0, 1, 1, 0):
+            QTest.mouseClick(vp, Qt.LeftButton, pos=self.table.visualRect(self.win.proxy.index(row, TITLE_COL)).center())
+            self.settle(QApplication.doubleClickInterval() + 100)
+            self.assertNotEqual(self.table.state(), self.table.State.EditingState)
+            self.assertEqual(self.table.selected_rows(), [row])
+
+    def test_f2_edits_clicked_column_or_title(self):
+        self.open("Aaron")
+        self.table.setFocus()
+        for col, expected in (("artist", "Band"), ("duration", "Beta")):
+            idx = self.win.proxy.index(1, COLUMN_IDS.index(col))
+            QTest.mouseClick(self.table.viewport(), Qt.LeftButton, pos=self.table.visualRect(idx).center())
+            self.key(Qt.Key_F2, self.table)
+            editor = self.table.findChild(dialogs.QLineEdit, "cell")
+            self.assertEqual(editor.text(), expected)
+            self.assertEqual(self.table.selected_rows(), [1])
+            self.key(Qt.Key_Escape, editor)
+            self.app.sendPostedEvents(None, QEvent.DeferredDelete)
+
     def test_edit_cell_writes_tag(self):
         self.open("Aaron")
         self.table.setFocus()
