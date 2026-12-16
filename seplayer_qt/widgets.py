@@ -17,7 +17,6 @@ class IconButton(QAbstractButton):
         super().__init__(parent)
         self.name = name
         self.round = round_
-        self.tint = "acc"
         self.icon_size = 18
         self.active = False  # in Akzentfarbe (eingeschaltet)
         self.setFixedSize(QSize(*size))
@@ -51,7 +50,7 @@ class IconButton(QAbstractButton):
                 p.setPen(Qt.NoPen)
                 p.setBrush(theme.color("line" if self.isDown() else "hover"))
                 p.drawRoundedRect(r, 5, 5)
-            fg, size = c[self.tint] if self.active else c["fg"] if hover else c["dim"], self.icon_size
+            fg, size = c["acc"] if self.active else c["fg"] if hover else c["dim"], self.icon_size
         theme.draw_icon(p, self.name, QRectF(r.center().x() - size / 2, r.center().y() - size / 2, size, size), fg)
 
 
@@ -439,9 +438,6 @@ class TopBar(QFrame):
         self.collect_btn = IconButton("playlist_add", "Titel für eine Playlist sammeln (Strg+P)")
         self.collect_btn.icon_size = 21
         self.collect_btn.hide()
-        self.heart_btn = IconButton("heart", "")
-        self.heart_btn.tint, self.heart_btn.icon_size = "heart", 22
-        self.heart_btn.hide()
         self.theme_btn = IconButton("moon", "Hell/Dunkel umschalten")
         self.mini_btn = IconButton("mini", "Mini-Player ein/aus")
         self.logo = Logo()
@@ -449,7 +445,6 @@ class TopBar(QFrame):
             lay.addWidget(w)
         lay.addSpacing(6)
         lay.addWidget(self.where, 5)
-        lay.addWidget(self.heart_btn)
         lay.addWidget(self.collect_btn)
         lay.addSpacing(8)
         lay.addWidget(self.search, 3)

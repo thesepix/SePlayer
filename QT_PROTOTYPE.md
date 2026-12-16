@@ -48,7 +48,8 @@ Hintergrund-Thread), Anbindung an den Player in `seplayer_qt/gonic_link.py`, Lei
   Ordner-Favoriten, die nur in SePlayer existieren. Ansicht mit Covern in `seplayer_qt/albums.py`.
 - `updatePlaylist` entfernt nach Nummer. Vorher wird neu gelesen: hat sich die Playlist geändert oder zählt der Server
   Einträge mit, deren Datei er nicht mehr findet, wird nicht entfernt, sonst träfe es falsche Titel.
-- Herz: oben neben der Suche (angezeigter Ordner), auf dem Cover und per Doppelklick darauf (Ordner des Titels im Cover).
+- Herz: auf dem Cover und per Doppelklick darauf (Ordner des Titels im Cover), jeder Ordner per Rechtsklick im Baum.
+  Bewusst nicht zusätzlich in der Titelleiste, das war dem Nutzer zu viel.
 - Wiedergabe-Knopf auf jedem Cover der Album-Ansicht: spielt/pausiert, die Ansicht bleibt. Doppelklick öffnet das Album.
 - Tempus 4.34 (Quellcode gelesen): Lieblingsalben stehen auf der Startseite unter „★ Starred albums“ und werden dort nur
   einmal je App-Start geladen. Nach dem Start zeigt der Mini-Player 5 s lang ein Lesezeichen, das die Warteschlange lädt.

@@ -393,7 +393,6 @@ class MainWindow(QMainWindow):
         self.top.where.navigate.connect(self.goto_folder)
         self.search.textChanged.connect(self._on_search)
         self.search.returnPressed.connect(self._focus_main)
-        self.top.heart_btn.clicked.connect(self._toggle_love)
 
         for view, other in ((self.favs, self.tree), (self.tree, self.favs)):
             view.setContextMenuPolicy(Qt.CustomContextMenu)
@@ -811,10 +810,6 @@ class MainWindow(QMainWindow):
         name = display_name(path)
         self.link.love(path, on, lambda: self.message(
             f"„{name}“ ist jetzt ein Lieblingsalbum" if on else f"„{name}“ ist kein Lieblingsalbum mehr"))
-
-    def _toggle_love(self):
-        if self._folder:
-            self._love(self._folder, not self.link.loved(self._folder))
 
     def show_playlist(self, list_id, play=False, note=""):
         """`note`: Meldung stehen lassen und nicht nach oben springen (nach einer Änderung neu geladen)."""
@@ -1279,14 +1274,8 @@ class MainWindow(QMainWindow):
             hint = "Links einen Ordner auswählen"
         self.table.set_hint(hint)
         self.albums.set_hint("Keine Treffer in den Lieblingsalben" if self.search.text() and self.link.albums else
-                             "Noch keine Lieblingsalben. Öffne links ein Album und klicke oben auf das Herz.")
-        heart = self.top.heart_btn
-        loved = bool(self.link.loved(self._folder))
-        heart.setVisible(bool(self.link.sync and self._folder and not self._recursive and self._mini_restore is None
-                              and (loved or self.model.rowCount() and not self._loader)))
-        heart.set_icon("heart_on" if loved else "heart", active=loved)
+                             "Noch keine Lieblingsalben. Öffne links ein Album und klicke auf das Herz im Cover.")
         self.top.collect_btn.setVisible(self.link.sync is not None and self._mini_restore is None)
-        heart.set_tip("Aus Lieblingsalben entfernen" if loved else "Zu Lieblingsalben")
         self._length = sum(t.get("duration") or 0 for t in self._visible_tracks()) if not self._loader else 0
         self._update_foot()
 

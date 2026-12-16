@@ -1028,19 +1028,18 @@ class TestGonic(QtCase):
 
     def test_love_album_and_play_it_from_the_view(self):
         self.start("Aaron")
-        heart = self.win.top.heart_btn
-        self.wait(lambda: not heart.isHidden())
+        cover = self.win.cover
+        self.wait(lambda: cover.love is False)
         self.assertEqual(self.side(), ["Lieblingsalben"])
-        heart.click()
+        cover.love_clicked.emit()
         self.wait(lambda: self.server.stars)
-        self.wait(lambda: heart.name == "heart_on")
+        self.wait(lambda: cover.love)
         self.assertTrue(self.tree.loved(self.path("Aaron")))
         self.server.stars.append(self.server.dirs["AK1200"])  # inzwischen am Handy
         self.win.favs.setCurrentIndex(self.win.favs.folders.index(0, 0))
         self.wait(lambda: self.win.albums.count() == 2)
         self.assertTrue(self.win.albums.isVisible())
         self.assertIn("2 Lieblingsalben", self.win.foot.text())
-        self.assertTrue(heart.isHidden())
         self.assertEqual(self.win.albums.item(0).data(albums.ALBUM).path, self.path("AK1200"))
         self.win.search.setText("aaron")
         self.assertEqual(self.win.albums.visible_count(), 1)
@@ -1228,7 +1227,7 @@ class TestGonic(QtCase):
 
     def test_without_server_nothing_is_shown(self):
         self.open("Aaron")
-        self.assertTrue(self.win.top.heart_btn.isHidden())
+        self.assertIsNone(self.win.cover.love)
         self.assertEqual(self.side(), [])
         self.assertFalse(any("Playlist" in t or "Lieblings" in t for t in self.list_menu()))
 
