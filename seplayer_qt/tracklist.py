@@ -14,8 +14,8 @@ from .stars import paint_stars, stars_from_x, stars_rect
 ROW_H = 26
 PAD = 10
 DOUBLE_CLICK_SLACK = 16  # so weit darf die Maus zwischen zwei Klicks verrutschen (Qt erlaubt nur 4)
-EDIT_DELAY = 800         # ms Stillhalten nach einem Klick, dann wird das Feld bearbeitet: in der schon markierten Zeile …
-EDIT_DELAY_NEW = 1200    # … und in einer, die der Klick erst markiert hat (Durchklicken soll nichts öffnen)
+EDIT_DELAY = 600         # ms Stillhalten nach einem Klick, dann wird das Feld bearbeitet: in der schon markierten Zeile …
+EDIT_DELAY_NEW = 900     # … und in einer, die der Klick erst markiert hat (Durchklicken soll nichts öffnen)
 EDIT_SLACK = 8           # so weit darf die Maus dabei zittern
 SCROLL_MS = 30           # Takt des Mitscrollens, wenn man beim Markieren über den Rand zieht
 FLEX_MIN = 70
@@ -465,7 +465,7 @@ class TrackTable(QTableView):
             super().mouseReleaseEvent(event)
             if self._arm_edit:
                 delay, self._arm_edit = self._arm_edit, 0
-                self._edit_timer.start(max(delay, QApplication.doubleClickInterval() + 300))
+                self._edit_timer.start(max(delay, QApplication.doubleClickInterval() + 100))
             return
         row, stars = self._stars_at(event.position())
         if row != pressed:

@@ -571,12 +571,14 @@ class GonicSettings(QGroupBox):
             return
         self.test.setEnabled(False)
         self.result.setText("Verbinde …")
-        cfg, run = self.config(), self._run
+        cfg, run, unsaved = self.config(), self._run, self.changed()
 
         def work():
             try:
                 text = gonic.check_connection(
                     gonic.Client(cfg["url"], cfg["user"], cfg["salt"], cfg["token"]), cfg["music_dir"])
+                if unsaved:
+                    text += " Zum Einschalten noch auf „Speichern“ klicken."
             except gonic.GonicError as exc:
                 text = str(exc)
             except Exception:

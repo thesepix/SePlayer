@@ -356,6 +356,7 @@ class Sync:
         self.on_offer = on_offer
         self.armed = False
         self.last_error = None
+        self.note = ""         # was zuletzt gemeldet oder warum nichts gemeldet wurde
         self._cfg = cfg
         self._own = [x for x in cfg.get("own_bookmarks") or [] if isinstance(x, str)]
         self._last_own = float(cfg.get("last_own") or 0)  # zuletzt hier gespielt (Uhr des Servers)
@@ -437,6 +438,12 @@ class Sync:
             except Exception as exc:  # unerwartete Antwort: der Player läuft weiter
                 self.last_error = GonicError("server", str(exc))
 
+    def status(self):
+        """Ein Satz für die Einstellungen: klappt der Abgleich?"""
+        if self.last_error is not None:
+            return f"Letzter Versuch fehlgeschlagen: {self.last_error}"
+        return self.note or "Eingeschaltet. Gemeldet wird, sobald du hier einen Titel abspielst."
+
     def needs_check(self):
         """Beim Start war der Server weg und der Nutzer hat noch nichts selbst abgespielt."""
         return not self.armed and self.last_error is not None
@@ -490,6 +497,7 @@ class Sync:
         if not self._current or self._current[0] != report.path:
             song = self.library.song_id(report.path)
             if song is None:
+                self.note = f"Nicht gemeldet, der Server kennt diese Datei nicht: {os.path.basename(report.path)}"
                 return
             existing = self.client.bookmarks()
             mine = existing.get(song, self.client.name) == self.client.name
@@ -508,6 +516,7 @@ class Sync:
                 current_at = current_at if path != report.path else len(ids) - 1
         self.client.save_queue(ids if current_at is not None else [song], song, report.position)
         self._done = state
+        self.note = f"Zuletzt gemeldet um {time.strftime('%H:%M')} Uhr: {os.path.basename(report.path)}"
         if any(x != song for x in self._own):
             self._remove_bookmarks(keep=song)
         self._save()

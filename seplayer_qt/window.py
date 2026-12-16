@@ -1025,6 +1025,8 @@ class MainWindow(QMainWindow):
     def _open_preferences(self):
         dialog = PreferencesDialog(self, self.dark, self.state.get("autoload_last", True),
                                    self.state.get("resume_last", True), gonic.load_config())
+        if self.link.sync:
+            dialog.gonic.result.setText(self.link.sync.status())
         if dialog.exec():
             if dialog.gonic.changed():
                 self.link.close()  # schreibt noch seinen letzten Stand in die alte Datei
@@ -1032,6 +1034,7 @@ class MainWindow(QMainWindow):
                 if not gonic.save_config(cfg):
                     QMessageBox.warning(self, "Einstellungen", "Die Einstellungen für gonic ließen sich nicht speichern.")
                 self.link.configure(cfg)
+                self.message("Weiterhören mit gonic ist " + ("eingeschaltet" if self.link.sync else "ausgeschaltet"))
             self.state["autoload_last"] = dialog.autoload.isChecked()
             self.state["resume_last"] = dialog.resume.isChecked()
             if dialog.dark.isChecked() != self.dark:

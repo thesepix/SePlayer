@@ -1006,6 +1006,24 @@ class TestGonic(QtCase):
             self.win.close()
         self.assertEqual((self.server.log, self.warnings), ([], []))
 
+    def test_saving_settings_starts_sync_and_says_so(self):
+        self.open("Aaron")
+        self.assertIsNone(self.win.link.sync)
+
+        def fill(dialog):
+            g = dialog.gonic
+            g.enabled.setChecked(True)
+            for field, text in ((g.url, self.server.url), (g.user, USER), (g.password, PASSWORD), (g.music_dir, self.base)):
+                field.setText(text)
+            dialog._save()
+            return dialog.result()
+        with mock.patch.object(dialogs.PreferencesDialog, "exec", fill):
+            self.win._open_preferences()
+        self.assertIn("eingeschaltet", self.win.foot.text())
+        self.win.play_row(0)
+        self.wait(lambda: self.server.queue)
+        self.wait(lambda: "Zuletzt gemeldet" in self.win.link.sync.status())
+
     def test_settings(self):
         def dialog(cfg):
             d = dialogs.PreferencesDialog(None, True, True, True, cfg)
@@ -1026,6 +1044,7 @@ class TestGonic(QtCase):
         g.password.setText(PASSWORD)
         g.test.click()
         self.wait(lambda: "2 von 2" in g.result.text())
+        self.assertIn("Speichern", g.result.text())
         cfg = g.config({"own_bookmarks": ["tr-1"]})
         self.assertNotIn("own_bookmarks", cfg)  # galt für einen anderen Server
         self.assertNotIn(PASSWORD, str(cfg))
