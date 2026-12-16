@@ -20,7 +20,7 @@ try:
     from PySide6.QtCore import SIGNAL, QEvent, QPoint, Qt
     from PySide6.QtTest import QTest
     from PySide6.QtWidgets import QApplication, QMessageBox
-    from seplayer_qt import dialogs, models, window
+    from seplayer_qt import dialogs, models, watch, window
     from seplayer_qt.library import PATH
     from seplayer_qt.models import COLUMN_IDS, RATING_COL, TITLE_COL
     from seplayer_qt.stars import STAR_GAP, STAR_SIZE, stars_rect
@@ -37,7 +37,7 @@ from seplayer import state as statelib
 from seplayer import tags as taglib
 
 
-EDIT_WAIT = 1300  # länger als das Warten bis zum Bearbeiten
+EDIT_WAIT = 1700  # länger als das Warten bis zum Bearbeiten
 
 
 def _wav(path, seconds=30):
@@ -280,6 +280,21 @@ class TestTree(QtCase):
         self.assertEqual(self.current(), "Aaron")
         self.assertIn("Neu", self.names(self.tree.currentIndex().parent()))
 
+    def test_unfolded_folder_moves_to_top(self):
+        for i in range(30):
+            os.makedirs(self.path("zebra", f"Album {i:02d}"))
+        self.open("Aaron")
+        idx = self.tree.index_of(self.path("zebra"))
+        self.tree.scrollTo(idx, self.tree.ScrollHint.PositionAtBottom)
+        self.settle(50)
+        rect = self.tree.visualRect(idx)
+        self.assertGreater(rect.y(), 60)
+        QTest.mouseClick(self.tree.viewport(), Qt.LeftButton, pos=QPoint(rect.x() - 9, rect.center().y()))
+        self.settle(50)
+        self.assertTrue(self.tree.isExpanded(idx))
+        self.assertLess(abs(self.tree.visualRect(idx).y()), 5)
+        self.assertEqual(self.current(), "Aaron")
+
     def test_tab_switches(self):
         self.open("Aaron")
         self.key(Qt.Key_Tab)
@@ -446,11 +461,66 @@ class TestList(QtCase):
     def test_clicking_through_list_never_edits(self):
         self.open("Aaron")
         self.focus_list()
-        for row in (1, 0, 1):
+        for row in (1, 0, 1, 0):
             self.click(self.cell(row))
-            self.settle(EDIT_WAIT)
+            self.settle(QApplication.doubleClickInterval() + 100)
             self.assertFalse(self.editing())
             self.assertEqual(self.table.selected_rows(), [row])
+        self.assertIsNone(self.playing())
+
+    def test_one_click_and_holding_still_edits_also_from_the_tree(self):
+        self.open("Aaron")
+        self.settle(600)  # ein Klick, der das Fenster erst aktiviert, bearbeitet nicht
+        self.tree.setFocus()
+        self.click(self.cell(1))
+        QTest.mouseMove(self.table.viewport(), self.cell(1) + QPoint(4, 1))  # leichtes Zittern
+        self.settle(700)
+        self.assertFalse(self.editing())
+        self.wait(self.editing)
+        self.assertEqual(self.table.selected_rows(), [1])
+
+    def test_space_in_field_opened_by_waiting_toggles_playback(self):
+        self.open("Aaron")
+        self.focus_list()
+        self.click(self.cell(0))
+        self.wait(self.editing)
+        self.key(Qt.Key_Space, self.table.findChild(dialogs.QLineEdit, "cell"))
+        self.settle(50)
+        self.assertFalse(self.editing())
+        self.assertIsNotNone(self.playing())
+        self.assertEqual(self.win._track_at(0)["title"], "Alpha")
+        self.key(Qt.Key_F2, self.table)  # bewusst geöffnet: Leerzeichen ist ein Leerzeichen
+        self.key(Qt.Key_Space, self.table.findChild(dialogs.QLineEdit, "cell"))
+        self.assertTrue(self.editing())
+
+    def drag(self, *points, mods=Qt.NoModifier, hold=0):
+        vp = self.table.viewport()
+        QTest.mousePress(vp, Qt.LeftButton, mods, points[0])
+        for a, b in zip(points, points[1:]):
+            for part in (0.3, 0.6, 1):
+                QTest.mouseMove(vp, a + (b - a) * part)
+        self.settle(hold)
+        QTest.mouseRelease(vp, Qt.LeftButton, mods, points[-1])
+        return self.table.selected_rows()
+
+    def test_drag_selects_from_everywhere(self):
+        for i in range(60):
+            shutil.copy(self.path("AK1200", "01 - Alpha.wav"), self.path("zebra", f"{i:02d}.wav"))
+        self.open("AK1200")
+        self.assertEqual(self.drag(self.cell(0), self.cell(1)), [0, 1])
+        self.assertEqual(self.drag(self.star_pos(0, 3), self.star_pos(1, 3)), [0, 1])  # auf einem Stern
+        self.assertEqual([self.rating(r) for r in (0, 1)], [0, 0])
+        below = self.cell(1) + QPoint(40, 90)
+        self.assertEqual(self.drag(below, self.cell(1)), [1])  # in der freien Fläche
+        self.assertEqual(self.drag(below, self.cell(1), self.cell(0), self.cell(1)), [1])
+        self.assertEqual(self.drag(below, below + QPoint(50, 10)), [])
+        self.go("zebra")
+        self.table.select_only(0)
+        self.assertEqual(self.drag(self.cell(3), self.cell(5), mods=Qt.ControlModifier), [0, 3, 4, 5])
+        bottom = QPoint(self.cell(3).x(), self.table.viewport().height() + 60)
+        self.assertEqual(self.drag(self.cell(3), bottom, hold=2500), list(range(3, 60)))  # rollt mit
+        self.assertFalse(self.editing())
+        self.assertIsNone(self.playing())
 
     def test_click_on_selected_row_and_holding_still_edits_that_cell(self):
         self.open("Aaron")
@@ -679,6 +749,80 @@ class TestWindow(QtCase):
         self.assertEqual(self.current(), "Music")
 
 
+class TestWatch(QtCase):
+    """Änderungen auf der Platte erscheinen von selbst, ohne Neustart und ohne F5."""
+
+    def setUp(self):
+        super().setUp()
+        p = mock.patch.multiple(watch.FolderWatch, EVERY_MS=60, SOON_MS=30)
+        p.start()
+        self.addCleanup(p.stop)
+
+    def titles(self):
+        return [t["filename"] for t in self.win._visible_tracks()]
+
+    def tree_names(self, *parts):
+        return self.names(self.tree.folders._find(self.path(*parts)))
+
+    def test_folders_appear_disappear_and_tree_stays(self):
+        self.open("Music")
+        self.tree.expand(self.tree.currentIndex())
+        self.settle(300)
+        os.makedirs(self.path("Music", "Album1b"))
+        self.wait(lambda: self.tree_names("Music") == ["Alle", "Album1", "Album1b", "Album2"])
+        self.assertTrue(self.tree.isExpanded(self.tree.currentIndex()))
+        self.assertEqual(self.current(), "Music")
+        os.rename(self.path("Music", "Album1b"), self.path("Music", "Neu"))
+        self.wait(lambda: self.tree_names("Music") == ["Alle", "Album1", "Album2", "Neu"])
+        os.makedirs(self.path("zebra", "Erstes"))  # bisher ohne Unterordner: bekommt einen Pfeil
+        self.wait(lambda: self.tree.folders.check_children(self.tree.folders._find(self.path("zebra"))))
+
+    def test_deleted_current_folder_goes_up(self):
+        self.open("Music", "Album2")
+        self.settle(300)
+        shutil.rmtree(self.path("Music", "Album2"))
+        self.wait(lambda: self.current() == "Music" and not self.win._loader)
+        self.assertEqual(self.titles(), [])
+        self.assertEqual(self.tree_names("Music"), ["Alle", "Album1"])
+
+    def test_files_appear_change_and_disappear(self):
+        self.open("Aaron")
+        self.table.select_only(1)
+        self.win.play_row(0)
+        self.settle(300)
+        new = self.path("Aaron", "00 - Neu.wav")
+        shutil.copy(self.path("AK1200", "01 - Alpha.wav"), new)
+        self.wait(lambda: len(self.titles()) == 3)
+        self.assertEqual([t["filename"] for t in self.win.selected_tracks()], ["02 - Beta.wav"])
+        self.assertEqual(self.playing(), self.path("Aaron", "01 - Alpha.wav"))
+        self.settle(200)
+        taglib.write_metadata(new, {"title": "Anderer Titel"})  # wie ein anderes Programm
+        self.wait(lambda: "Anderer Titel" in [t["title"] for t in self.win._visible_tracks()])
+        os.remove(new)
+        self.wait(lambda: len(self.titles()) == 2)
+
+    def test_alle_sees_new_album(self):
+        self.open()
+        self.win.show_folder(self.path("Music"), True)
+        self.wait(lambda: len(self.titles()) == 4 and not self.win._loader)
+        self.settle(200)
+        shutil.copytree(self.path("Aaron"), self.path("Music", "Album3"))
+        self.wait(lambda: len(self.titles()) == 6)
+
+    def test_waits_while_editing_and_keeps_list_of_missing_drive(self):
+        self.open("Aaron")
+        self.settle(200)
+        self.table.edit_cell(self.win.proxy.index(0, TITLE_COL))
+        shutil.copy(self.path("AK1200", "01 - Alpha.wav"), self.path("Aaron", "03.wav"))
+        self.settle(400)
+        self.assertEqual(len(self.titles()), 2)
+        self.key(Qt.Key_Escape, self.table.findChild(dialogs.QLineEdit, "cell"))
+        self.wait(lambda: len(self.titles()) == 3)
+        with mock.patch.object(watch.os.path, "isdir", return_value=False):
+            self.settle(300)
+        self.assertEqual(len(self.titles()), 3)
+
+
 class TestDialogs(QtCase):
     def props(self, *rows):
         self.open("Aaron")
@@ -693,6 +837,16 @@ class TestDialogs(QtCase):
         d.save()
         meta = taglib.read_metadata(self.path("Aaron", "01 - Alpha.wav"))
         self.assertEqual((meta["album"], meta["rating"], meta["title"]), ("Neues Album", 4, "Alpha"))
+
+    def test_properties_show_cover_size(self):
+        d = self.props(0)
+        self.assertEqual(d.cover_info.text(), "Kein Cover")
+        pm = dialogs.QWidget().grab().scaled(500, 400)
+        pic = self.path("bild.jpg")
+        pm.save(pic)
+        with mock.patch.object(dialogs.QFileDialog, "getOpenFileName", return_value=(pic, "")):
+            d._pick_cover()
+        self.assertRegex(d.cover_info.text(), r"^500 × 400 Pixel  ·  .+B  ·  JPEG$")
 
     def test_properties_multi_changes_only_edited_fields(self):
         d = self.props(0, 1)

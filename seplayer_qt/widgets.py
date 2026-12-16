@@ -7,6 +7,8 @@ from PySide6.QtGui import QColor, QPainter, QPainterPath, QPixmap
 from PySide6.QtWidgets import (QAbstractButton, QFrame, QHBoxLayout, QLabel, QLineEdit, QSizePolicy,
                                QPushButton, QSlider, QWidget)
 
+from seplayer.util import format_size
+
 from . import theme
 
 
@@ -200,6 +202,7 @@ class CoverView(QWidget):
         super().__init__(parent)
         self._pm = QPixmap()
         self._scaled = None
+        self.info = ""
         self.setMinimumHeight(90)
 
     def set_cover(self, data):
@@ -207,6 +210,11 @@ class CoverView(QWidget):
         if data:
             pm.loadFromData(data)
         self._pm, self._scaled = pm, None
+        self.info = ""  # z. B. „500 × 500 Pixel  ·  84 KB  ·  JPEG“
+        if not pm.isNull():
+            kind = {b"\xff\xd8": "JPEG", b"\x89P": "PNG", b"GI": "GIF", b"BM": "BMP", b"RI": "WebP"}.get(bytes(data[:2]))
+            self.info = "  ·  ".join(filter(None, (f"{pm.width()} × {pm.height()} Pixel", format_size(len(data)), kind)))
+        self.setToolTip(self.info)
         self.update()
 
     def has_cover(self):

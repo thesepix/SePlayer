@@ -15,7 +15,14 @@ Eigener Zustand in `state_qt.json`. Beim ersten Start werden Favoriten, Ordner u
 - Systemordner und versteckte Ordner (`$…`, `.…`) erscheinen nicht im Baum.
 
 - Klicken in der Liste wählt nur aus, Doppelklick spielt ab (eigene Erkennung, verträgt leichtes Verrutschen und kurze
-  Hänger). Bearbeitet wird mit F2, Rechtsklick oder wie in MediaMonkey: markierte Zeile anklicken und stillhalten.
+  Hänger). Bearbeitet wird mit F2, Rechtsklick oder durch Anklicken und Stillhalten
+  (`EDIT_DELAY`, in einer noch nicht markierten Zeile etwas länger: `EDIT_DELAY_NEW`).
+- Markieren durch Ziehen ist selbst gemacht (`TrackTable._drag`): geht auch aus der freien Fläche und von einem Stern aus
+  und rollt am Rand mit.
+- Änderungen auf der Platte erscheinen von selbst (`watch.py`): alle 2 s ein Blick auf die Änderungszeiten, im Hintergrund.
+  Bewusst kein `QFileSystemWatcher`, der hält Ordner offen und blockiert unter Windows das Umbenennen im Explorer.
+  In „Alle“ fallen nur neue/gelöschte Dateien auf, geänderte Tags erst mit F5.
+- Rechtsklick-Menüs sind alphabetisch (Nutzerwunsch), neue Einträge also einfach dazulegen.
 - Windows: `WM_NCHITTEST` beantwortet das Fenster selbst (`_hit`). Qt schickt sonst bei dieser Frage schon einen
   Mausklick voraus, jeder echte Klick zählt doppelt. Nur mit echten Klicks sichtbar, nicht mit QTest/PostMessage.
 - Windows malt beim Aktivieren/Verschieben seine eigene Titelleiste über die obere Zeile; `MainWindow.nativeEvent`

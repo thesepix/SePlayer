@@ -27,6 +27,7 @@ from .models import COLUMN_IDS, COLUMNS, TrackModel, TrackView, format_time, loa
 from .player import Player
 from .stars import StarBar
 from .tracklist import TrackTable
+from .watch import FolderWatch
 from .widgets import CoverView, IconButton, NowLabel, OfferBar, Slider, TopBar
 
 STATE_FILE = "state_qt.json"
@@ -186,8 +187,9 @@ class MainWindow(QMainWindow):
         super().changeEvent(event)
         if event.type() == QEvent.WindowStateChange and hasattr(self, "top"):
             self.top.update_max_button()
-        elif event.type() == QEvent.ActivationChange and hasattr(self, "link") and self.isActiveWindow():
+        elif event.type() == QEvent.ActivationChange and hasattr(self, "watch") and self.isActiveWindow():
             self.link.window_activated()
+            self.watch.look()
 
     # ---------- Aufbau ----------
     def _build_ui(self):
@@ -419,6 +421,12 @@ class MainWindow(QMainWindow):
         self.offer_bar.accepted.connect(self.link.accept)
         self.offer_bar.dismissed.connect(self.link.dismiss)
 
+        self.watch = FolderWatch(lambda: [t["path"] for t in self.model.tracks], self.tree.folders.known_dirs,
+                                 self._may_update, self)
+        self.watch.folders_changed.connect(self.tree.sync)
+        self.watch.files_changed.connect(self._on_files_changed)
+        self.model.track_edited.connect(lambda track: self.watch.note(track["path"]))
+
         def shortcut(key, slot):
             QShortcut(QKeySequence(key), self, slot)
         shortcut("Ctrl+F", self._focus_search)
@@ -491,6 +499,7 @@ class MainWindow(QMainWindow):
             self._loader.cancelled = True
         self.tree.forget_pending()
         self.favs.forget_pending()
+        self.watch.pause()
         self._then = then
         self._fresh = True  # die alte Liste bleibt stehen, bis die ersten neuen Titel da sind
         self._progress = "Lade …"
@@ -528,9 +537,41 @@ class MainWindow(QMainWindow):
         if growing is not None and growing is self.player.queue:
             self.player.extend_queue(self._visible_tracks())
         self._update_view()
+        self.watch.watch(loader.paths, loader.recursive, loader.dirs)
         then, self._then = self._then, None
         if then:  # leerer Ordner
             then([])
+
+    def _may_update(self):
+        """Darf die Liste sich gerade von selbst ändern? Nicht beim Bearbeiten, Ziehen, in Menüs oder Dialogen."""
+        return not (self.isMinimized() or self._loader or self.table.busy() or self.app.activeModalWidget()
+                    or self.app.activePopupWidget() or self.app.mouseButtons() != Qt.NoButton)
+
+    def _on_files_changed(self, files, fresh):
+        """Im angezeigten Ordner kamen Dateien dazu, verschwanden oder wurden von einem anderen Programm
+        geändert. Markierung, Rollposition und Wiedergabe bleiben."""
+        known = {t["path"]: t for t in self.model.tracks}
+        changed = []
+        for path, track in fresh.items():
+            if path in known:
+                known[path].update(track)  # dasselbe Dict: die Warteschlange des Players benutzt es auch
+                changed.append(known[path])
+            else:
+                known[path] = track
+        if [t["path"] for t in self.model.tracks] != files:
+            table = self.table
+            selected = [t["path"] for t in self.selected_tracks()]
+            current, scroll = table.currentIndex(), table.verticalScrollBar().value()
+            column = max(0, current.column())
+            current = self._track_at(current.row())["path"] if current.isValid() else None
+            self.model.set_tracks([known[f] for f in files if f in known])
+            table.select_paths(selected, current, column)
+            table.verticalScrollBar().setValue(scroll)
+        for track in changed:
+            self.model.refresh_track(track)
+        if self._cover_path in fresh:
+            self._cover_changed()
+        self._update_view()
 
     def _on_nav_selection(self, view, other):
         """Nur EIN Bereich der Seitenleiste zeigt eine Markierung."""
@@ -610,13 +651,14 @@ class MainWindow(QMainWindow):
         pinned = any(same_path(path, f) for f in self.favs.favorites)
         m = QMenu(self)
         m.setAttribute(Qt.WA_DeleteOnClose)
-        m.addAction("Abspielen", lambda: self._play_folder(path, kind == "all"))
-        m.addAction("Alle Titel darunter zeigen", lambda: self.show_folder(path, True))
+        entries = [("Abspielen", lambda: self._play_folder(path, kind == "all")),
+                   ("Alle Titel darunter zeigen", lambda: self.show_folder(path, True)),
+                   ("Aus Favoriten entfernen" if pinned else "Zu Favoriten", lambda: self._pin(path, not pinned)),
+                   ("Im Dateimanager öffnen", lambda: reveal(path))]
         if kind == "fav":
-            m.addAction("Im Ordnerbaum zeigen", lambda: self.goto_folder(path))
-        m.addAction("Aus Favoriten entfernen" if pinned else "Zu Favoriten", lambda: self._pin(path, not pinned))
-        m.addSeparator()
-        m.addAction("Im Dateimanager öffnen", lambda: reveal(path))
+            entries.append(("Im Ordnerbaum zeigen", lambda: self.goto_folder(path)))
+        for text, slot in sorted(entries, key=lambda e: e[0].casefold()):
+            m.addAction(text, slot)
         m.popup(view.viewport().mapToGlobal(pos))
 
     # ---------- Favoriten ----------
@@ -692,25 +734,29 @@ class MainWindow(QMainWindow):
         n = f" ({len(tracks)} Dateien)" if len(tracks) > 1 else ""
         m = QMenu(self)
         m.setAttribute(Qt.WA_DeleteOnClose)
-        m.addAction("Abspielen", lambda: self.play_row(self.table.selected_rows()[0]))
         cell = self.table.editable_index(self.table.indexAt(pos))
         head = self.model.headerData(cell.column(), Qt.Horizontal)
-        edit = m.addAction(f"{head} bearbeiten", lambda c=QPersistentModelIndex(cell): self.table.edit_cell(
+        edit = QAction(f"{head} bearbeiten", m)
+        edit.triggered.connect(lambda _=False, c=QPersistentModelIndex(cell): self.table.edit_cell(
             self.proxy.index(c.row(), c.column())))
         edit.setShortcut(QKeySequence("F2"))
         edit.setShortcutContext(Qt.WidgetShortcut)
-        rate = m.addMenu("Bewertung" + n)
+        rate = QMenu("Bewertung" + n, m)
         for stars in range(5, -1, -1):
             a = rate.addAction("★" * stars or "Keine", lambda s=stars: self.rate_selection(s))
             a.setShortcut(QKeySequence(f"Ctrl+{stars}"))
             a.setShortcutContext(Qt.WidgetShortcut)  # nur Anzeige; das Kürzel selbst gehört dem Fenster
-        m.addSeparator()
-        m.addAction(f"Eigenschaften …{n}", self._open_properties)
-        m.addAction(f"Auto-Organize: umbenennen …{n}", self._open_organize)
-        m.addAction(f"Konvertieren …{n}", self._open_convert)
-        m.addAction(f"Titel aus Dateiname übernehmen{n}", self._titles_from_filenames)
-        m.addSeparator()
-        m.addAction("Im Dateimanager zeigen", lambda: reveal(tracks[0]["path"], select=True))
+        actions = [edit, rate.menuAction()]
+        for text, slot in (("Abspielen", lambda: self.play_row(self.table.selected_rows()[0])),
+                           (f"Eigenschaften …{n}", self._open_properties),
+                           (f"Auto-Organize: umbenennen …{n}", self._open_organize),
+                           (f"Konvertieren …{n}", self._open_convert),
+                           (f"Titel aus Dateiname übernehmen{n}", self._titles_from_filenames),
+                           ("Im Dateimanager zeigen", lambda: reveal(tracks[0]["path"], select=True))):
+            a = QAction(text, m)
+            a.triggered.connect(lambda _=False, slot=slot: slot())
+            actions.append(a)
+        m.addActions(sorted(actions, key=lambda a: a.text().casefold()))  # alphabetisch (Nutzerwunsch)
         m.popup(self.table.viewport().mapToGlobal(pos))
 
     def _open_properties(self):
@@ -998,8 +1044,8 @@ class MainWindow(QMainWindow):
                 ("Enter", "Ordner oder Titel abspielen"), ("Rücktaste", "eine Ebene höher"),
                 ("Tab", "zwischen Baum und Liste wechseln"), ("Leertaste", "Wiedergabe/Pause"),
                 (f"{ctrl} + ← / →", "voriger/nächster Titel"), (f"{ctrl} + 1 … 5, 0", "markierte Titel bewerten, 0 entfernt"),
-                ("F2", "angeklicktes Feld in der Liste bearbeiten (auch per Rechtsklick, oder die markierte "
-                 "Zeile anklicken und die Maus kurz stillhalten)"), (f"{ctrl} + F", "in der Liste suchen"),
+                ("F2", "angeklicktes Feld in der Liste bearbeiten (auch per Rechtsklick, oder anklicken "
+                 "und die Maus kurz stillhalten)"), (f"{ctrl} + F", "in der Liste suchen"),
                 (f"{ctrl} + Umschalt + F", "überall suchen"), ("Buchstaben", "zum passenden Ordner/Titel springen"),
                 (f"{ctrl} + B / {ctrl} + M", "Seitenleiste / Mini-Player"), ("F5", "neu einlesen")]
         QMessageBox.about(self, "Tastenkürzel", "<table cellpadding=4>" + "".join(
@@ -1049,6 +1095,7 @@ class MainWindow(QMainWindow):
     def closeEvent(self, event):
         self._persist()
         self._save_timer.stop()
+        self.watch.stop()
         if self._loader:
             self._loader.cancelled = True
         self.hide()  # das Melden an gonic darf kurz dauern

@@ -329,8 +329,9 @@ class TrackView(QAbstractTableModel):
 
 # --- Laden im Hintergrund (GUI bleibt bei großen „Alle“-Ordnern bedienbar) ---
 
-def scan_folder(path, recursive=False, cancelled=lambda: False):
-    """Audiodateien eines Ordners (optional rekursiv), sortiert."""
+def scan_folder(path, recursive=False, cancelled=lambda: False, dirs=None):
+    """Audiodateien eines Ordners (optional rekursiv), sortiert. `dirs` sammelt die besuchten Ordner mit
+    ihrer Änderungszeit, gemerkt vor dem Einlesen: so fällt auch auf, was währenddessen dazukommt."""
     if not recursive:
         try:
             names = sorted(os.listdir(path), key=str.casefold)
@@ -341,6 +342,13 @@ def scan_folder(path, recursive=False, cancelled=lambda: False):
     for dirpath, dirnames, filenames in os.walk(path):
         if cancelled():
             return []
+        if dirs is not None:
+            for d in [dirpath] + [os.path.join(dirpath, n) for n in dirnames]:
+                if d not in dirs:
+                    try:
+                        dirs[d] = os.stat(d).st_mtime_ns
+                    except OSError:
+                        dirs[d] = None
         dirnames.sort(key=str.casefold)
         files += [os.path.join(dirpath, n) for n in sorted(filenames, key=str.casefold) if taglib.is_audio_file(n)]
     return files
@@ -361,12 +369,13 @@ class FolderLoader(QRunnable):
         self.setAutoDelete(False)
         self.paths, self.recursive = paths, recursive
         self.cancelled = False
+        self.dirs = {}  # besuchte Ordner -> Änderungszeit
         self.signals = _LoaderSignals()
 
     def run(self):
         files = []
         for path in self.paths:
-            files += scan_folder(path, self.recursive, lambda: self.cancelled)
+            files += scan_folder(path, self.recursive, lambda: self.cancelled, self.dirs)
         files = list(dict.fromkeys(files))  # Favoriten können ineinander liegen
         if len(files) <= self.FIRST:
             tracks = []

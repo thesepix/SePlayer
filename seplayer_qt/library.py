@@ -8,8 +8,8 @@ import os
 import sys
 import time
 
-from PySide6.QtCore import (QDir, QEvent, QItemSelectionModel, QModelIndex, QRectF, QSize, QStorageInfo, Qt,
-                            QTimer, Signal)
+from PySide6.QtCore import (QDir, QEvent, QItemSelectionModel, QModelIndex, QPersistentModelIndex, QPoint, QRectF,
+                            QSize, QStorageInfo, Qt, QTimer, Signal)
 from PySide6.QtGui import QPainter, QStandardItem, QStandardItemModel
 from PySide6.QtWidgets import QAbstractItemView, QStyledItemDelegate, QTreeView
 
@@ -53,20 +53,28 @@ def _hidden(entry):
     return False
 
 
-def subfolders(path):
-    """Sichtbare Unterordner, alphabetisch ohne Groß-/Kleinschreibung."""
+def _order(path):
+    return os.path.basename(path).casefold(), path
+
+
+def list_subfolders(path):
+    """Sichtbare Unterordner, alphabetisch ohne Groß-/Kleinschreibung. OSError, wenn nicht lesbar."""
     out = []
+    with os.scandir(path) as it:
+        for e in it:
+            try:
+                if e.is_dir() and not _hidden(e):
+                    out.append(e.path)
+            except OSError:
+                continue
+    return sorted(out, key=_order)
+
+
+def subfolders(path):
     try:
-        with os.scandir(path) as it:
-            for e in it:
-                try:
-                    if e.is_dir() and not _hidden(e):
-                        out.append(e.path)
-                except OSError:
-                    continue
+        return list_subfolders(path)
     except OSError:
         return []
-    return sorted(out, key=lambda p: (os.path.basename(p).casefold(), p))
 
 
 def has_subfolders(path):
@@ -141,6 +149,51 @@ class FolderModel(QStandardItemModel):
                 [make_item("Alle", "all", path)] + [make_item(display_name(p), "dir", p) for p in subs])
 
 
+    def known_dirs(self):
+        """Ordner, deren Unterordner der Baum schon kennt (aufgeklappt oder wegen des Pfeils nachgesehen)."""
+        return list(self._has_sub)
+
+    def _find(self, path):
+        """Index eines schon eingelesenen Ordners, ohne etwas nachzuladen oder aufzuklappen."""
+        for i in range(self.rowCount()):
+            idx = self.index(i, 0)
+            while idx.data(KIND) == "dir" and _inside(path, idx.data(PATH)):
+                if same_path(idx.data(PATH), path):
+                    return idx
+                idx = next((c for c in (self.index(r, 0, idx) for r in range(1, super(FolderModel, self).rowCount(idx)))
+                            if _inside(path, c.data(PATH))), QModelIndex())
+        return QModelIndex()
+
+    def sync(self, path, subs):
+        """Unterordner eines eingelesenen Ordners angleichen; alles andere bleibt, wie es ist."""
+        self._has_sub[path] = bool(subs)
+        if path not in self._filled:
+            return
+        idx = self._find(path)
+        if not idx.isValid():
+            return
+        item, want = self.itemFromIndex(idx), set(subs)
+        names = {_norm(p) for p in subs}  # nur Groß-/Kleinschreibung geändert: alter Eintrag muss trotzdem weg
+        have = [item.child(r).data(PATH) for r in range(1, item.rowCount())]
+        for r in range(len(have), 0, -1):  # von hinten, Zeile 0 ist „Alle“
+            gone = have[r - 1]
+            if gone not in want and (_norm(gone) in names or not os.path.isdir(gone)):  # ausdrücklich gewählte versteckte bleiben
+                for known in [k for k in self._has_sub if _inside(k, gone)]:
+                    del self._has_sub[known]
+                    self._filled.discard(known)
+                item.removeRow(r)
+        have = set(have)
+        new = [p for p in subs if p not in have]
+        if new and not item.rowCount():
+            item.appendRow(make_item("Alle", "all", path))
+        for p in new:
+            r = next((r for r in range(1, item.rowCount()) if _order(item.child(r).data(PATH)) > _order(p)),
+                     item.rowCount())
+            item.insertRow(r, [make_item(display_name(p), "dir", p)])
+        if item.rowCount() == 1:
+            item.removeRow(0)
+        self._has_sub[path] = item.rowCount() > 0
+
     def reveal(self, parent, path):
         """Versteckten Ordner auf dem Weg zu `path` einblenden: er wurde ausdrücklich gewählt
         (Ordner öffnen, Favorit, zuletzt gehört). Ungültiger Index, wenn es ihn nicht gibt."""
@@ -175,6 +228,7 @@ class FolderTree(QTreeView):
         super().__init__(parent)
         self.folders = FolderModel(self)
         self._hover = QModelIndex()
+        self._pressed = QPersistentModelIndex()
         self._by_key = False
         self._quiet = False
         self._typed, self._typed_at = "", 0.0
@@ -211,6 +265,33 @@ class FolderTree(QTreeView):
         self._quiet = False
         if path and selected:
             self.select_path(path, all_node=kind == "all")
+
+    def sync(self, changed):
+        """Auf der Platte hat sich etwas geändert ({Ordner: Unterordner}): Baum angleichen, ohne dass er
+        zuklappt oder springt. War der gewählte Ordner dabei und ist weg, geht es zum nächsten darüber."""
+        cur = self.currentIndex()
+        path, selected = cur.data(PATH), self.selectionModel().hasSelection()
+        kept = QPersistentModelIndex(cur)
+        bar, before = self.verticalScrollBar(), self.indexAt(QPoint(2, 2))
+        top, offset = QPersistentModelIndex(before), self.visualRect(before).y()
+        self._hover = QModelIndex()
+        self._quiet = True
+        for folder, subs in changed.items():
+            self.folders.sync(folder, subs)
+        self._quiet = False
+        if top.isValid():  # oben dazugekommene Ordner sollen die sichtbaren nicht verschieben
+            bar.setValue(bar.value() + self.visualRect(QModelIndex(top)).y() - offset)
+        if path and not kept.isValid():
+            while not os.path.isdir(path) and os.path.dirname(path) != path:
+                path = os.path.dirname(path)
+            if selected and os.path.isdir(path):
+                self.select_path(path)
+                self.chosen.emit(path, False)
+            else:
+                self._quiet = True
+                self.selectionModel().clear()
+                self._quiet = False
+        self.viewport().update()
 
     # ---------- Auswahl ----------
     def index_of(self, path):
@@ -302,6 +383,15 @@ class FolderTree(QTreeView):
             self.setCurrentIndex(idx)
             self._by_key = False
 
+    def _unfold(self, idx):
+        """Aufklappen; passen die Unterordner nicht mehr ins Fenster, rückt der Ordner nach oben."""
+        if self.isExpanded(idx):
+            return
+        self.expand(idx)
+        last = self.folders.index(self.folders.rowCount(idx) - 1, 0, idx)
+        if last.isValid() and self.visualRect(last).bottom() > self.viewport().height():
+            self.scrollTo(idx, QAbstractItemView.PositionAtTop)
+
     def _fold_children(self, idx):
         for r in range(self.folders.rowCount(idx)):
             self.collapse(self.folders.index(r, 0, idx))
@@ -341,7 +431,7 @@ class FolderTree(QTreeView):
                 if self.isExpanded(cur):
                     self._move_to(self.folders.index(0, 0, cur))
                 elif self.folders.check_children(cur):
-                    self.expand(cur)
+                    self._unfold(cur)
                 return
             if key == Qt.Key_Left:
                 if self.isExpanded(cur):
@@ -422,9 +512,12 @@ class FolderTree(QTreeView):
         if event.button() != Qt.LeftButton:
             return  # Rechtsklick öffnet nur das Menü, er lädt keinen Ordner
         idx = self.indexAt(event.position().toPoint())
+        self._pressed = QPersistentModelIndex(idx)
         if idx.isValid() and self._branch_hit(idx, event.position()):
-            if self.folders.check_children(idx):
-                self.setExpanded(idx, not self.isExpanded(idx))
+            if self.isExpanded(idx):
+                self.collapse(idx)
+            elif self.folders.check_children(idx):
+                self._unfold(idx)
             return
         was = self.currentIndex()
         above = idx.isValid() and self._is_above(idx, was)
@@ -438,12 +531,12 @@ class FolderTree(QTreeView):
 
     def mouseDoubleClickEvent(self, event):
         idx = self.indexAt(event.position().toPoint())
-        if event.button() != Qt.LeftButton or not idx.isValid():
-            return
+        if event.button() != Qt.LeftButton or not idx.isValid() or QPersistentModelIndex(idx) != self._pressed:
+            return  # nach dem Aufklappen kann unter der Maus schon ein anderer Ordner liegen
         if self._branch_hit(idx, event.position()):
             self.mousePressEvent(event)
         elif self.folders.check_children(idx):
-            self.expand(idx)  # nur auf-, nie zuklappen
+            self._unfold(idx)  # nur auf-, nie zuklappen
 
     def viewportEvent(self, event):
         if event.type() in (QEvent.HoverMove, QEvent.HoverEnter, QEvent.HoverLeave):

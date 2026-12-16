@@ -1,7 +1,8 @@
 """Titelliste: zeichnet Zeilen und Sterne, Klick-Bewertung, Bearbeiten in der Zelle, Tasten."""
 import time
 
-from PySide6.QtCore import QEvent, QItemSelectionModel, QPersistentModelIndex, QPointF, QRect, QRectF, Qt, QTimer, Signal
+from PySide6.QtCore import (QEvent, QItemSelection, QItemSelectionModel, QPersistentModelIndex, QPointF, QRect,
+                            QRectF, Qt, QTimer, Signal)
 from PySide6.QtGui import QFont, QPainter, QPen
 from PySide6.QtWidgets import (QAbstractItemView, QApplication, QHeaderView, QLineEdit,
                                QStyledItemDelegate, QTableView)
@@ -13,8 +14,10 @@ from .stars import paint_stars, stars_from_x, stars_rect
 ROW_H = 26
 PAD = 10
 DOUBLE_CLICK_SLACK = 16  # so weit darf die Maus zwischen zwei Klicks verrutschen (Qt erlaubt nur 4)
-EDIT_DELAY = 900         # ms Stillhalten nach einem Klick auf die markierte Zeile, dann wird bearbeitet
-EDIT_SLACK = 3
+EDIT_DELAY = 800         # ms Stillhalten nach einem Klick, dann wird das Feld bearbeitet: in der schon markierten Zeile …
+EDIT_DELAY_NEW = 1200    # … und in einer, die der Klick erst markiert hat (Durchklicken soll nichts öffnen)
+EDIT_SLACK = 8           # so weit darf die Maus dabei zittern
+SCROLL_MS = 30           # Takt des Mitscrollens, wenn man beim Markieren über den Rand zieht
 FLEX_MIN = 70
 FLEX_COLS = [COLUMN_IDS.index(c) for c in ("title", "artist", "album", "comment", "filename", "path")]
 
@@ -69,6 +72,19 @@ class RowDelegate(QStyledItemDelegate):
         editor.setObjectName("cell")
         return editor
 
+    def eventFilter(self, editor, event):
+        # Hat sich das Feld durch Stillhalten geöffnet, bleibt die Leertaste Wiedergabe/Pause, bis man tippt:
+        # sonst würde sie den markierten Titel durch ein Leerzeichen ersetzen.
+        view = self.parent()
+        if view.edit_by_waiting and event.type() in (QEvent.KeyPress, QEvent.ShortcutOverride) \
+                and event.key() == Qt.Key_Space and not editor.isModified():
+            event.accept()
+            if event.type() == QEvent.KeyPress:
+                self.closeEditor.emit(editor, QStyledItemDelegate.NoHint)
+                view.toggle_play.emit()
+            return True
+        return super().eventFilter(editor, event)
+
     def updateEditorGeometry(self, editor, option, index):
         editor.setGeometry(option.rect)
 
@@ -109,8 +125,14 @@ class TrackTable(QTableView):
         self._clear_timer = QTimer(self, singleShot=True)
         self._clear_timer.timeout.connect(lambda: self.rate_clicked.emit(self._clear_row, 0))
         self._click_row, self._click_pos, self._click_at = -1, QPointF(), 0.0
-        self._focus_at = 0.0
-        self._edit_index, self._edit_pos, self._arm_edit = QPersistentModelIndex(), QPointF(), False
+        self._active_at = 0.0
+        self._edit_index, self._edit_pos, self._arm_edit = QPersistentModelIndex(), QPointF(), 0
+        self.edit_by_waiting = False
+        self._drag_from = None   # Zeile, in der die Maustaste gedrückt wurde; -1 = freie Fläche, None = kein Ziehen
+        self._dragging, self._drag_pos = False, QPointF()
+        self._drag_base, self._drag_range = QItemSelection(), None
+        self._scroll_timer = QTimer(self, interval=SCROLL_MS)
+        self._scroll_timer.timeout.connect(self._drag_scroll)
         self._edit_timer = QTimer(self, singleShot=True)
         self._edit_timer.timeout.connect(self._edit_after_wait)
         self.setModel(proxy)
@@ -118,6 +140,8 @@ class TrackTable(QTableView):
         proxy.layoutChanged.connect(self._clear_timer.stop)
         proxy.modelReset.connect(self._edit_timer.stop)
         proxy.layoutChanged.connect(self._edit_timer.stop)
+        proxy.modelReset.connect(self._end_drag)
+        proxy.layoutChanged.connect(self._end_drag)
         self.setItemDelegate(RowDelegate(self))
         self.setSelectionBehavior(QAbstractItemView.SelectRows)
         self.setSelectionMode(QAbstractItemView.ExtendedSelection)
@@ -213,8 +237,20 @@ class TrackTable(QTableView):
         self.selectionModel().setCurrentIndex(idx, QItemSelectionModel.ClearAndSelect | QItemSelectionModel.Rows)
         self.scrollTo(idx)
 
+    def select_paths(self, paths, current, column):
+        """Nach dem Austauschen der Liste dieselben Titel wieder markieren."""
+        model, rows = self.model(), QItemSelection()
+        for row in filter(lambda r: r >= 0, map(model.row_of_path, paths)):
+            rows.merge(QItemSelection(model.index(row, 0), model.index(row, model.columnCount() - 1)),
+                       QItemSelectionModel.Select)
+        self.selectionModel().select(rows, QItemSelectionModel.ClearAndSelect)
+        row = model.row_of_path(current) if current else -1
+        if row >= 0:
+            self.selectionModel().setCurrentIndex(model.index(row, column), QItemSelectionModel.NoUpdate)
+
     def edit_cell(self, index):
         """Zelle bearbeiten; in nicht änderbaren Spalten (Dauer, Pfad …) den Titel der Zeile."""
+        self.edit_by_waiting = False
         if index.isValid():
             index = self.editable_index(index)
             self.scrollTo(index)
@@ -292,8 +328,9 @@ class TrackTable(QTableView):
                 self.viewport().update(QRect(0, self.rowViewportPosition(r), self.viewport().width(), ROW_H))
 
     def mouseMoveEvent(self, event):
-        if self._press_row >= 0:
-            return  # auf einem Stern gedrückt: keine Auswahl aufziehen
+        if self._drag_from is not None and event.buttons() & Qt.LeftButton:
+            self._drag(event.position())
+            return
         if (event.position() - self._edit_pos).manhattanLength() > EDIT_SLACK:
             self._cancel_edit()
         self._set_hover(self.indexAt(event.position().toPoint()).row(), self._stars_at(event.position())[1])
@@ -312,16 +349,70 @@ class TrackTable(QTableView):
             self.hover_row, self.hover_stars = -1, 0
             self.viewport().update()
 
-    # Ein Klick auf eine Zeile, die schon allein markiert ist, und danach Stillhalten öffnet das Feld.
-    # Jede Bewegung, Taste oder jeder weitere Klick bricht das ab; Durchklicken bearbeitet also nie.
+    # ---------- Markieren durch Ziehen ----------
+    # Selbst gemacht: Qt kann weder in der freien Fläche noch auf einem Stern anfangen, und beim
+    # Mitscrollen am Rand bleibt seine Markierung stehen.
+    def _drag(self, pos):
+        if not self._dragging:
+            moved = (pos - self._drag_pos).manhattanLength() >= QApplication.startDragDistance()
+            if self._press_row >= 0:  # auf einem Stern gedrückt: erst in einer anderen Zeile ist es Markieren
+                moved = self.rowAt(round(pos.y())) != self._press_row
+            if not moved:
+                return
+            self._cancel_edit()
+            self._dragging, self._press_row, self._click_row = True, -1, -1
+            self._set_hover(-1, 0)
+            self.setState(QAbstractItemView.DragSelectingState)
+            self._scroll_timer.start()
+        self._drag_pos = pos
+        self._drag_select()
+
+    def _drag_select(self):
+        """Alle Zeilen zwischen Anfang und Maus markieren (mit Strg zusätzlich zu den schon markierten)."""
+        model, last = self.model(), self.model().rowCount() - 1
+        row = self.rowAt(max(0, min(round(self._drag_pos.y()), self.viewport().height() - 1)))
+        ends = [last + 1 if r < 0 else r for r in (self._drag_from, row)]
+        first, until = min(ends), min(max(ends), last)
+        if (first, until) == self._drag_range:
+            return
+        self._drag_range = first, until
+        chosen = QItemSelection(self._drag_base)
+        if first <= until:
+            chosen.merge(QItemSelection(model.index(first, 0), model.index(until, model.columnCount() - 1)),
+                         QItemSelectionModel.Select)
+            self.selectionModel().setCurrentIndex(model.index(min(ends[1], last), TITLE_COL),
+                                                  QItemSelectionModel.NoUpdate)
+        self.selectionModel().select(chosen, QItemSelectionModel.ClearAndSelect)
+
+    def _drag_scroll(self):
+        y, height = self._drag_pos.y(), self.viewport().height()
+        over = y if y < 0 else max(0, y - height + 4)
+        if over:
+            step = max(4, min(ROW_H * 3, abs(over) / 2))
+            bar = self.verticalScrollBar()
+            bar.setValue(bar.value() + round(step if over > 0 else -step))
+            self._drag_select()
+
+    def _end_drag(self):
+        self._scroll_timer.stop()
+        self._drag_from, self._dragging, self._drag_range = None, False, None
+
+    def busy(self):
+        """Gerade wird bearbeitet, gewartet oder gezogen: die Liste jetzt nicht austauschen."""
+        return self.state() == QAbstractItemView.EditingState or self._drag_from is not None \
+            or self._press_row >= 0 or self._edit_timer.isActive() or self._clear_timer.isActive()
+
+    # Ein Klick und danach Stillhalten öffnet das angeklickte Feld. Jede echte Bewegung, jede Taste und
+    # jeder weitere Klick bricht das ab; zügiges Durchklicken bearbeitet also nie.
     def _cancel_edit(self):
-        self._arm_edit = False
+        self._arm_edit = 0
         self._edit_timer.stop()
 
     def _edit_after_wait(self):
         idx = self._edit_index
         if idx.isValid() and self.hasFocus() and self.selected_rows() == [idx.row()]:
             self.edit_cell(self.model().index(idx.row(), idx.column()))
+            self.edit_by_waiting = True
 
     def _is_second_click(self, row, pos):
         """Eigene Doppelklick-Erkennung: Qt verliert ihn, wenn die Maus leicht verrutscht. Die Zeit zählt ab
@@ -337,6 +428,7 @@ class TrackTable(QTableView):
             self.setFocus()
             self.select_only(row)
             self._press_row, self._click_row = row, -1
+            self._begin_drag(row, event)
             return
         if event.button() == Qt.RightButton:
             row = self.indexAt(event.position().toPoint()).row()
@@ -348,22 +440,32 @@ class TrackTable(QTableView):
         plain = event.button() == Qt.LeftButton and event.modifiers() == Qt.NoModifier
         second = plain and self._is_second_click(row, pos)
         arm = (plain and not second and idx.isValid() and COLUMN_IDS[idx.column()] in EDITABLE
-               and self.state() != QAbstractItemView.EditingState and self.selected_rows() == [row]
-               and self.hasFocus() and time.monotonic() - self._focus_at > 0.5)  # nicht beim Klick ins Fenster
+               and self.state() != QAbstractItemView.EditingState
+               and time.monotonic() - self._active_at > 0.5)  # nicht beim Klick, der das Fenster nach vorn holt
+        delay = EDIT_DELAY if self.selected_rows() == [row] and self.hasFocus() else EDIT_DELAY_NEW
+        self._begin_drag(row, event)
         super().mousePressEvent(event)
-        self._arm_edit, self._edit_index, self._edit_pos = arm, QPersistentModelIndex(idx), pos
+        self._arm_edit, self._edit_index, self._edit_pos = delay if arm else 0, QPersistentModelIndex(idx), pos
         self._click_row, self._click_pos = row if plain and not second else -1, pos
         self._click_at = time.monotonic()
         if second:
             self.play_row.emit(row)
 
+    def _begin_drag(self, row, event):
+        self._end_drag()
+        if event.button() == Qt.LeftButton and not event.modifiers() & Qt.ShiftModifier:
+            self._drag_from, self._drag_pos = row, event.position()
+            add = event.modifiers() & Qt.ControlModifier
+            self._drag_base = QItemSelection(self.selectionModel().selection()) if add else QItemSelection()
+
     def mouseReleaseEvent(self, event):
+        self._end_drag()
         pressed, self._press_row = self._press_row, -1
         if pressed < 0:
             super().mouseReleaseEvent(event)
             if self._arm_edit:
-                self._arm_edit = False
-                self._edit_timer.start(max(EDIT_DELAY, QApplication.doubleClickInterval() + 300))
+                delay, self._arm_edit = self._arm_edit, 0
+                self._edit_timer.start(max(delay, QApplication.doubleClickInterval() + 300))
             return
         row, stars = self._stars_at(event.position())
         if row != pressed:
@@ -389,8 +491,12 @@ class TrackTable(QTableView):
 
     def focusInEvent(self, event):
         super().focusInEvent(event)
-        self._focus_at = time.monotonic()
         self.viewport().update()
+
+    def changeEvent(self, event):
+        super().changeEvent(event)
+        if event.type() == QEvent.ActivationChange and self.isActiveWindow():
+            self._active_at = time.monotonic()
 
     def focusOutEvent(self, event):
         super().focusOutEvent(event)

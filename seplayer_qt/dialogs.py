@@ -130,6 +130,10 @@ class PropertiesDialog(QDialog):
         page.setLayout(lay)
         self.cover = CoverView()
         lay.addWidget(self.cover, 1)
+        self.cover_info = QLabel()
+        self.cover_info.setAlignment(Qt.AlignCenter)
+        self.cover_info.setTextInteractionFlags(Qt.TextSelectableByMouse)
+        lay.addWidget(self.cover_info)
         row = QHBoxLayout()
         row.addStretch(1)
         for text, slot in (("Cover ersetzen …", self._pick_cover), ("Cover entfernen", self._remove_cover)):
@@ -139,8 +143,14 @@ class PropertiesDialog(QDialog):
             row.addWidget(b)
         row.addStretch(1)
         lay.addLayout(row)
-        self.cover.set_cover(taglib.read_cover(self.tracks[0]["path"]))
+        self._show_cover()
         return page
+
+    def _show_cover(self):
+        data = taglib.read_cover(self.tracks[0]["path"])
+        self.cover.set_cover(data)
+        text = self.cover.info or ("Cover nicht lesbar" if data else "Kein Cover")
+        self.cover_info.setText(f"Erste Datei: {text}" if len(self.tracks) > 1 else text)
 
     def _change_cover(self, action, what):
         failed = []
@@ -150,7 +160,7 @@ class PropertiesDialog(QDialog):
                     failed.append(t["filename"])
         if failed:
             QMessageBox.warning(self, "Cover", f"Cover konnte nicht {what} werden bei:\n{_failed_text(failed)}")
-        self.cover.set_cover(taglib.read_cover(self.tracks[0]["path"]))
+        self._show_cover()
         self.on_cover_changed()
 
     def _pick_cover(self):
