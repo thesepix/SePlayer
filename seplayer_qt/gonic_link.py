@@ -3,6 +3,7 @@ Lieblingsalben und Playlists."""
 import os
 import threading
 import time
+from dataclasses import replace
 
 from PySide6.QtCore import QObject, QTimer, Signal
 
@@ -27,6 +28,7 @@ class GonicLink(QObject):
         self._ended = False      # Queue zu Ende: das Stoppen danach ist keine Pause
         self._accepting = None
         self.albums, self.playlists = [], []
+        self._changing = 0       # Änderungen unterwegs: bis dahin gilt, was der Nutzer angeklickt hat
         self._by_path = {}       # Ordner -> Album
         self._lists_at, self._lists_ok = None, False  # zuletzt gefragt / schon einmal geklappt
         self._answer.connect(self._on_answer)
@@ -64,6 +66,7 @@ class GonicLink(QObject):
         if sync:
             self._report(sync)
             sync.stop(timeout)
+            self._changing = 0
             self._set_lists([], [])
             self._lists_at, self._lists_ok = None, False
         self._set_offer(None)
@@ -161,7 +164,22 @@ class GonicLink(QObject):
         """Im Hintergrund nachsehen, was am Handy geändert wurde."""
         if self.sync and (now or self._lists_at is None or time.monotonic() - self._lists_at > LISTS_EVERY):
             self._lists_at = time.monotonic()
-            self.run(lambda shelf: (shelf.albums(), shelf.playlists()), lambda r: self._set_lists(*r), quiet=True)
+            self.run(lambda shelf: (shelf.albums(), shelf.playlists()), self._on_refreshed, quiet=True)
+
+    def _on_refreshed(self, lists):
+        self._lists_ok = True
+        if not self._changing:
+            self._set_lists(*lists)
+
+    def mark(self, playlist, paths, on):
+        """Häkchen sofort zeigen; was der Server daraus macht, kommt mit der Antwort."""
+        files = {os.path.normcase(p) for p in paths}
+        for i, p in enumerate(self.playlists):
+            if p.id == playlist.id:
+                new = p.paths | files if on else p.paths - files
+                lists = list(self.playlists)
+                lists[i] = replace(p, paths=new, count=p.count + len(new) - len(p.paths))
+                self._set_lists(self.albums, lists)
 
     def _set_lists(self, albums, playlists):
         self._lists_ok = True
@@ -189,10 +207,31 @@ class GonicLink(QObject):
     def change_playlist(self, work, then):
         """`work(shelf)` ändert eine Playlist; die Liste der Playlists wird danach neu gelesen."""
         def both(shelf):
-            result = work(shelf)
-            return result, shelf.playlists()
+            try:
+                result, error = work(shelf), None
+            except gonic.GonicError as exc:
+                result, error = None, exc
+                if exc.kind != "server":
+                    return None, exc, None
+            try:
+                return result, error, shelf.playlists()
+            except gonic.GonicError:  # geändert ist es, nur das Nachlesen ging nicht
+                return result, error, None
 
         def done(answer):
-            self._set_lists(self.albums, answer[1])
-            then(answer[0])
-        self.run(both, done, changes=True)
+            result, error, playlists = answer
+            self._changing = max(0, self._changing - 1)
+            if not self._changing:
+                if playlists is None:
+                    self.refresh_lists(now=True)  # Häkchen zurücknehmen, sobald der Server wieder da ist
+                    self._lists_ok = False
+                else:
+                    self._set_lists(self.albums, playlists)
+            if error is not None:
+                self.failed.emit(str(error))
+            else:
+                then(result)
+
+        if self.sync:
+            self._changing += 1
+            self.run(both, done, changes=True)

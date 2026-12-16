@@ -94,7 +94,8 @@ class FakeGonic:
         if name in ("getPlaylists", "getPlaylist"):
             def shown(key, entries):
                 title, songs, owner = self.lists[key]
-                out = {"id": key, "name": title, "owner": owner, "songCount": len(songs)}
+                out = {"id": key, "name": title, "owner": owner, "songCount": len(songs),
+                       "changed": f"{title}{songs}"}
                 # wie gonic: verschwundene Dateien zählen in der Übersicht mit, fehlen aber in den Einträgen
                 return {**out, "entry": [self._child(s) for s in songs if s in self.songs]} if entries else out
             if name == "getPlaylists":

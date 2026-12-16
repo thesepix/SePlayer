@@ -50,10 +50,23 @@ class RowDelegate(QStyledItemDelegate):
             font.setBold(True)
             p.setFont(font)
         r = rect.adjusted(PAD, 0, -PAD, 0)
+        if col == "title" and view.collected:
+            r.setRight(view.plus_rect(index).left() - 4)
+            self._paint_plus(p, view, index, row, selected and focused, hover)
+            p.setPen(theme.color(name))
         text = " ".join(str(index.data() or "").split())  # mehrzeilige Kommentare in eine Zeile
         p.drawText(r, (Qt.AlignRight if col in RIGHT_ALIGNED else Qt.AlignLeft) | Qt.AlignVCenter,
                    p.fontMetrics().elidedText(text, Qt.ElideRight, r.width()))
         p.restore()
+
+    @staticmethod
+    def _paint_plus(p, view, index, row, strong, hover):
+        box = QRectF(view.plus_rect(index))
+        box = QRectF(box.center().x() - 10, box.center().y() - 10, 20, 20)
+        if view.collected(row):
+            theme.draw_icon(p, "check", box, theme.colors["acc_sel" if strong else "acc"])
+        else:
+            theme.draw_icon(p, "plus", box, theme.colors["fg" if hover else "sel_dim" if strong else "dim"])
 
     def _paint_rating(self, p, index, selected, hover, focused):
         view = self.parent()
@@ -111,12 +124,15 @@ class Header(QHeaderView):
 class TrackTable(QTableView):
     play_row = Signal(int)           # Zeile in der angezeigten Reihenfolge
     rate_clicked = Signal(int, int)  # Zeile, Sterne
+    collect_clicked = Signal(int)    # Plus/Häkchen einer Zeile
     focus_tree = Signal()
     toggle_play = Signal()
 
     def __init__(self, proxy, parent=None):
         super().__init__(parent)
         self.hover_row, self.hover_stars = -1, 0
+        self.collected = None  # beim Sammeln: Zeile -> schon in der Playlist?
+        self._on_plus = False  # dort gedrückt: bis zum Loslassen weder ziehen noch auswählen
         self._typed, self._typed_at = "", 0.0
         self._hint = ""
         self._fitting = False
@@ -321,6 +337,20 @@ class TrackTable(QTableView):
                 return idx.row(), stars_from_x(rect, pos.x())
         return -1, 0
 
+    def plus_rect(self, index):
+        cell = self.visualRect(index.siblingAtColumn(TITLE_COL))
+        return QRect(cell.right() - 33, cell.y(), 30, cell.height())
+
+    def set_collected(self, collected):
+        self.collected = collected
+        self.viewport().update()
+
+    def _plus_at(self, pos):
+        idx = self.indexAt(pos.toPoint())
+        if self.collected and idx.isValid() and idx.column() == TITLE_COL and self.plus_rect(idx).contains(pos.toPoint()):
+            return idx.row()
+        return -1
+
     def _set_hover(self, row, stars):
         if (row, stars) != (self.hover_row, self.hover_stars):
             old, self.hover_row, self.hover_stars = self.hover_row, row, stars
@@ -328,6 +358,8 @@ class TrackTable(QTableView):
                 self.viewport().update(QRect(0, self.rowViewportPosition(r), self.viewport().width(), ROW_H))
 
     def mouseMoveEvent(self, event):
+        if self._on_plus and event.buttons() & Qt.LeftButton:
+            return
         if self._drag_from is not None and event.buttons() & Qt.LeftButton:
             self._drag(event.position())
             return
@@ -423,6 +455,12 @@ class TrackTable(QTableView):
 
     def mousePressEvent(self, event):
         self._cancel_edit()
+        plus = self._plus_at(event.position()) if event.button() == Qt.LeftButton else -1
+        if plus >= 0:  # ändert die Markierung nicht, sonst gingen mehrere markierte Titel verloren
+            self._click_row, self._on_plus = -1, True
+            self.setFocus()
+            self.collect_clicked.emit(plus)
+            return
         row, stars = self._stars_at(event.position())
         if stars and event.button() == Qt.LeftButton and event.modifiers() == Qt.NoModifier:
             self.setFocus()
@@ -460,6 +498,9 @@ class TrackTable(QTableView):
 
     def mouseReleaseEvent(self, event):
         self._end_drag()
+        if self._on_plus:
+            self._on_plus = False
+            return
         pressed, self._press_row = self._press_row, -1
         if pressed < 0:
             super().mouseReleaseEvent(event)
@@ -478,7 +519,7 @@ class TrackTable(QTableView):
             self.rate_clicked.emit(row, stars)
 
     def mouseDoubleClickEvent(self, event):
-        if event.button() != Qt.LeftButton:
+        if event.button() != Qt.LeftButton or self._plus_at(event.position()) >= 0:
             return
         self._clear_timer.stop()
         self._cancel_edit()

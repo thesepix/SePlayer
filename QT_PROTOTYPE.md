@@ -48,6 +48,10 @@ Hintergrund-Thread), Anbindung an den Player in `seplayer_qt/gonic_link.py`, Lei
   Ordner-Favoriten, die nur in SePlayer existieren. Ansicht mit Covern in `seplayer_qt/albums.py`.
 - `updatePlaylist` entfernt nach Nummer. Vorher wird neu gelesen: hat sich die Playlist geändert oder zählt der Server
   Einträge mit, deren Datei er nicht mehr findet, wird nicht entfernt, sonst träfe es falsche Titel.
+- Herz: oben neben der Suche (angezeigter Ordner), auf dem Cover und per Doppelklick darauf (Ordner des Titels im Cover).
+- Playlists mit einem Klick: „Sammeln“ (Knopf oben, Strg+P) zeigt in jeder Zeile Plus/Häkchen für die gewählte Playlist;
+  das Plus beim laufenden Titel öffnet alle Playlists mit Häkchen. Häkchen wechseln sofort (`GonicLink.mark`), bis
+  alle Änderungen beantwortet sind, dann gilt der Stand vom Server.
 - Noch offen: Titel in einer Playlist umsortieren. Bewertungen gleicht SePlayer bewusst nicht mit gonic ab.
 
 ## Offen

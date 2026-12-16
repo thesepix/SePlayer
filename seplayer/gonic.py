@@ -366,6 +366,7 @@ class Playlist:
     name: str
     count: int
     own: bool              # nur eigene lassen sich ändern
+    paths: frozenset = frozenset()  # Dateien auf diesem Rechner (normcase), für Häkchen
 
 
 @dataclass
@@ -382,6 +383,7 @@ class Shelf:
 
     def __init__(self, client, library):
         self.client, self.library = client, library
+        self._lists = {}   # Playlist-ID -> (Stand, Dateien): nur geänderte werden neu gelesen
         self._paths = {}   # Album-ID -> Pfad am Server; ändert sich nicht, einmal fragen genügt
 
     def albums(self):
@@ -415,9 +417,31 @@ class Shelf:
 
     def playlists(self):
         found = [Playlist(p["id"], p.get("name") or "Playlist", p.get("songCount") or 0,
-                          (p.get("owner") or self.client.user).casefold() == self.client.user.casefold())
+                          (p.get("owner") or self.client.user).casefold() == self.client.user.casefold(),
+                          self._files(p))
                  for p in self.client.playlists()]
         return sorted(found, key=lambda p: (p.name.casefold(), p.id))
+
+    def _files(self, listed):
+        key, state = listed["id"], (listed.get("changed"), listed.get("songCount"))
+        if key not in self._lists or self._lists[key][0] != state:
+            try:
+                entries = self.client.playlist(key).get("entry") or []
+            except GonicError as exc:
+                if exc.kind != "server":
+                    raise
+                return frozenset()
+            paths = (local_path(self.library.root, e.get("path")) for e in entries)
+            self._lists[key] = state, frozenset(os.path.normcase(p) for p in paths if p)
+        return self._lists[key][1]
+
+    def drop(self, playlist_id, paths):
+        """Dateien aus einer Playlist nehmen, egal an welcher Stelle sie stehen."""
+        opened, gone = self.open(playlist_id), {os.path.normcase(p) for p in paths}
+        rows = [i for i, (_id, path) in enumerate(opened.entries) if path and os.path.normcase(path) in gone]
+        if rows:
+            self.remove(opened, rows)
+        return len(rows)
 
     def open(self, playlist_id):
         stored = next((p for p in self.playlists() if p.id == playlist_id), None)
@@ -435,6 +459,7 @@ class Shelf:
             new = [i for i in ids if i not in there]
             if new:
                 self.client.update_playlist(playlist_id, songIdToAdd=new)
+                self._lists.pop(playlist_id, None)
             return len(new), len(ids) - len(new)
         return self._with_songs(paths, send)
 
@@ -461,6 +486,7 @@ class Shelf:
             raise GonicError("server", "Die Playlist wurde inzwischen woanders geändert. Sie ist jetzt neu geladen, "
                                        "bitte noch einmal versuchen.")
         self.client.update_playlist(opened.id, songIndexToRemove=sorted(rows))
+        self._lists.pop(opened.id, None)
 
     def _with_songs(self, paths, send):
         """`send(Titel-IDs)`. Fehlt ein Titel oder lehnt der Server ab, einmal mit frisch gelesenen Ordnern:

@@ -4,7 +4,7 @@ import sys
 
 from PySide6.QtCore import QRectF, QSize, Qt, Signal
 from PySide6.QtGui import QColor, QPainter, QPainterPath, QPixmap
-from PySide6.QtWidgets import (QAbstractButton, QFrame, QHBoxLayout, QLabel, QLineEdit, QSizePolicy,
+from PySide6.QtWidgets import (QAbstractButton, QFrame, QHBoxLayout, QLabel, QLineEdit, QMenu, QSizePolicy,
                                QPushButton, QSlider, QWidget)
 
 from seplayer.util import format_size
@@ -17,6 +17,8 @@ class IconButton(QAbstractButton):
         super().__init__(parent)
         self.name = name
         self.round = round_
+        self.tint = "acc"
+        self.icon_size = 18
         self.active = False  # in Akzentfarbe (eingeschaltet)
         self.setFixedSize(QSize(*size))
         self.setFocusPolicy(Qt.NoFocus)  # die Tasten bleiben bei Baum/Liste
@@ -49,7 +51,7 @@ class IconButton(QAbstractButton):
                 p.setPen(Qt.NoPen)
                 p.setBrush(theme.color("line" if self.isDown() else "hover"))
                 p.drawRoundedRect(r, 5, 5)
-            fg, size = c["acc"] if self.active else c["fg"] if hover else c["dim"], 18
+            fg, size = c[self.tint] if self.active else c["fg"] if hover else c["dim"], self.icon_size
         theme.draw_icon(p, self.name, QRectF(r.center().x() - size / 2, r.center().y() - size / 2, size, size), fg)
 
 
@@ -197,12 +199,57 @@ class OfferBar(QFrame):
         self._elide()
 
 
+class CheckMenu(QMenu):
+    """Menü mit Häkchen, das beim Anklicken offen bleibt: mehrere Playlists hintereinander wählen."""
+
+    def mouseReleaseEvent(self, event):
+        action = self.actionAt(event.position().toPoint())
+        if action and action.isCheckable() and action.isEnabled():
+            action.trigger()
+        else:
+            super().mouseReleaseEvent(event)
+
+
+class CollectBar(QFrame):
+    """Leiste über der Liste: Playlist wählen, dann genügt in jeder Zeile ein Klick auf das Plus."""
+    closed = Signal()
+
+    def __init__(self):
+        super().__init__()
+        self.setObjectName("collect")
+        self.setFixedHeight(38)
+        self.pick = QPushButton()
+        self.pick.setObjectName("small")
+        self.pick.setFocusPolicy(Qt.NoFocus)
+        self.menu = QMenu(self.pick)
+        self.pick.setMenu(self.menu)
+        self.hint = QLabel("＋ in der Zeile fügt hinzu, ✓ nimmt wieder heraus")
+        self.hint.setObjectName("dim")
+        self.hint.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
+        self.close_btn = IconButton("win_close", "Fertig", (28, 28))
+        self.close_btn.clicked.connect(self.closed)
+        lay = QHBoxLayout(self)
+        lay.setContentsMargins(14, 0, 8, 0)
+        lay.setSpacing(10)
+        lay.addWidget(QLabel("Sammeln in"))
+        lay.addWidget(self.pick)
+        lay.addWidget(self.hint, 1)
+        lay.addWidget(self.close_btn)
+        self.hide()
+
+
 class CoverView(QWidget):
+    love_clicked = Signal()
+    BADGE = 38
+
     def __init__(self, parent=None):
         super().__init__(parent)
         self._pm = QPixmap()
         self._scaled = None
         self.info = ""
+        self.love = None  # None = kein Herz, sonst: ist dieses Album ein Lieblingsalbum?
+        self._on_badge = self._pressed = False
+        self.setMouseTracking(True)
         self.setMinimumHeight(90)
 
     def set_cover(self, data):
@@ -216,6 +263,56 @@ class CoverView(QWidget):
             self.info = "  ·  ".join(filter(None, (f"{pm.width()} × {pm.height()} Pixel", format_size(len(data)), kind)))
         self.setToolTip(self.info)
         self.update()
+
+    def set_love(self, love):
+        if love != self.love:
+            self.love = love
+            self.update()
+
+    def _badge(self):
+        """Platz des Herzens: unten rechts im Cover."""
+        side = max(10, min(self.width(), self.height()) - 24)
+        x, y = (self.width() + side) / 2, (self.height() + side) / 2
+        return QRectF(x - self.BADGE - 8, y - self.BADGE - 8, self.BADGE, self.BADGE)
+
+    def mouseMoveEvent(self, event):
+        on = self.love is not None and self._badge().contains(event.position())
+        if on != self._on_badge:
+            self._on_badge = on
+            self.setCursor(Qt.PointingHandCursor if on else Qt.ArrowCursor)
+            self.setToolTip(("Aus Lieblingsalben entfernen" if self.love else "Zu Lieblingsalben") if on else self.info)
+            self.update()
+
+    def leaveEvent(self, _event):
+        self._on_badge = False
+        self.update()
+
+    def mousePressEvent(self, event):
+        self._pressed = event.button() == Qt.LeftButton and self.love is not None \
+            and self._badge().contains(event.position())
+
+    def mouseReleaseEvent(self, event):
+        pressed, self._pressed = self._pressed, False
+        if pressed and self._badge().contains(event.position()):
+            self.love_clicked.emit()
+
+    def mouseDoubleClickEvent(self, event):
+        # auf dem Herz selbst hat schon der erste Klick umgeschaltet
+        if event.button() == Qt.LeftButton and self.love is not None and not self._badge().contains(event.position()):
+            self.love_clicked.emit()
+
+    def _paint_love(self, p):
+        if self.love is None:
+            return
+        r = self._badge()
+        p.setClipping(False)
+        p.setPen(Qt.NoPen)
+        p.setBrush(QColor(0, 0, 0, 190 if self._on_badge else 140))
+        p.drawEllipse(r)
+        size = 25 if self._on_badge else 23
+        theme.draw_icon(p, "heart_on" if self.love else "heart",
+                        QRectF(r.center().x() - size / 2, r.center().y() - size / 2 + 0.5, size, size),
+                        "#ff5c7a" if self.love else "#ffffff")
 
     def has_cover(self):
         return not self._pm.isNull()
@@ -232,6 +329,7 @@ class CoverView(QWidget):
             s = min(44.0, side / 2)
             theme.draw_icon(p, "note", QRectF(box.center().x() - s / 2, box.center().y() - s / 2, s, s),
                             theme.colors["off"])
+            self._paint_love(p)
             return
         dpr = self.devicePixelRatioF()
         want = round(side * dpr)
@@ -246,6 +344,7 @@ class CoverView(QWidget):
         clip.addRoundedRect(target, 5, 5)
         p.setClipPath(clip)
         p.drawPixmap(target.topLeft(), pm)
+        self._paint_love(p)
 
 
 class Breadcrumb(QLabel):
@@ -337,7 +436,11 @@ class TopBar(QFrame):
         self.search.setFixedHeight(26)
         self.search.setMinimumWidth(90)
         self.search.setMaximumWidth(290)
+        self.collect_btn = IconButton("playlist_add", "Titel für eine Playlist sammeln (Strg+P)")
+        self.collect_btn.icon_size = 21
+        self.collect_btn.hide()
         self.heart_btn = IconButton("heart", "")
+        self.heart_btn.tint, self.heart_btn.icon_size = "heart", 22
         self.heart_btn.hide()
         self.theme_btn = IconButton("moon", "Hell/Dunkel umschalten")
         self.mini_btn = IconButton("mini", "Mini-Player ein/aus")
@@ -347,6 +450,7 @@ class TopBar(QFrame):
         lay.addSpacing(6)
         lay.addWidget(self.where, 5)
         lay.addWidget(self.heart_btn)
+        lay.addWidget(self.collect_btn)
         lay.addSpacing(8)
         lay.addWidget(self.search, 3)
         lay.addStretch(2)

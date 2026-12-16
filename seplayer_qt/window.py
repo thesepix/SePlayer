@@ -9,7 +9,7 @@ import subprocess
 import sys
 from ctypes import wintypes
 
-from PySide6.QtCore import QByteArray, QEvent, QPersistentModelIndex, Qt, QTimer
+from PySide6.QtCore import QByteArray, QEvent, QPersistentModelIndex, QPoint, Qt, QTimer
 from PySide6.QtGui import QAction, QActionGroup, QIcon, QKeySequence, QShortcut
 from PySide6.QtWidgets import (QApplication, QFileDialog, QFrame, QHBoxLayout, QInputDialog, QLabel, QLineEdit,
                                QMainWindow, QMenu, QMessageBox, QSplitter, QStackedWidget, QSystemTrayIcon, QVBoxLayout, QWidget)
@@ -29,7 +29,7 @@ from .player import Player
 from .stars import StarBar
 from .tracklist import TrackTable
 from .watch import FolderWatch
-from .widgets import CoverView, IconButton, NowLabel, OfferBar, Slider, TopBar
+from .widgets import CheckMenu, CollectBar, CoverView, IconButton, NowLabel, OfferBar, Slider, TopBar
 
 STATE_FILE = "state_qt.json"
 LAYOUT = 2  # erhöhen, wenn gespeicherte Spalten/Aufteilungen nicht mehr passen
@@ -233,6 +233,8 @@ class MainWindow(QMainWindow):
         rl = QVBoxLayout(right)
         rl.setContentsMargins(0, 0, 0, 0)
         rl.setSpacing(0)
+        self.collect = CollectBar()
+        rl.addWidget(self.collect)
         self.albums = AlbumView()
         self.pages = QStackedWidget()
         self.pages.addWidget(self.table)
@@ -297,6 +299,10 @@ class MainWindow(QMainWindow):
         self.now_stars = StarBar()
         self.now_stars.setEnabled(False)
         lay.addWidget(self.now_stars)
+        self.btn_add = IconButton("plus", "Laufenden Titel zu Playlists hinzufügen")
+        self.btn_add.icon_size = 22
+        self.btn_add.hide()
+        lay.addWidget(self.btn_add)
         lay.addSpacing(6)
         self.btn_loop = IconButton("loop", "")
         lay.addWidget(self.btn_loop)
@@ -404,6 +410,12 @@ class MainWindow(QMainWindow):
         self.tree.leave.connect(lambda d: self.favs.enter_from(d) if d < 0 and not self.favs.isHidden() else None)
         self.favs.up_requested.connect(self._up_from_favorite)
 
+        self.cover.love_clicked.connect(self._love_cover)
+        self.top.collect_btn.clicked.connect(lambda: self._set_collect(self.collect.isHidden()))
+        self.collect.closed.connect(lambda: self._set_collect(False))
+        self.collect.menu.aboutToShow.connect(self._fill_collect_menu)
+        self.table.collect_clicked.connect(self._collect_row)
+        self.btn_add.clicked.connect(self._show_add_menu)
         self.albums.play.connect(self._play_album)
         self.albums.focus_tree.connect(lambda: self._last_nav.setFocus())
         self.albums.toggle_play.connect(self.toggle_play)
@@ -450,6 +462,7 @@ class MainWindow(QMainWindow):
         def shortcut(key, slot):
             QShortcut(QKeySequence(key), self, slot)
         shortcut("Ctrl+F", self._focus_search)
+        shortcut("Ctrl+P", self._collect_selected)
         shortcut("Ctrl+Right", lambda: self.player.next())
         shortcut("Ctrl+Left", self.player.previous)
         for n in range(6):
@@ -578,7 +591,126 @@ class MainWindow(QMainWindow):
             self._clear_list()
         self.tree.viewport().update()
         self.favs.viewport().update()
+        self._update_collect()
+        self._update_love()
         self._update_view()
+
+    # Sammeln: oben eine Playlist wählen, dann je Titel ein Klick auf das Plus in der Zeile
+    def _target(self):
+        own = [p for p in self.link.playlists if p.own]
+        return next((p for p in own if p.id == self.state.get("collect_in")), own[0] if own else None)
+
+    def _set_collect(self, on):
+        self.collect.setVisible(on and self.link.sync is not None)
+        if on and self._albums_shown():
+            self.message("Zum Sammeln links einen Ordner öffnen")
+        self._update_collect()
+
+    def _update_collect(self):
+        if self.link.sync is None:
+            self.collect.hide()
+        on, target = not self.collect.isHidden(), self._target()
+        self.top.collect_btn.setVisible(self.link.sync is not None and self._mini_restore is None)
+        self.top.collect_btn.set_icon("playlist_add", active=on)
+        self.collect.pick.setText((target.name.replace("&", "&&") if target else "Playlist wählen") + "   ")
+        self.table.set_collected((lambda row: self._in_playlist(target, self._track_at(row)["path"])) if on else None)
+        track = self.player.current
+        self.btn_add.setVisible(self.link.sync is not None)
+        self.btn_add.setEnabled(track is not None)
+        inside = bool(track) and any(self._in_playlist(p, track["path"]) for p in self.link.playlists)
+        self.btn_add.set_icon("check" if inside else "plus", active=inside)
+
+    @staticmethod
+    def _in_playlist(playlist, path):
+        return playlist is not None and os.path.normcase(path) in playlist.paths
+
+    def _fill_collect_menu(self):
+        m, target = self.collect.menu, self._target()
+        m.clear()
+        for p in self.link.playlists:
+            if p.own:
+                a = m.addAction(p.name.replace("&", "&&"), lambda p=p: self._collect_into(p.id))
+                a.setCheckable(True)
+                a.setChecked(target is not None and p.id == target.id)
+        if not m.isEmpty():
+            m.addSeparator()
+        m.addAction("Neue Playlist …", self._new_collect_playlist)
+
+    def _collect_into(self, list_id):
+        self.state["collect_in"] = list_id
+        self._update_collect()
+
+    def _new_collect_playlist(self, rows=()):
+        tracks = [self._track_at(r)["path"] for r in rows]
+        name = self._ask_name("Neue Playlist")
+        if name:
+            def done(result):
+                new = next((p for p in self.link.playlists if p.name == name), None)
+                if new:
+                    self._collect_into(new.id)
+                self.message(self._added_text(name, result) if tracks else f"Playlist „{name}“ angelegt")
+            self.link.change_playlist(lambda shelf: shelf.create(name, tracks), done)
+
+    def _collect_row(self, row):
+        rows = self.table.selected_rows()
+        self._collect_rows(rows if row in rows else [row], row)
+
+    def _collect_selected(self):
+        """Strg+P: Sammeln einschalten, danach die markierten Titel hinzufügen oder herausnehmen."""
+        rows = self.table.selected_rows()
+        if self.collect.isHidden():
+            self._set_collect(True)
+        elif rows:
+            self._collect_rows(rows, rows[0])
+
+    def _collect_rows(self, rows, clicked):
+        target = self._target()
+        if target is None:
+            self._new_collect_playlist(rows)
+            return
+        on = not self._in_playlist(target, self._track_at(clicked)["path"])
+        self._toggle_in(target, [self._track_at(r)["path"] for r in rows], on)
+
+    def _toggle_in(self, playlist, paths, on):
+        """Titel hinzufügen oder herausnehmen; das Häkchen wechselt sofort."""
+        def done(result):
+            text = self._added_text(playlist.name, result) if on else f"{result} Titel aus „{playlist.name}“ entfernt"
+            if self._playlist and self._playlist.id == playlist.id:
+                self.show_playlist(playlist.id, note=text)
+            self.message(text)
+        self.link.mark(playlist, paths, on)
+        self.link.change_playlist(lambda shelf: shelf.add(playlist.id, paths) if on
+                                  else shelf.drop(playlist.id, paths), done)
+
+    def _show_add_menu(self):
+        """Plus beim laufenden Titel: alle Playlists mit Häkchen, bleibt beim Anklicken offen."""
+        track = self.player.current
+        if not track:
+            return
+        path = track["path"]
+        m = CheckMenu(self)
+        m.setAttribute(Qt.WA_DeleteOnClose)
+        for p in self.link.playlists:
+            if p.own:
+                a = m.addAction(p.name.replace("&", "&&"))
+                a.setCheckable(True)
+                a.setChecked(self._in_playlist(p, path))
+                a.triggered.connect(lambda on, p=p: self._toggle_in(p, [path], on))
+        if not m.isEmpty():
+            m.addSeparator()
+        m.addAction("Neue Playlist …", lambda: self._new_playlist(lambda: [path]))
+        top = self.btn_add.mapToGlobal(self.btn_add.rect().topRight())
+        size = m.sizeHint()
+        m.popup(QPoint(top.x() - size.width(), top.y() - size.height() - 4))
+
+    def _love_cover(self):
+        folder = os.path.dirname(self._cover_path) if self._cover_path else None
+        if folder:
+            self._love(folder, not self.link.loved(folder))
+
+    def _update_love(self):
+        shown = self.link.sync is not None and self._cover_path
+        self.cover.set_love(bool(self.link.loved(os.path.dirname(self._cover_path))) if shown else None)
 
     def _albums_shown(self):
         return self.pages.currentWidget() is self.albums
@@ -1125,6 +1257,7 @@ class MainWindow(QMainWindow):
         heart.setVisible(bool(self.link.sync and self._folder and not self._recursive and self._mini_restore is None
                               and (loved or self.model.rowCount() and not self._loader)))
         heart.set_icon("heart_on" if loved else "heart", active=loved)
+        self.top.collect_btn.setVisible(self.link.sync is not None and self._mini_restore is None)
         heart.set_tip("Aus Lieblingsalben entfernen" if loved else "Zu Lieblingsalben")
         self._length = sum(t.get("duration") or 0 for t in self._visible_tracks()) if not self._loader else 0
         self._update_foot()
@@ -1186,6 +1319,7 @@ class MainWindow(QMainWindow):
         if path != self._cover_path:
             self._cover_path = path
             self.cover.set_cover(taglib.read_cover(path) if path else None)
+            self._update_love()
 
     def _cover_changed(self):
         self._cover_path = None
@@ -1206,6 +1340,7 @@ class MainWindow(QMainWindow):
     def _on_track_changed(self, track):
         new = not (self.model.playing_path and same_path(self.model.playing_path, track["path"]))
         self._show_current(track)
+        self._update_collect()
         self.slider.setEnabled(True)
         self.time_total.setText(format_time(track.get("duration") or 0))
         self.model.set_playing(track["path"])
@@ -1333,6 +1468,7 @@ class MainWindow(QMainWindow):
                 ("F2", "angeklicktes Feld in der Liste bearbeiten (auch per Rechtsklick, oder anklicken "
                  "und die Maus kurz stillhalten)"), (f"{ctrl} + F", "in der Liste suchen"),
                 (f"{ctrl} + Umschalt + F", "überall suchen"), ("Buchstaben", "zum passenden Ordner/Titel springen"),
+                (f"{ctrl} + P", "Titel für eine Playlist sammeln, nochmal: markierte hinzufügen/herausnehmen"),
                 (f"{ctrl} + B / {ctrl} + M", "Seitenleiste / Mini-Player"), ("F5", "neu einlesen")]
         QMessageBox.about(self, "Tastenkürzel", "<table cellpadding=4>" + "".join(
             f"<tr><td><b>{k}</b></td><td>{v}</td></tr>" for k, v in rows) + "</table>")

@@ -605,8 +605,8 @@ class FolderTree(QTreeView):
         shown = p.fontMetrics().elidedText(index.data(), Qt.ElideRight, int(text.width()))
         p.drawText(text, Qt.AlignVCenter, shown)
         if loved:
-            theme.draw_icon(p, "heart_on", QRectF(text.x() + p.fontMetrics().horizontalAdvance(shown) + 5, cy - 6, 12, 12),
-                            c["acc"])
+            theme.draw_icon(p, "heart_on", QRectF(text.x() + p.fontMetrics().horizontalAdvance(shown) + 5, cy - 7, 14, 14),
+                            c["heart"])
         p.restore()
 
 

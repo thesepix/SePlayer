@@ -12,13 +12,13 @@ DARK = {
     "bg": "#1b1c1e", "side": "#232427", "bar": "#26282b", "line": "#34363a", "fg": "#e6e7e9",
     "dim": "#9a9da3", "off": "#4b4e54", "hover": "#2d3034", "sel": "#2c4f73", "sel_idle": "#3a3d42",
     "sel_dim": "#b9c9d9", "sel_off": "#86a9cb", "idle_off": "#6c7077", "acc": "#5aa2e0", "acc_sel": "#9fd0ff",
-    "star": "#ffb400", "star_hover": "#ffd25e", "field": "#17181a",
+    "star": "#ffb400", "star_hover": "#ffd25e", "field": "#17181a", "heart": "#ff5c7a",
 }
 LIGHT = {
     "bg": "#ffffff", "side": "#f3f4f5", "bar": "#eceef0", "line": "#d8dadd", "fg": "#1c1d1f",
     "dim": "#666a70", "off": "#c9ccd1", "hover": "#eef1f4", "sel": "#cfe2f5", "sel_idle": "#e1e4e8",
     "sel_dim": "#4d5a68", "sel_off": "#a3bcd4", "idle_off": "#b3b8bf", "acc": "#1f6fb5", "acc_sel": "#145a98",
-    "star": "#e89b00", "star_hover": "#f7b733", "field": "#ffffff",
+    "star": "#e89b00", "star_hover": "#f7b733", "field": "#ffffff", "heart": "#e0294f",
 }
 
 colors = dict(DARK)  # aktuelles Schema; apply() tauscht den Inhalt
@@ -57,6 +57,10 @@ ICONS = {
     "win_close": (False, '<path d="M6.5 6.5l11 11M17.5 6.5l-11 11"/>'),
     "heart": (False, '<path d="M12 19.5C6 15.3 3.5 12.3 3.5 9A4.4 4.4 0 0 1 12 7.2 4.4 4.4 0 0 1 20.5 9c0 3.3-2.5 6.3-8.5 10.5z"/>'),
     "heart_on": (True, '<path d="M12 20.3C5.5 15.8 2.7 12.6 2.7 9A5.2 5.2 0 0 1 12 6 5.2 5.2 0 0 1 21.3 9c0 3.6-2.8 6.8-9.3 11.3z"/>'),
+    "plus": (False, '<circle cx="12" cy="12" r="8.5"/><path d="M12 8v8M8 12h8"/>'),
+    "check": (True, '<path fill-rule="evenodd" d="M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18zM10.9 16.4l-4-4 1.5-1.5'
+                    ' 2.5 2.5 5-5 1.5 1.5z"/>'),
+    "playlist_add": (False, '<path d="M4 6.5h16M4 11.5h10M4 16.5h7M17.5 13v7M14 16.5h7"/>'),
     "playlist": (False, '<path d="M4 6.5h16M4 11.5h9M4 16.5h9"/><path d="M16.5 12v7l4.5-3.5z"/>'),
     "note": (False, '<circle cx="8" cy="17" r="2.5"/><circle cx="17" cy="15" r="2.5"/><path d="M10.5 17V6l9-2v11"/>'),
 }
@@ -98,6 +102,8 @@ QToolTip {{ background: {c['bar']}; color: {c['fg']}; border: 1px solid {c['line
 #playbar {{ background: {c['bar']}; border-top: 1px solid {c['line']}; }}
 #side {{ background: {c['side']}; }}
 #offer {{ background: {c['hover']}; border-top: 1px solid {c['line']}; }}
+#collect {{ background: {c['bar']}; border-bottom: 1px solid {c['line']}; }}
+#small::menu-indicator {{ subcontrol-position: right center; right: 6px; }}
 #small {{ padding: 3px 12px; }}
 #foot {{ background: {c['bg']}; color: {c['dim']}; border-top: 1px solid {c['line']}; padding: 0 12px; }}
 #dim, #hint {{ color: {c['dim']}; }}

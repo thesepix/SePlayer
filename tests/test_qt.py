@@ -1088,6 +1088,87 @@ class TestGonic(QtCase):
             self.win._delete_playlist(self.win.link.playlists[0])
             self.wait(lambda: self.side() == ["Lieblingsalben"])
 
+    def plus(self, row):
+        self.click_list(self.table.plus_rect(self.win.proxy.index(row, TITLE_COL)).center())
+
+    def click_list(self, pos):
+        QTest.mouseClick(self.table.viewport(), Qt.LeftButton, pos=pos)
+
+    def songs(self, key="pl-1"):
+        return [self.server.songs[s] for s in self.server.lists[key][1]]
+
+    def test_collecting_needs_one_click_per_title(self):
+        self.server.lists.update({"pl-1": ["Mix", [], USER], "pl-2": ["Ruhig", [], USER]})
+        self.start("Aaron")
+        self.wait(lambda: "Mix" in self.side())
+        self.win.top.collect_btn.click()
+        self.assertTrue(self.win.collect.isVisible())
+        self.assertIn("Mix", self.win.collect.pick.text())
+        self.table.select_only(0)
+        self.plus(1)
+        self.assertTrue(self.table.collected(1))  # sofort, nicht erst nach der Antwort
+        self.plus(0)
+        self.wait(lambda: self.songs() == [self.BETA, self.ALPHA])
+        self.wait(lambda: not self.win.link._changing)
+        self.assertEqual(self.table.selected_rows(), [0])
+        self.plus(1)
+        self.wait(lambda: self.songs() == [self.ALPHA])
+        self.wait(lambda: not self.win.link._changing)
+        self.assertEqual([self.table.collected(r) for r in (0, 1)], [True, False])
+        self.win.collect.menu.aboutToShow.emit()
+        next(a for a in self.win.collect.menu.actions() if a.text() == "Ruhig").trigger()
+        self.assertFalse(self.table.collected(0))
+        self.table.selectAll()
+        self.plus(0)  # mehrere markiert: alle
+        self.wait(lambda: len(self.songs("pl-2")) == 2)
+        self.settle(QApplication.doubleClickInterval() + 100)
+        self.assertIsNone(self.playing())
+        self.win.collect.close_btn.click()
+        self.assertIsNone(self.table.collected)
+
+    def test_failed_change_takes_mark_back(self):
+        self.server.lists["pl-1"] = ["Mix", ["tr-999"], USER]  # Entfernen lehnt SePlayer hier ab
+        self.server.lists["pl-1"][1].append(self.server.id(self.ALPHA))
+        self.start("Aaron")
+        self.wait(lambda: "Mix" in self.side())
+        self.win._set_collect(True)
+        self.assertTrue(self.table.collected(0))
+        self.plus(0)
+        self.assertFalse(self.table.collected(0))
+        self.wait(lambda: self.warnings)
+        self.assertTrue(self.table.collected(0))
+
+    def test_plus_of_playing_title_stays_open(self):
+        self.server.lists.update({"pl-1": ["Mix", [], USER], "pl-2": ["Ruhig", [], USER]})
+        self.start("Aaron")
+        self.wait(lambda: "Mix" in self.side())
+        self.assertFalse(self.win.btn_add.isEnabled())
+        self.win.play_row(0)
+        self.wait(self.win.btn_add.isEnabled)
+        self.win.btn_add.click()
+        m = QApplication.activePopupWidget()
+        for a in m.actions()[:2]:
+            QTest.mouseClick(m, Qt.LeftButton, pos=m.actionGeometry(a).center())
+            self.assertTrue(a.isChecked())
+            self.assertTrue(m.isVisible())
+        m.close()
+        self.wait(lambda: self.songs("pl-1") == self.songs("pl-2") == [self.ALPHA])
+        self.assertEqual(self.win.btn_add.name, "check")
+
+    def test_love_on_cover(self):
+        self.start("Aaron")
+        cover = self.win.cover
+        self.wait(lambda: cover.love is False)
+        QTest.mouseClick(cover, Qt.LeftButton, pos=cover._badge().center().toPoint())
+        self.wait(lambda: cover.love)
+        self.assertEqual(self.server.stars, [self.server.dirs["Aaron"]])
+        QTest.mouseClick(cover, Qt.LeftButton, pos=cover.rect().center())
+        self.settle(100)
+        self.assertTrue(cover.love)  # ein einfacher Klick aufs Bild tut nichts
+        QTest.mouseDClick(cover, Qt.LeftButton, pos=cover.rect().center())
+        self.wait(lambda: not cover.love)
+        self.assertEqual(self.server.stars, [])
+
     def test_whole_folder_to_playlist_and_failures_are_told(self):
         self.server.lists["pl-1"] = ["Mix", [], USER]
         self.start("Aaron")

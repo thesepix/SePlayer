@@ -314,6 +314,16 @@ class TestShelf(GonicCase):
             self.shelf.remove(opened, [0])
         self.assertEqual(self.server.lists[mix.id][1], [self.server.id(A)])
 
+    def test_drop_and_marks(self):
+        self.shelf.create("Mix", self.files(A, B, C))
+        (mix,) = self.shelf.playlists()
+        self.assertEqual(mix.paths, {os.path.normcase(p) for p in self.files(A, B, C)})
+        self.server.log.clear()
+        self.shelf.playlists()
+        self.assertEqual([n for n, _ in self.server.log], ["getPlaylists"])  # Unverändertes nicht neu lesen
+        self.assertEqual(self.shelf.drop(mix.id, self.files(A, C, OTHER)), 2)
+        self.assertEqual(self.shelf.playlists()[0].paths, {os.path.normcase(self.local(B))})
+
     def test_remove_refused_when_server_hides_entries(self):
         self.server.lists["pl-9"] = ["Alt", ["tr-999", self.server.id(A), self.server.id(OTHER)], USER]
         opened = self.shelf.open("pl-9")
