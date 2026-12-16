@@ -1,0 +1,276 @@
+"""Weiterhören mit gonic (seplayer/gonic.py) gegen einen nachgebauten Server, ohne GUI."""
+import os
+import shutil
+import sys
+import tempfile
+import time
+import unicodedata
+import unittest
+from unittest import mock
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+
+from fake_gonic import PASSWORD, USER, FakeGonic  # noqa: E402
+
+from seplayer import gonic  # noqa: E402
+
+ALBUM = "µ-Ziq/[1995] In Pine Effect"
+A, B, C = (f"{ALBUM}/{n}.flac" for n in ("01 - Eins", "02 - Grüße", "03 - Drei"))
+OTHER = "Björk/Début/01 - Über.mp3"
+FILES = [A, B, C, OTHER, "Band/CD1/Same.mp3", "Band/CD1/same.mp3"]
+
+
+class GonicCase(unittest.TestCase):
+    def setUp(self):
+        cfg = tempfile.mkdtemp(prefix="seplayer_gonic_")
+        self.root = os.path.realpath(tempfile.mkdtemp(prefix="seplayer_musik_"))
+        for d in (cfg, self.root):
+            self.addCleanup(shutil.rmtree, d, True)
+        patcher = mock.patch.dict(os.environ, {"SEPLAYER_CONFIG_DIR": cfg})
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        for f in (A, B, C, "Band/CD1/Same.mp3"):  # OTHER gibt es nur am Server
+            os.makedirs(os.path.dirname(self.local(f)), exist_ok=True)
+            open(self.local(f), "wb").close()
+        self.server = FakeGonic(FILES)
+        self.addCleanup(self.server.close)
+        self.offers = []
+
+    def local(self, path):
+        return os.path.join(self.root, *path.split("/"))
+
+    def client(self, password=PASSWORD, **kw):
+        return gonic.Client(self.server.url, USER, *gonic.make_token(password), name="SePlayer-Test", **kw)
+
+    def sync(self, client=None, **cfg):
+        s = gonic.Sync({"music_dir": self.root, **cfg}, self.offers.append, client or self.client())
+        self.addCleanup(s.stop, 1)
+        return s
+
+    def wait(self, cond, seconds=5):
+        end = time.monotonic() + seconds
+        while not cond():
+            self.assertLess(time.monotonic(), end, "Zeitüberschreitung")
+            time.sleep(0.01)
+
+    def play(self, sync, path, pos, playing=True, **kw):
+        sync.report(self.local(path), pos, [self.local(p) for p in (A, B, C)], playing, **kw)
+
+
+class TestClient(GonicCase):
+    def test_config_holds_no_password(self):
+        salt, token = gonic.make_token("Pässwört")
+        gonic.save_config({"salt": salt, "token": token})
+        with open(gonic.config_path(), encoding="utf-8") as fh:
+            self.assertNotIn("Pässwört", fh.read())
+        self.assertEqual(gonic.load_config()["token"], token)
+
+    def test_clean_url(self):
+        for text, expected in (("server:4747", "http://server:4747"), (" https://a.b/rest/ ", "https://a.b"),
+                               ("", ""), ("ftp://x", ""), ("http://", ""), ("http://x:abc", "")):
+            self.assertEqual(gonic.clean_url(text), expected, text)
+
+    def test_wrong_password_and_unreachable(self):
+        with self.assertRaises(gonic.GonicError) as e:
+            self.client("falsch").ping()
+        self.assertEqual(e.exception.kind, "auth")
+        self.server.close()
+        with self.assertRaises(gonic.GonicError) as e:
+            self.client().ping()
+        self.assertEqual(e.exception.kind, "offline")
+        self.server.http.server_close = self.server.http.shutdown = lambda: None
+
+    def test_connection_message(self):
+        self.assertIn("2 von 3", gonic.check_connection(self.client(), self.root))
+        empty = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, empty, True)
+        self.assertIn("kein Ordner", gonic.check_connection(self.client(), empty))
+
+
+class TestPaths(GonicCase):
+    def test_song_ids(self):
+        lib = gonic.Library(self.client(), self.root)
+        nfd = unicodedata.normalize("NFD", self.local(B))
+        self.assertNotEqual(nfd, self.local(B))
+        greek = self.local(A).replace("\u00b5", "\u03bc")  # griechisches My statt Mikrozeichen
+        for path, expected in ((self.local(A), A), (nfd, B), (self.local(B).upper(), B), (greek, A),
+                               (self.local(OTHER), OTHER)):
+            self.assertEqual(lib.song_id(path), self.server.id(expected), path)
+
+    def test_never_guesses(self):
+        lib = gonic.Library(self.client(), self.root)
+        self.assertEqual(lib.song_id(self.local("Band/CD1/same.mp3")), self.server.id("Band/CD1/same.mp3"))
+        for path in (self.local("Band/CD1/SAME.mp3"), self.local(f"{ALBUM}/04 - Fehlt.flac"),
+                     self.local("Unbekannt/x.mp3"), os.path.join(self.root, "direkt.mp3"),
+                     self.root + "2" + os.sep + "Band" + os.sep + "CD1" + os.sep + "same.mp3"):
+            self.assertIsNone(lib.song_id(path), path)
+
+    def test_folders_are_read_once(self):
+        lib = gonic.Library(self.client(), self.root)
+        for f in (A, B, C, A):
+            lib.song_id(self.local(f))
+        self.assertEqual((len(self.server.calls("getIndexes")), len(self.server.calls("getMusicDirectory"))), (1, 2))
+
+    def test_changed_folder_ids_are_resolved_again(self):
+        lib = gonic.Library(self.client(), self.root)
+        lib.song_id(self.local("Band/CD1/same.mp3"))
+        self.server.dirs = {d: i.replace("al-", "al-9") for d, i in self.server.dirs.items()}
+        self.assertIsNone(lib.song_id(self.local(A)))
+        self.assertEqual(lib.song_id(self.local(A)), self.server.id(A))
+
+    def test_local_path(self):
+        self.assertEqual(gonic.local_path(self.root, A), self.local(A))
+        other = gonic.local_path(self.root, unicodedata.normalize("NFD", B).upper().replace(".FLAC", ".flac"))
+        self.assertTrue(other and os.path.samefile(other, self.local(B)))
+        for bad in ("../x.mp3", "/etc/passwd", "Band/../../x", "", None, "Band/CD1/fehlt.mp3"):
+            self.assertIsNone(gonic.local_path(os.path.join(self.root, "Band"), bad), bad)
+
+
+class TestReport(GonicCase):
+    def test_playing_writes_bookmark_and_queue(self):
+        s = self.sync()
+        s.user_played()
+        self.play(s, B, 192.5)
+        self.wait(lambda: self.server.queue)
+        self.assertEqual(self.server.bookmarks, {self.server.id(B): (192500, "SePlayer-Test")})
+        q = self.server.queue
+        self.assertEqual((q["ids"], q["current"], q["position"], q["by"]),
+                         ([self.server.id(p) for p in (A, B, C)], self.server.id(B), 192500, "SePlayer-Test"))
+
+    def test_only_own_bookmarks_are_deleted(self):
+        foreign = self.server.id(OTHER)
+        self.server.bookmarks = {foreign: (5000, "anderes Gerät"), self.server.id(C): (7000, "Handy")}
+        s = self.sync()
+        s.user_played()
+        for i, path in enumerate((A, C, B)):  # C trägt schon ein fremdes Lesezeichen
+            self.play(s, path, 10 + i)
+            self.wait(lambda p=path: self.server.queue and self.server.queue["current"] == self.server.id(p))
+        s.stop()
+        self.assertEqual(self.server.bookmarks, {foreign: (5000, "anderes Gerät"), self.server.id(C): (11000, "Handy"),
+                                                 self.server.id(B): (12000, "SePlayer-Test")})
+
+    def test_own_bookmark_taken_over_by_phone_stays(self):
+        s = self.sync()
+        s.user_played()
+        self.play(s, A, 10)
+        self.wait(lambda: self.server.queue)
+        self.server.bookmarks[self.server.id(A)] = (99000, "Handy")
+        self.play(s, B, 1)
+        self.wait(lambda: self.server.queue["current"] == self.server.id(B))
+        s.stop()
+        self.assertEqual(self.server.bookmarks[self.server.id(A)], (99000, "Handy"))
+
+    def test_bookmark_of_last_session_is_cleaned_up(self):
+        s = self.sync()
+        s.user_played()
+        self.play(s, A, 10)
+        self.wait(lambda: self.server.queue)
+        s.stop()
+        self.assertIn(self.server.id(A), self.server.bookmarks)  # bleibt fürs Handy
+        s = self.sync(**{k: v for k, v in gonic.load_config().items() if k != "music_dir"})
+        s.user_played()
+        self.play(s, B, 5)
+        self.wait(lambda: list(self.server.bookmarks) == [self.server.id(B)])
+
+    def test_finished_removes_bookmark(self):
+        s = self.sync()
+        s.user_played()
+        self.play(s, A, 10)
+        self.wait(lambda: self.server.queue)
+        s.finished(self.local(A))
+        self.wait(lambda: not self.server.bookmarks)
+
+    def test_unknown_track_is_skipped(self):
+        s = self.sync()
+        s.user_played()
+        self.play(s, "Band/neu.mp3", 10)
+        s.stop()
+        self.assertIsNone(s.last_error)
+        self.assertEqual((self.server.bookmarks, self.server.queue), ({}, None))
+
+    def test_server_away_then_back(self):
+        s = self.sync()
+        s.user_played()
+        with mock.patch.object(s.client, "url", "http://127.0.0.1:9"):
+            self.play(s, A, 10)
+            self.wait(lambda: s.last_error)
+        self.assertEqual(s.last_error.kind, "offline")
+        self.play(s, A, 40)
+        self.wait(lambda: self.server.bookmarks)
+        self.assertEqual(self.server.bookmarks[self.server.id(A)][0], 40000)
+
+    def test_stop_never_waits_long(self):
+        self.server.delay = 6
+        s = self.sync()
+        s.user_played()
+        self.play(s, A, 10)
+        time.sleep(0.1)
+        started = time.monotonic()
+        s.stop()
+        self.assertLess(time.monotonic() - started, 2.5)
+
+
+class TestOffer(GonicCase):
+    def test_phone_state_is_offered_and_protected(self):
+        self.server.phone_plays(B, [A, B, OTHER, C], 192)
+        s = self.sync()
+        s.check()
+        self.wait(lambda: self.offers)
+        offer = self.offers[0]
+        self.assertEqual((offer.title, offer.position, offer.device), ("02 - Grüße", 192.0, "vom Handy"))
+        self.assertEqual((offer.paths, offer.index), ([self.local(p) for p in (A, B, C)], 1))
+        self.play(s, A, 10)  # automatisch fortgesetzt: darf den Stand vom Handy nicht überschreiben
+        s.stop()
+        self.assertEqual(self.server.queue["by"], "Tempus")
+
+    def test_older_or_own_state_is_not_offered(self):
+        for client, ago in (("Tempus", 600), ("SePlayer-Test", 0)):
+            self.server.phone_plays(B, [B], 5, client, ago)
+            self.offers.clear()
+            s = self.sync(last_own=time.time() - 60)
+            s.check()
+            self.wait(lambda: self.offers)
+            self.assertEqual(self.offers, [None])
+            self.assertTrue(s.armed)
+
+    def test_paused_state_does_not_overwrite_newer_phone(self):
+        s = self.sync()
+        s.user_played()
+        self.server.phone_plays(B, [B], 100, ago=-5)
+        self.play(s, A, 10, playing=False)
+        s.stop()
+        self.assertEqual((self.server.queue["by"], self.server.bookmarks), ("Tempus", {}))
+
+    def test_dismissed_offer_stays_away(self):
+        self.server.phone_plays(B, [A, B], 60)
+        s = self.sync()
+        s.check()
+        self.wait(lambda: self.offers)
+        s.dismiss(self.offers[0], playing=False)
+        s.check()
+        self.wait(lambda: len(self.offers) > 1)
+        self.assertIsNone(self.offers[1])
+        self.server.phone_plays(A, [A, B], 5)  # am Handy weitergegangen: wieder interessant
+        s.check()
+        self.wait(lambda: len(self.offers) > 2)
+        self.assertEqual(self.offers[2].title, "01 - Eins")
+
+    def test_missing_file_or_empty_queue_gives_no_offer(self):
+        for prepare in (lambda: None, lambda: self.server.phone_plays(OTHER, [A, OTHER], 60)):
+            prepare()
+            self.offers.clear()
+            s = self.sync()
+            s.check()
+            self.wait(lambda: self.offers)
+            self.assertEqual(self.offers, [None])
+
+    def test_device_names(self):
+        def device(client):
+            return gonic.Offer("", "", 0, client, 0, [], [], 0).device
+        self.assertEqual([device(c) for c in ("Tempus", "SePlayer-Laptop", "Web", "")],
+                         ["vom Handy", "von Laptop", "von Web", "von einem anderen Gerät"])
+
+
+if __name__ == "__main__":
+    unittest.main()

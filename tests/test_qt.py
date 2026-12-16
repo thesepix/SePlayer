@@ -12,6 +12,7 @@ import wave
 from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 os.environ["SEPLAYER_NO_TRAY"] = "1"
 
@@ -29,7 +30,9 @@ except ImportError:
         raise
     HAVE_QT = False
 
-from seplayer import fileops
+from fake_gonic import PASSWORD, USER, FakeGonic
+
+from seplayer import fileops, gonic
 from seplayer import state as statelib
 from seplayer import tags as taglib
 
@@ -743,6 +746,140 @@ class TestDialogs(QtCase):
         self.loaded()
         self.assertEqual(self.win.model.rowCount(), 3)
         self.assertTrue(os.path.getsize(self.path("Aaron", "01 - Alpha.flac")) > 0)
+
+
+class TestGonic(QtCase):
+    """Weiterhören von Anfang bis Ende: Fenster, echte Wiedergabe, nachgebauter Server."""
+    ALPHA, BETA = "Aaron/01 - Alpha.wav", "Aaron/02 - Beta.wav"
+
+    def setUp(self):
+        super().setUp()
+        self.server = FakeGonic([f"{d}/{n}.wav" for d in ("Aaron", "AK1200") for n in ("01 - Alpha", "02 - Beta")])
+        self.addCleanup(self.server.close)
+        salt, token = gonic.make_token(PASSWORD)
+        self.cfg = {"enabled": True, "url": self.server.url, "user": USER, "salt": salt, "token": token,
+                    "music_dir": self.base}
+
+    def start(self, *folder, **state):
+        gonic.save_config(self.cfg)
+        self.open(*folder, **state)
+
+    def bar(self):
+        return not self.win.offer_bar.isHidden()
+
+    def current_is(self, path):
+        return self.server.queue and self.server.queue["current"] == self.server.id(path)
+
+    def test_pc_to_phone(self):
+        self.start("Aaron")
+        self.win.play_row(1)
+        self.wait(lambda: self.current_is(self.BETA))
+        self.win.player.seek(12)
+        self.wait(lambda: self.server.queue["position"] >= 12000)
+        self.win.player.toggle()
+        self.settle(300)
+        self.win.player.previous()  # nach mehr als 3 s: Titelanfang
+        self.win.player.previous()
+        self.wait(lambda: self.current_is(self.ALPHA))
+        self.wait(lambda: list(self.server.bookmarks) == [self.server.id(self.ALPHA)])
+        self.assertEqual(len(self.server.queue["ids"]), 2)
+
+    def test_phone_to_pc(self):
+        self.server.phone_plays(self.BETA, ["AK1200/01 - Alpha.wav", self.BETA, self.ALPHA], 14)
+        self.start()
+        self.wait(self.bar)
+        self.assertEqual(self.win.offer_bar.detail.text(), "0:14, vom Handy")
+        self.assertIsNone(self.playing())  # nie von selbst
+        QTest.mouseClick(self.win.offer_bar.play, Qt.LeftButton)
+        self.wait(lambda: self.win.player.position() >= 14)
+        self.assertEqual(os.path.normpath(self.playing()), os.path.normpath(self.path(*self.BETA.split("/"))))
+        self.assertEqual((len(self.win.player.queue), self.win.player.index), (3, 1))
+        self.assertEqual(os.path.normpath(self.win._folder), os.path.normpath(self.path("Aaron")))
+        self.assertFalse(self.bar())
+        self.wait(lambda: self.server.queue["by"] == gonic.client_name())
+        self.assertGreaterEqual(self.server.queue["position"], 14000)
+
+    def test_resumed_playback_keeps_phone_state_until_user_plays(self):
+        self.server.phone_plays(self.BETA, [self.BETA], 20)
+        self.start(last_folder=self.path("Aaron"), last_track=self.path("Aaron", "01 - Alpha.wav"), last_position=3,
+                   last_playing=True)
+        self.wait(self.bar)
+        self.wait(self.win.player.is_playing)
+        self.win.player.toggle()  # Pause ist noch kein Abspielen
+        self.settle(900)
+        self.assertEqual(self.server.queue["by"], "Tempus")
+        self.win.player.toggle()
+        self.wait(lambda: self.current_is(self.ALPHA))
+        self.assertFalse(self.bar())
+
+    def test_offer_when_returning_to_window_and_dismiss(self):
+        self.start("Aaron")
+        self.settle(200)
+        self.assertFalse(self.bar())
+        self.server.phone_plays(self.ALPHA, [self.ALPHA], 5)
+        self.win.link.window_activated()
+        self.wait(self.bar)
+        QTest.mouseClick(self.win.offer_bar.close_btn, Qt.LeftButton)
+        self.assertFalse(self.bar())
+        self.win.close()
+        self.assertEqual(self.server.queue["by"], "Tempus")
+
+    def test_end_of_queue_removes_bookmark(self):
+        self.start("Aaron")
+        self.win.play_row(1)
+        self.wait(lambda: self.server.bookmarks)
+        self.win.player.next(auto=True)
+        self.wait(lambda: not self.server.bookmarks)
+        self.settle(900)
+        self.assertEqual(self.server.bookmarks, {})
+
+    def test_closing_reports_last_position(self):
+        self.start("Aaron")
+        self.win.play_row(0)
+        self.wait(lambda: self.current_is(self.ALPHA))
+        self.win.player.mp.setPosition(21000)
+        self.wait(lambda: self.win.player.position() >= 21)
+        self.win.close()
+        self.assertGreaterEqual(self.server.queue["position"], 21000)
+
+    def test_off_or_unreachable_changes_nothing(self):
+        for cfg in ({**self.cfg, "enabled": False}, {**self.cfg, "url": "http://127.0.0.1:9"}):
+            gonic.save_config(cfg)
+            self.open("Aaron")
+            self.win.play_row(0)
+            self.settle(900)
+            self.assertTrue(self.win.player.is_playing())
+            self.win.close()
+        self.assertEqual((self.server.log, self.warnings), ([], []))
+
+    def test_settings(self):
+        def dialog(cfg):
+            d = dialogs.PreferencesDialog(None, True, True, True, cfg)
+            self.addCleanup(d.deleteLater)
+            return d.gonic
+        g = dialog({})
+        self.assertFalse(g.enabled.isChecked())
+        self.assertFalse(g.changed())
+        g.enabled.setChecked(True)
+        self.assertIn("Adresse", g.problem())
+        g.url.setText(self.server.url.removeprefix("http://") + "/")
+        g.user.setText(USER)
+        self.assertIn("Passwort", g.problem())
+        g.password.setText("falsch")
+        g.music_dir.setText(self.base)
+        g.test.click()
+        self.wait(lambda: "Passwort stimmen nicht" in g.result.text())
+        g.password.setText(PASSWORD)
+        g.test.click()
+        self.wait(lambda: "2 von 2" in g.result.text())
+        cfg = g.config({"own_bookmarks": ["tr-1"]})
+        self.assertNotIn("own_bookmarks", cfg)  # galt für einen anderen Server
+        self.assertNotIn(PASSWORD, str(cfg))
+        self.assertTrue(gonic.is_ready(cfg))
+        again = dialog(cfg)
+        self.assertFalse(again.changed())
+        self.assertEqual(again.problem(), "")
+        self.assertEqual(again.password.text(), "")
 
 
 if __name__ == "__main__":

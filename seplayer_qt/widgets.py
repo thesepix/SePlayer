@@ -5,7 +5,7 @@ import sys
 from PySide6.QtCore import QRectF, QSize, Qt, Signal
 from PySide6.QtGui import QColor, QPainter, QPainterPath, QPixmap
 from PySide6.QtWidgets import (QAbstractButton, QFrame, QHBoxLayout, QLabel, QLineEdit, QSizePolicy,
-                               QSlider, QWidget)
+                               QPushButton, QSlider, QWidget)
 
 from . import theme
 
@@ -143,6 +143,56 @@ class NowLabel(QWidget):
             p.setFont(self.font())
             p.setPen(theme.color("dim"))
             p.drawText(r, Qt.AlignVCenter, p.fontMetrics().elidedText(self._rest, Qt.ElideRight, r.width()))
+
+
+class OfferBar(QFrame):
+    """Schmale Leiste: woanders zuletzt gehörten Titel hier weiterhören. Drängt sich nicht auf, kein Dialog."""
+    accepted = Signal()
+    dismissed = Signal()
+
+    def __init__(self):
+        super().__init__()
+        self.setObjectName("offer")
+        self.setFixedHeight(40)
+        self._title = ""
+        self.label, self.detail = QLabel(), QLabel()
+        for w in (self.label, self.detail):
+            w.setTextFormat(Qt.PlainText)  # Text kommt vom Server
+        self.label.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
+        self.detail.setObjectName("dim")
+        self.play = QPushButton("Weiterhören")
+        self.play.setObjectName("small")
+        self.play.setFocusPolicy(Qt.NoFocus)
+        self.play.clicked.connect(self.accepted)
+        self.close_btn = IconButton("win_close", "Nicht jetzt", (28, 28))
+        self.close_btn.clicked.connect(self.dismissed)
+        lay = QHBoxLayout(self)
+        lay.setContentsMargins(14, 0, 8, 0)
+        lay.setSpacing(10)
+        lay.addWidget(self.label, 1)
+        lay.addWidget(self.detail)
+        lay.addWidget(self.play)
+        lay.addWidget(self.close_btn)
+        self.hide()
+
+    def set_offer(self, title, detail):
+        self._title = title
+        self.detail.setText(detail)
+        self.label.setToolTip(html.escape(title))
+        self._elide()
+
+    def _elide(self):
+        self.label.setText(self.label.fontMetrics().elidedText(
+            f"Weiterhören: {self._title}", Qt.ElideRight, self.label.width()))
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        self._elide()
+
+    def showEvent(self, event):
+        super().showEvent(event)
+        self.layout().activate()
+        self._elide()
 
 
 class CoverView(QWidget):

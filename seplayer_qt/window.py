@@ -14,18 +14,20 @@ from PySide6.QtGui import QAction, QActionGroup, QIcon, QKeySequence, QShortcut
 from PySide6.QtWidgets import (QApplication, QFileDialog, QFrame, QHBoxLayout, QLabel, QMainWindow, QMenu,
                                QMessageBox, QSplitter, QSystemTrayIcon, QVBoxLayout, QWidget)
 
+from seplayer import gonic
 from seplayer import state as statelib
 from seplayer import tags as taglib
 from seplayer.util import title_from_filename
 
 from . import __version__, theme
 from .dialogs import ConvertDialog, OrganizeDialog, PreferencesDialog, PropertiesDialog, SearchDialog
+from .gonic_link import GonicLink
 from .library import KIND, PATH, FavoriteList, FolderTree, display_name, same_path
 from .models import COLUMN_IDS, COLUMNS, TrackModel, TrackView, format_time, load_async
 from .player import Player
 from .stars import StarBar
 from .tracklist import TrackTable
-from .widgets import CoverView, IconButton, NowLabel, Slider, TopBar
+from .widgets import CoverView, IconButton, NowLabel, OfferBar, Slider, TopBar
 
 STATE_FILE = "state_qt.json"
 LAYOUT = 2  # erhöhen, wenn gespeicherte Spalten/Aufteilungen nicht mehr passen
@@ -184,6 +186,8 @@ class MainWindow(QMainWindow):
         super().changeEvent(event)
         if event.type() == QEvent.WindowStateChange and hasattr(self, "top"):
             self.top.update_max_button()
+        elif event.type() == QEvent.ActivationChange and hasattr(self, "link") and self.isActiveWindow():
+            self.link.window_activated()
 
     # ---------- Aufbau ----------
     def _build_ui(self):
@@ -216,12 +220,14 @@ class MainWindow(QMainWindow):
         self.foot = QLabel()
         self.foot.setObjectName("foot")
         self.foot.setFixedHeight(25)
+        self.offer_bar = OfferBar()
         right = QWidget()
         rl = QVBoxLayout(right)
         rl.setContentsMargins(0, 0, 0, 0)
         rl.setSpacing(0)
         rl.addWidget(self.table, 1)
         rl.addWidget(self.foot)
+        rl.addWidget(self.offer_bar)
 
         self.main = QSplitter(Qt.Horizontal)
         self.main.setHandleWidth(1)
@@ -407,6 +413,11 @@ class MainWindow(QMainWindow):
         self.player.state_changed.connect(
             lambda playing: self.btn_play.set_icon("pause" if playing else "play"))
         self.player.error.connect(self._on_play_error)
+        self.link = GonicLink(self.player, self)
+        self.link.offer_changed.connect(self._show_offer)
+        self.link.continued.connect(lambda path: self.goto_folder(os.path.dirname(path)))
+        self.offer_bar.accepted.connect(self.link.accept)
+        self.offer_bar.dismissed.connect(self.link.dismiss)
 
         def shortcut(key, slot):
             QShortcut(QKeySequence(key), self, slot)
@@ -441,6 +452,14 @@ class MainWindow(QMainWindow):
         else:
             self._update_view()
         self.tree.setFocus()
+        self.link.configure(gonic.load_config())
+
+    def _show_offer(self, offer):
+        """Leiste „Weiterhören“ unter der Liste: ein anderes Gerät hat zuletzt gespielt."""
+        if offer:
+            title = f"{offer.artist} – {offer.title}" if offer.artist else offer.title
+            self.offer_bar.set_offer(title, f"{format_time(offer.position)}, {offer.device}")
+        self.offer_bar.setVisible(offer is not None)
 
     def _resume(self, path):
         """Nur wenn der Titel im zuletzt geöffneten Ordner liegt — der Ordner gewinnt (Nutzerwunsch)."""
@@ -623,6 +642,7 @@ class MainWindow(QMainWindow):
     def play_row(self, row):
         if 0 <= row < self.proxy.rowCount():
             self.player.play_queue(self._visible_tracks(), row)
+            self.player.user_played.emit()
 
     def toggle_play(self):
         if self.player.current:
@@ -958,8 +978,14 @@ class MainWindow(QMainWindow):
 
     def _open_preferences(self):
         dialog = PreferencesDialog(self, self.dark, self.state.get("autoload_last", True),
-                                   self.state.get("resume_last", True))
+                                   self.state.get("resume_last", True), gonic.load_config())
         if dialog.exec():
+            if dialog.gonic.changed():
+                self.link.close()  # schreibt noch seinen letzten Stand in die alte Datei
+                cfg = dialog.gonic.config(gonic.load_config())
+                if not gonic.save_config(cfg):
+                    QMessageBox.warning(self, "Einstellungen", "Die Einstellungen für gonic ließen sich nicht speichern.")
+                self.link.configure(cfg)
             self.state["autoload_last"] = dialog.autoload.isChecked()
             self.state["resume_last"] = dialog.resume.isChecked()
             if dialog.dark.isChecked() != self.dark:
@@ -1025,6 +1051,8 @@ class MainWindow(QMainWindow):
         self._save_timer.stop()
         if self._loader:
             self._loader.cancelled = True
+        self.hide()  # das Melden an gonic darf kurz dauern
+        self.link.close()
         self.player.stop()
         if self.tray:
             self.tray.hide()  # kein Geister-Icon

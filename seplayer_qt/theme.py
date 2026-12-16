@@ -94,6 +94,8 @@ QToolTip {{ background: {c['bar']}; color: {c['fg']}; border: 1px solid {c['line
 #topbar {{ background: {c['bar']}; border-bottom: 1px solid {c['line']}; }}
 #playbar {{ background: {c['bar']}; border-top: 1px solid {c['line']}; }}
 #side {{ background: {c['side']}; }}
+#offer {{ background: {c['hover']}; border-top: 1px solid {c['line']}; }}
+#small {{ padding: 3px 12px; }}
 #foot {{ background: {c['bg']}; color: {c['dim']}; border-top: 1px solid {c['line']}; padding: 0 12px; }}
 #dim, #hint {{ color: {c['dim']}; }}
 QTreeView {{ background: {c['side']}; border: 0; outline: 0; }}

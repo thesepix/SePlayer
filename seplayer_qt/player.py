@@ -17,6 +17,9 @@ class Player(QObject):
     position_changed = Signal(float, float)  # Position, Dauer (Sekunden)
     state_changed = Signal(bool)        # spielt?
     error = Signal(str)
+    seeked = Signal()
+    user_played = Signal()              # der Nutzer hat selbst etwas gestartet (nicht: automatisch fortgesetzt)
+    queue_finished = Signal(object)     # letzter Titel lief bis zum Ende
 
     def __init__(self, parent=None, volume=0.7):
         super().__init__(parent)
@@ -33,6 +36,8 @@ class Player(QObject):
         self.loop_mode = "off"
         self._pending_seek = None
         self._pending_pause = False
+        self.user_started = False
+        self.user_played.connect(self._on_user_played)
         self.mp.positionChanged.connect(self._on_position)
         self.mp.playbackStateChanged.connect(
             lambda s: self.state_changed.emit(s == QMediaPlayer.PlayingState))
@@ -49,6 +54,9 @@ class Player(QObject):
         self.audio.volumeChanged.connect(nothing)
         self.audio.volumeChanged.disconnect(nothing)
 
+    def _on_user_played(self):
+        self.user_started = True
+
     # --- Zustand ---
     @property
     def current(self):
@@ -57,8 +65,15 @@ class Player(QObject):
     def is_playing(self):
         return self.mp.playbackState() == QMediaPlayer.PlayingState
 
+    def is_paused(self):
+        return self.mp.playbackState() == QMediaPlayer.PausedState
+
     def position(self):
         return self.mp.position() / 1000.0
+
+    def resume_position(self):
+        """Wie position(), aber richtig, solange ein Startpunkt noch nicht angesprungen ist."""
+        return self.position() if self._pending_seek is None else self._pending_seek
 
     def duration(self):
         d = self.mp.duration() / 1000.0
@@ -92,6 +107,7 @@ class Player(QObject):
             self.mp.pause()
         else:
             self.mp.play()
+            self.user_played.emit()
 
     def stop(self):
         self.mp.stop()
@@ -105,18 +121,22 @@ class Player(QObject):
         nxt = self.index + 1
         if nxt >= len(self.queue):
             if auto and self.loop_mode != "all":
+                self.queue_finished.emit(self.current)
                 self.mp.stop()
                 return
             nxt = 0
         self._load(nxt)
+        if not auto:
+            self.user_played.emit()
 
     def previous(self):
         if not self.queue:
             return
         if self.position() > 3:
-            self.mp.setPosition(0)
+            self.seek(0)
             return
         self._load((self.index - 1) % len(self.queue))
+        self.user_played.emit()
 
     def extend_queue(self, tracks):
         """Vollständige Liste nachreichen, ohne den laufenden Titel zu stören."""
@@ -134,6 +154,9 @@ class Player(QObject):
 
     def seek(self, seconds):
         self.mp.setPosition(int(max(0.0, seconds) * 1000))
+        self.seeked.emit()
+        if self.is_playing():
+            self.user_played.emit()
 
     def set_volume(self, value):
         self.audio.setVolume(max(0.0, min(1.0, value)))

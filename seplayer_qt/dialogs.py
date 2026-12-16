@@ -3,13 +3,14 @@
 Die Datei-Logik steckt in seplayer.fileops und wird mit der tkinter-Version geteilt.
 """
 import os
+import threading
 
 from PySide6.QtCore import QObject, QRunnable, Qt, QThreadPool, Signal
 from PySide6.QtWidgets import (QButtonGroup, QCheckBox, QDialog, QDialogButtonBox, QFileDialog, QFormLayout,
-                               QHBoxLayout, QLabel, QLineEdit, QListWidget, QListWidgetItem, QMessageBox,
+                               QGroupBox, QHBoxLayout, QLabel, QLineEdit, QListWidget, QListWidgetItem, QMessageBox,
                                QPushButton, QRadioButton, QTabWidget, QVBoxLayout, QWidget)
 
-from seplayer import fileops
+from seplayer import fileops, gonic
 from seplayer import tags as taglib
 from seplayer.util import format_size, stars_text
 
@@ -474,8 +475,116 @@ class SearchDialog(QDialog):
 
 # ---------- Einstellungen ----------
 
+class GonicSettings(QGroupBox):
+    """Zugang zum Musikserver. Das Passwort wird nur in Salt+Token umgerechnet und nie gespeichert."""
+    _tested = Signal(int, str)
+
+    def __init__(self, cfg):
+        super().__init__("Weiterhören mit gonic")
+        self._cfg, self._run = cfg, 0
+        self.enabled = QCheckBox("Wiedergabe mit dem Musikserver abgleichen")
+        self.url = QLineEdit(cfg.get("url") or "")
+        self.url.setPlaceholderText("http://musikserver:4747")
+        self.user = QLineEdit(cfg.get("user") or "")
+        self.password = QLineEdit()
+        self.password.setEchoMode(QLineEdit.Password)
+        if cfg.get("token"):
+            self.password.setPlaceholderText("gespeichert – leer lassen, um es zu behalten")
+        self.music_dir = QLineEdit(cfg.get("music_dir") or "")
+        self.music_dir.setPlaceholderText("derselbe Ordner, den der Server einliest")
+        pick = QPushButton("Wählen …")
+        pick.setAutoDefault(False)
+        pick.clicked.connect(self._pick)
+        folder = QHBoxLayout()
+        folder.addWidget(self.music_dir, 1)
+        folder.addWidget(pick)
+        self.test = QPushButton("Verbindung testen")
+        self.test.setAutoDefault(False)
+        self.test.clicked.connect(self._test)
+        self.result = _wrapped("")
+        self._tested.connect(self._show)
+        self.fields = QWidget()
+        form = QFormLayout(self.fields)
+        form.setContentsMargins(0, 0, 0, 0)
+        form.addRow("Adresse", self.url)
+        form.addRow("Benutzer", self.user)
+        form.addRow("Passwort", self.password)
+        form.addRow("Musikordner", folder)
+        form.addRow(self.test)
+        form.addRow(self.result)
+        lay = QVBoxLayout(self)
+        lay.addWidget(self.enabled)
+        lay.addWidget(self.fields)
+        self.enabled.toggled.connect(self.fields.setEnabled)
+        self.enabled.setChecked(bool(cfg.get("enabled")))
+        self.fields.setEnabled(self.enabled.isChecked())
+
+    def _pick(self):
+        path = QFileDialog.getExistingDirectory(self, "Musikordner", self.music_dir.text())
+        if path:
+            self.music_dir.setText(os.path.normpath(path))
+
+    def config(self, base=None):
+        """Eingaben als Einstellungen; `base` liefert, was der Abgleich sich gemerkt hat."""
+        cfg = dict(self._cfg if base is None else base)
+        url, user, folder = gonic.clean_url(self.url.text()), self.user.text().strip(), self.music_dir.text().strip()
+        if (url, user) != (cfg.get("url"), cfg.get("user")):  # anderer Server: Gemerktes gilt dort nicht
+            for key in ("own_bookmarks", "last_own", "dismissed"):
+                cfg.pop(key, None)
+        cfg.update(enabled=self.enabled.isChecked(), url=url, user=user,
+                   music_dir=os.path.normpath(folder) if folder else "")
+        if self.password.text():
+            cfg["salt"], cfg["token"] = gonic.make_token(self.password.text())
+        return cfg
+
+    def changed(self):
+        keys = ("enabled", "url", "user", "salt", "token", "music_dir")
+        new = self.config()
+        return any((new.get(k) or "") != (self._cfg.get(k) or "") for k in keys)
+
+    def problem(self):
+        """Was noch fehlt, oder ''."""
+        cfg = self.config()
+        if not cfg["url"]:
+            return "Bitte eine gültige Adresse eintragen, zum Beispiel http://musikserver:4747"
+        if not cfg["user"] or not cfg.get("token"):
+            return "Bitte Benutzer und Passwort eintragen."
+        if not os.path.isdir(cfg["music_dir"]):
+            return "Bitte den Musikordner auf diesem Rechner wählen."
+        return ""
+
+    def _test(self):
+        problem = self.problem()
+        self._run += 1
+        if problem:
+            self.result.setText(problem)
+            return
+        self.test.setEnabled(False)
+        self.result.setText("Verbinde …")
+        cfg, run = self.config(), self._run
+
+        def work():
+            try:
+                text = gonic.check_connection(
+                    gonic.Client(cfg["url"], cfg["user"], cfg["salt"], cfg["token"]), cfg["music_dir"])
+            except gonic.GonicError as exc:
+                text = str(exc)
+            except Exception:
+                text = "Unter dieser Adresse antwortet kein Musikserver."
+            try:
+                self._tested.emit(run, text)
+            except RuntimeError:
+                pass  # Dialog inzwischen geschlossen
+        threading.Thread(target=work, daemon=True).start()
+
+    def _show(self, run, text):
+        if run == self._run:
+            self.test.setEnabled(True)
+            self.result.setText(text)
+
+
 class PreferencesDialog(QDialog):
-    def __init__(self, parent, dark, autoload, resume):
+    def __init__(self, parent, dark, autoload, resume, gonic_cfg):
         super().__init__(parent)
         self.setWindowTitle("Einstellungen")
         self.dark = QRadioButton("Dunkel")
@@ -495,4 +604,13 @@ class PreferencesDialog(QDialog):
         lay.addLayout(row)
         lay.addWidget(self.autoload)
         lay.addWidget(self.resume)
-        lay.addWidget(_buttons(self, "Speichern", self.accept)[0])
+        self.gonic = GonicSettings(gonic_cfg)
+        lay.addWidget(self.gonic)
+        lay.addWidget(_buttons(self, "Speichern", self._save)[0])
+        self.setMinimumWidth(520)
+
+    def _save(self):
+        problem = self.gonic.problem() if self.gonic.enabled.isChecked() else ""
+        self.gonic.result.setText(problem)  # eingeschaltet, aber unvollständig: gleich sagen, was fehlt
+        if not problem:
+            self.accept()

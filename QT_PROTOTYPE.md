@@ -21,6 +21,22 @@ Eigener Zustand in `state_qt.json`. Beim ersten Start werden Favoriten, Ordner u
 - Windows malt beim Aktivieren/Verschieben seine eigene Titelleiste über die obere Zeile; `MainWindow.nativeEvent`
   fängt diese Malaufträge ab.
 
+## Weiterhören mit gonic (Branch `wip/gonic`)
+
+Einstellungen → „Weiterhören mit gonic“, standardmäßig aus. Logik in `seplayer/gonic.py` (nur Standardbibliothek, ein
+Hintergrund-Thread), Anbindung an den Player in `seplayer_qt/gonic_link.py`, Leiste `OfferBar` unter der Liste.
+
+- Zugang in `gonic.json` im Konfig-Verzeichnis: nur Salt+Token, nie das Passwort. Das Paar genügt aber zum Anmelden.
+- Meldet bei Pause, Titelwechsel, Sprung, Beenden und alle 30 s: Lesezeichen (`createBookmark`) und höchstens 200 Titel
+  Queue (`savePlayQueue`). Anfragen gehen als POST, damit die Zugangsdaten nicht in Adressen und Protokollen stehen.
+- Eigene Lesezeichen tragen den Clientnamen als Kommentar. Gelöscht wird nur, was diesen Kommentar noch hat. Liegt am
+  laufenden Titel ein fremdes, rückt dessen Stelle mit, Kommentar und Lesezeichen bleiben.
+- `Sync.armed`: nach dem Start wird erst gemeldet, wenn kein neuerer Stand eines anderen Geräts wartet oder der Nutzer
+  selbst abspielt. Pausiert wird vor dem Melden nachgesehen, ob ein anderes Gerät inzwischen weitergespielt hat.
+- Zuordnung nur über den Pfad unterhalb des Musikordners; mehrdeutig oder unbekannt = überspringen. Dateien direkt im
+  Musikordner führt `getIndexes` nicht auf.
+- Noch offen: Lieblingsalben (star/unstar), Playlists.
+
 ## Offen
 - Test durch den Nutzer unter Windows; macOS und Linux bisher nur automatisch getestet, nie von Hand.
 - Release-Build (`build.yml`) baut weiterhin die tkinter-Version.

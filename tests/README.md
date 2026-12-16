@@ -8,6 +8,7 @@ Vor jedem Commit reicht: **`python3 tools/check.py`** (Syntax + AST + Workflow-Y
 - `test_tags.py` — Tag/Rating-Roundtrip auf temporaerer WAV-Datei (mutagen)
 
 - `test_rating_spec.py` — Bewertungen nach RATING_SPEC.md
+- `test_gonic.py` — Weiterhören mit gonic gegen einen nachgebauten Server (`fake_gonic.py`), ohne Netz und Display
 
 ## GUI-Tests
 
