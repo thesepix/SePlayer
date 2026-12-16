@@ -16,7 +16,7 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 os.environ["SEPLAYER_NO_TRAY"] = "1"
 
 try:
-    from PySide6.QtCore import QEvent, QPoint, Qt
+    from PySide6.QtCore import SIGNAL, QEvent, QPoint, Qt
     from PySide6.QtTest import QTest
     from PySide6.QtWidgets import QApplication, QMessageBox
     from seplayer_qt import dialogs, models, window
@@ -471,6 +471,30 @@ class TestWindow(QtCase):
         self.assertEqual(self.playing(), self.path("Aaron", "02 - Beta.wav"))
         self.key(Qt.Key_Left, mods=Qt.ControlModifier)
         self.assertEqual(self.playing(), self.path("Aaron", "01 - Alpha.wav"))
+
+    def test_audio_thread_never_waits_for_python(self):
+        """Sonst kann das Programm beim Stoppen für immer hängen (siehe Player._avoid_deadlock)."""
+        self.open("Aaron")
+        audio = self.win.player.audio
+
+        def links():
+            return sum(audio.receivers(SIGNAL(s)) for s in ("volumeChanged(float)", "mutedChanged(bool)",
+                                                            "deviceChanged()"))
+        idle = links()
+        self.win.play_row(0)
+        self.settle(300)
+        if links() == idle:
+            self.skipTest("keine Tonausgabe")
+        interval = sys.getswitchinterval()
+        sys.setswitchinterval(10)  # dieser Thread gibt Python nicht her
+        try:
+            self.win.player.stop()
+            end = time.perf_counter() + 0.3
+            while time.perf_counter() < end:
+                pass
+            self.assertEqual(links(), idle)
+        finally:
+            sys.setswitchinterval(interval)
 
     def test_state_round_trip_and_resume(self):
         target = self.path("Aaron", "02 - Beta.wav")

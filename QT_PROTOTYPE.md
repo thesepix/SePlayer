@@ -21,6 +21,6 @@ Eigener Zustand in `state_qt.json`. Beim ersten Start werden Favoriten, Ordner u
 ## Offen
 - Test durch den Nutzer unter Windows; macOS und Linux bisher nur automatisch getestet, nie von Hand.
 - Release-Build (`build.yml`) baut weiterhin die tkinter-Version.
-- Einmal (CI, Windows, Commit 347ef02) blieb `test_arrows_never_change_playback` direkt nach dem Start einer Wiedergabe
-  hängen; Ursache unbekannt, danach nicht mehr reproduzierbar. Die Tests geben in so einem Fall jetzt alle Threads aus.
+- Seltene Hänger in der CI: Deadlock zwischen Qt-Audio-Thread und GUI-Thread, behoben in `Player._avoid_deadlock`.
+  Hängt ein Test, geben die Tests alle Threads aus, unter macOS zusätzlich die vollständigen Aufrufstapel.
 - Linux braucht zum Abspielen u. a. `libva2`, `libva-drm2`, `libva-x11-2`, `libpulse0` (Liste in `.github/workflows/qt-tests.yml`).

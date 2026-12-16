@@ -22,6 +22,7 @@ class Player(QObject):
         super().__init__(parent)
         self.audio = QAudioOutput(self)
         self.audio.setVolume(volume)
+        self._avoid_deadlock()
         self.mp = QMediaPlayer(self)
         self.mp.setAudioOutput(self.audio)
         self._devices = QMediaDevices(self)  # Kopfhörer an-/abgesteckt: zum neuen Standardgerät wechseln
@@ -37,6 +38,16 @@ class Player(QObject):
             lambda s: self.state_changed.emit(s == QMediaPlayer.PlayingState))
         self.mp.mediaStatusChanged.connect(self._on_status)
         self.mp.errorOccurred.connect(lambda _e, msg: self.error.emit(msg or "Wiedergabefehler"))
+
+    def _avoid_deadlock(self):
+        """Beim Stoppen löst der Audio-Thread von Qt seine Verbindungen zu `audio`. PySide sieht dabei beim
+        ersten Mal nach, ob Python `disconnectNotify` überschreibt, und braucht dafür den GIL — während Qt
+        eine Sperre hält. Wartet der GUI-Thread gerade auf diese Sperre, hängt das Programm für immer.
+        Einmal hier verbinden und lösen: PySide merkt sich die Antwort, der Audio-Thread kommt ohne GIL aus."""
+        def nothing(*_args):
+            pass
+        self.audio.volumeChanged.connect(nothing)
+        self.audio.volumeChanged.disconnect(nothing)
 
     # --- Zustand ---
     @property
