@@ -20,6 +20,7 @@ class FakeGonic:
             parts = path.split("/")[:-1]
             for n in range(1, len(parts) + 1):
                 self.dirs.setdefault("/".join(parts[:n]), f"al-{len(self.dirs) + 1}")
+        self.ratings = {}  # Titel-ID -> Sterne
         self.log, self.delay = [], 0.0
         outer = self
 
@@ -60,7 +61,8 @@ class FakeGonic:
 
     def _child(self, song):
         path = self.songs[song]
-        return {"id": song, "isDir": False, "path": path, "artist": "Band",
+        rating = {"userRating": self.ratings[song]} if self.ratings.get(song) else {}  # wie gonic: 0 fehlt
+        return {"id": song, "isDir": False, "path": path, "artist": "Band", **rating,
                 "title": path.rsplit("/", 1)[-1].rsplit(".", 1)[0]}
 
     def answer(self, name, params, query):
@@ -103,7 +105,11 @@ class FakeGonic:
             return {"playlist": shown(one("id"), True)} if one("id") in self.lists else error(70, "playlist not found")
         if any(s not in self.songs for k in ("songId", "songIdToAdd") for s in params.get(k, [])):
             return error(70, "couldn't find a track with that id")
-        if name == "star":
+        if name == "setRating":
+            if one("id") not in self.songs:
+                return error(0, "fetch track: record not found")
+            self.ratings[one("id")] = int(one("rating"))
+        elif name == "star":
             self.stars.append(one("albumId"))
         elif name == "unstar":
             self.stars = [s for s in self.stars if s != one("albumId")]

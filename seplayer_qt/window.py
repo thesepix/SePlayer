@@ -223,6 +223,7 @@ class MainWindow(QMainWindow):
 
         self.model = TrackModel(self)
         self.model.write_guard = self.player.release_file
+        self.model.on_rated = lambda track: self.link.rate(track)
         self.proxy = TrackView(self.model, self)
         self.table = TrackTable(self.proxy)
         self.table.setContextMenuPolicy(Qt.CustomContextMenu)
@@ -449,6 +450,7 @@ class MainWindow(QMainWindow):
         self.link = GonicLink(self.player, self)
         self.link.lists_changed.connect(self._on_lists)
         self.link.failed.connect(self._on_server_failed)
+        self.link.upload_changed.connect(lambda text, running: self.message(text, 4000 if running else 20000))
         self.tree.loved = self.favs.loved = self.link.loved
         self.link.offer_changed.connect(self._show_offer)
         self.link.continued.connect(lambda path: self.goto_folder(os.path.dirname(path)))
@@ -1178,7 +1180,7 @@ class MainWindow(QMainWindow):
         tracks = self.selected_tracks()
         if tracks:
             PropertiesDialog(self, tracks, self.player.release_file, self.model.refresh_track,
-                             self._cover_changed).exec()
+                             self._cover_changed, self.model.on_rated).exec()
 
     def _open_organize(self):
         tracks = self.selected_tracks()
@@ -1461,9 +1463,10 @@ class MainWindow(QMainWindow):
     def _open_preferences(self):
         dialog = PreferencesDialog(self, self.dark, self.state.get("autoload_last", True),
                                    self.state.get("resume_last", True), gonic.load_config())
-        if self.link.sync:
-            dialog.gonic.result.setText(self.link.sync.status())
-        if dialog.exec():
+        dialog.gonic.attach(self.link)
+        accepted = dialog.exec()
+        self.link.upload_changed.disconnect(dialog.gonic._show_upload)
+        if accepted:
             if dialog.gonic.changed():
                 self.link.close()  # schreibt noch seinen letzten Stand in die alte Datei
                 cfg = dialog.gonic.config(gonic.load_config())

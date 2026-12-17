@@ -2,6 +2,7 @@
 
 Tasten und Klicks laufen als echte Qt-Ereignisse durch die Widgets."""
 import faulthandler
+import gc
 import os
 import shutil
 import sys
@@ -49,6 +50,12 @@ def _wav(path, seconds=30):
 
 
 @unittest.skipUnless(HAVE_QT, "PySide6 nicht installiert")
+def setUpModule():
+    """Reste der tkinter-Tests im selben Prozess hier wegräumen: Träfe die Speicherbereinigung sie erst in einem
+    Hintergrund-Thread, bricht Tcl den ganzen Lauf ab („async handler deleted by the wrong thread“)."""
+    gc.collect()
+
+
 class QtCase(unittest.TestCase):
     """base/{Aaron, AK1200, Music/{Album1, Album2}, zebra}; je zwei Titel in Aaron, AK1200, Album1/2."""
 
@@ -953,6 +960,16 @@ class TestGonic(QtCase):
         self.wait(lambda: self.server.queue["by"] == gonic.client_name())
         self.assertGreaterEqual(self.server.queue["position"], 14000)
 
+    def test_late_offer_does_not_come_back(self):
+        self.server.phone_plays(self.BETA, [self.BETA], 14)
+        self.start("Aaron")
+        self.wait(self.bar)
+        offer, sync = self.win.link.offer, self.win.link.sync
+        self.win.play_row(0)
+        self.win.link._found.emit(sync, offer)  # war beim Abspielen schon unterwegs
+        self.settle(50)
+        self.assertFalse(self.bar())
+
     def test_resumed_playback_keeps_phone_state_until_user_plays(self):
         self.server.phone_plays(self.BETA, [self.BETA], 20)
         self.start(last_folder=self.path("Aaron"), last_track=self.path("Aaron", "01 - Alpha.wav"), last_position=3,
@@ -1248,6 +1265,30 @@ class TestGonic(QtCase):
         self.win.play_row(0)
         self.wait(lambda: self.server.queue)
         self.wait(lambda: "Zuletzt gemeldet" in self.win.link.sync.status())
+
+    def test_ratings_reach_server(self):
+        self.start("Aaron")
+        self.win._rate_row(0, 4)
+        self.wait(lambda: self.server.ratings == {self.server.id(self.ALPHA): 4})
+        self.win.table.selectAll()
+        self.win.rate_selection(3)
+        self.wait(lambda: self.server.ratings == {self.server.id(self.ALPHA): 3, self.server.id(self.BETA): 3})
+        self.server.ratings = {self.server.id(self.BETA): 5}  # am Handy geändert
+
+        def use(dialog):
+            g = dialog.gonic
+            g.upload.click()
+            self.assertIn("abbrechen", g.upload.text())
+            self.wait(lambda: "Fertig" in g.result.text())
+            self.assertEqual(g.upload.text(), g.UPLOAD)
+            g.url.setText("http://anders")
+            g.upload.click()
+            self.assertIn("zuerst", g.result.text())
+            return 0
+        with mock.patch.object(dialogs.PreferencesDialog, "exec", use):
+            self.win._open_preferences()
+        self.assertEqual(self.server.ratings, {self.server.id(self.ALPHA): 3, self.server.id(self.BETA): 5})
+        self.assertIn("1 Titel: am Server andere Sterne", self.win.foot.text())
 
     def test_settings(self):
         def dialog(cfg):

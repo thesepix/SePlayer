@@ -47,10 +47,10 @@ def _failed_text(names):
 class PropertiesDialog(QDialog):
     """tracks: ausgewählte Titel (Mehrfachauswahl möglich)."""
 
-    def __init__(self, parent, tracks, guard, on_saved, on_cover_changed):
+    def __init__(self, parent, tracks, guard, on_saved, on_cover_changed, on_rated=None):
         super().__init__(parent)
         self.tracks, self.guard = tracks, guard
-        self.on_saved, self.on_cover_changed = on_saved, on_cover_changed
+        self.on_saved, self.on_cover_changed, self.on_rated = on_saved, on_cover_changed, on_rated
         multi = len(tracks) > 1
         self.setWindowTitle(f"Eigenschaften — {len(tracks)} Dateien" if multi
                             else f"Eigenschaften — {tracks[0]['filename']}")
@@ -198,6 +198,8 @@ class PropertiesDialog(QDialog):
                 t.update(fields)
             if rate and ok_rating:
                 t["rating"] = stars
+                if self.on_rated:
+                    self.on_rated(t)
             if not (ok_fields and ok_rating):
                 failed.append(t["filename"])
             self.on_saved(t)
@@ -488,11 +490,12 @@ class SearchDialog(QDialog):
 class GonicSettings(QGroupBox):
     """Zugang zum Musikserver. Das Passwort wird nur in Salt+Token umgerechnet und nie gespeichert."""
     _tested = Signal(int, str)
+    UPLOAD = "Alle Sterne zum Server übertragen"
 
     def __init__(self, cfg):
         super().__init__("Musikserver gonic")
         self._cfg, self._run = cfg, 0
-        self.enabled = QCheckBox("Mit dem Musikserver abgleichen: Weiterhören, Lieblingsalben und Playlists")
+        self.enabled = QCheckBox("Mit dem Musikserver abgleichen: Weiterhören, Lieblingsalben, Playlists, Sterne")
         self.url = QLineEdit(cfg.get("url") or "")
         self.url.setPlaceholderText("http://musikserver:4747")
         self.user = QLineEdit(cfg.get("user") or "")
@@ -511,6 +514,17 @@ class GonicSettings(QGroupBox):
         self.test = QPushButton("Verbindung testen")
         self.test.setAutoDefault(False)
         self.test.clicked.connect(self._test)
+        self.upload = QPushButton(self.UPLOAD)
+        self.upload.setAutoDefault(False)
+        self.upload.setToolTip("Damit auch das Handy die Sterne aus deinen Dateien zeigt. Die Dateien bleiben unverändert,\n"
+                               "und wo am Server schon andere Sterne stehen, bleiben diese. Neue meldet SePlayer von selbst.")
+        self.upload.clicked.connect(self._start_upload)
+        self.link = None
+        self.upload.setEnabled(False)
+        buttons = QHBoxLayout()
+        buttons.addWidget(self.test)
+        buttons.addWidget(self.upload)
+        buttons.addStretch(1)
         self.result = _wrapped("")
         self._tested.connect(self._show)
         self.fields = QWidget()
@@ -520,7 +534,7 @@ class GonicSettings(QGroupBox):
         form.addRow("Benutzer", self.user)
         form.addRow("Passwort", self.password)
         form.addRow("Musikordner", folder)
-        form.addRow(self.test)
+        form.addRow(buttons)
         form.addRow(self.result)
         lay = QVBoxLayout(self)
         lay.addWidget(self.enabled)
@@ -528,6 +542,28 @@ class GonicSettings(QGroupBox):
         self.enabled.toggled.connect(self.fields.setEnabled)
         self.enabled.setChecked(bool(cfg.get("enabled")))
         self.fields.setEnabled(self.enabled.isChecked())
+
+    def attach(self, link):
+        """Mit dem laufenden Abgleich verbinden: Stand zeigen, Sterne übertragen."""
+        self.link = link
+        if link.sync:
+            self.result.setText(link.sync.status())
+            self.upload.setEnabled(True)
+        if link.uploading():
+            self._show_upload("Sterne werden übertragen …", True)
+        link.upload_changed.connect(self._show_upload)
+
+    def _start_upload(self):
+        if self.link.uploading():
+            self.link.cancel_upload()
+        elif self.changed():
+            self.result.setText("Die Einstellungen sind geändert. Bitte zuerst auf „Speichern“ klicken.")
+        else:
+            self.link.upload_ratings()
+
+    def _show_upload(self, text, running):
+        self.upload.setText("Übertragen abbrechen" if running else self.UPLOAD)
+        self.result.setText(text)
 
     def _pick(self):
         path = QFileDialog.getExistingDirectory(self, "Musikordner", self.music_dir.text())
@@ -539,7 +575,7 @@ class GonicSettings(QGroupBox):
         cfg = dict(self._cfg if base is None else base)
         url, user, folder = gonic.clean_url(self.url.text()), self.user.text().strip(), self.music_dir.text().strip()
         if (url, user) != (cfg.get("url"), cfg.get("user")):  # anderer Server: Gemerktes gilt dort nicht
-            for key in ("own_bookmarks", "last_own", "dismissed"):
+            for key in ("own_bookmarks", "last_own", "dismissed", "ratings"):
                 cfg.pop(key, None)
         cfg.update(enabled=self.enabled.isChecked(), url=url, user=user,
                    music_dir=os.path.normpath(folder) if folder else "")

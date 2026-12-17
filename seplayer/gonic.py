@@ -2,6 +2,7 @@
 
 Client   Aufrufe mit Salt+Token, klare Fehlerarten
 Library  lokale Datei <-> Titel am Server, immer über den Pfad relativ zum Musikordner
+Upload   überträgt einmalig alle Sterne aus den Dateien; einzelne neue meldet Sync.rate
 Shelf    Lieblingsalben (star) und Playlists des Servers; läuft in demselben Hintergrund-Thread
 Sync     Hintergrund-Thread: meldet die Wiedergabe (Lesezeichen + Play-Queue) und sucht den Stand anderer Geräte
 
@@ -25,12 +26,14 @@ from datetime import datetime, timezone
 from email.utils import parsedate_to_datetime
 
 from . import state as statelib
+from . import tags as taglib
 
 CONFIG_FILE = "gonic.json"
 API_VERSION = "1.15.0"
 TIMEOUT = 4.0
 QUEUE_BEFORE, QUEUE_AFTER = 50, 149   # + laufender Titel = höchstens 200 gemeldete Titel
 MAX_ACCEPT = 500                      # so viele Titel übernimmt „Weiterhören“ höchstens
+UPLOAD_TIMEOUT = 20.0                 # Sterne übertragen darf auch warten, wenn der Server gerade einliest
 CACHE_SECONDS = 600                   # danach Ordner am Server neu nachsehen
 DISMISS_SECONDS = 3600                # so lange wird ein weggeklickter Titel nicht noch einmal angeboten
 PHONE_CLIENTS = ("tempus", "tempo", "symfonium", "dsub", "substreamer", "ultrasonic", "subtracks", "amperfy", "play:sub")
@@ -162,9 +165,26 @@ class Client:
         indexes = self.call("getIndexes").get("indexes") or {}
         return [(a["name"], a["id"]) for i in indexes.get("index") or [] for a in i.get("artist") or []]
 
+    def with_timeout(self, timeout):
+        """Eigene Verbindung mit denselben Zugangsdaten, für einen weiteren Thread."""
+        return Client(self.url, self.user, self.salt, self.token, self.name, timeout)
+
+    def _children(self, folder_id):
+        return (self.call("getMusicDirectory", id=folder_id).get("directory") or {}).get("child") or []
+
+    def rated_directory(self, folder_id):
+        """Wie `directory`, Titel als (Name, (ID, Sterne))."""
+        children = self._children(folder_id)
+        return ([(c.get("title") or "", c["id"]) for c in children if c.get("isDir")],
+                [(split_path(c["path"])[-1], (c["id"], c.get("userRating") or 0))
+                 for c in children if not c.get("isDir") and c.get("path")])
+
+    def set_rating(self, song_id, stars):
+        self.call("setRating", id=song_id, rating=stars)
+
     def directory(self, folder_id):
         """(Unterordner, Titel) als Listen von (Name, ID)."""
-        children = (self.call("getMusicDirectory", id=folder_id).get("directory") or {}).get("child") or []
+        children = self._children(folder_id)
         folders = [(c.get("title") or "", c["id"]) for c in children if c.get("isDir")]
         songs = [(split_path(c["path"])[-1], c["id"]) for c in children if not c.get("isDir") and c.get("path")]
         return folders, songs
@@ -194,7 +214,7 @@ class Client:
 
     def album_path(self, album_id):
         """Ordner eines Albums, wie der Server ihn kennt; '' wenn es keine Titel (mehr) hat."""
-        children = (self.call("getMusicDirectory", id=album_id).get("directory") or {}).get("child") or []
+        children = self._children(album_id)
         path = next((c["path"] for c in children if not c.get("isDir") and c.get("path")), "")
         return "/".join(split_path(path)[:-1])
 
@@ -347,6 +367,72 @@ def check_connection(client, root):
     if not found:
         return "Verbunden, aber kein Ordner vom Server liegt in diesem Musikordner. Ist es der richtige?"
     return f"Verbunden. {found} von {len(names)} Ordnern vom Server liegen auch im Musikordner."
+
+
+# ---------- Sterne ----------
+
+class Upload:
+    """Einmal alle Sterne aus den Dateien zum Server bringen (gonic liest sie selbst nicht). Füllt nur Lücken:
+    Hat ein Titel am Server schon andere Sterne, etwa vom Handy, bleiben sie. Liest die Dateien nur."""
+
+    def __init__(self, client, root, on_progress=lambda: None):
+        self.client, self.root, self.on_progress = client, root, on_progress
+        self.cancelled = False
+        self.checked = self.sent = self.same = self.kept = self.unknown = self.refused = 0
+
+    def run(self):
+        self._folder(self.root, self.client.top_folders(), [])
+
+    def _folder(self, path, folders, songs):
+        try:
+            with os.scandir(path) as found:
+                entries = sorted(found, key=lambda e: e.name)
+        except OSError:
+            return
+        for entry in entries:
+            if self.cancelled:
+                return
+            if entry.is_dir(follow_symlinks=False):
+                if not entry.name.startswith("."):  # z. B. .stversions von Syncthing
+                    folder = pick(folders, entry.name)
+                    self._folder(entry.path, *(self.client.rated_directory(folder) if folder is not None else ([], [])))
+            elif taglib.is_audio_file(entry.path):
+                self._song(entry, songs)
+                self.checked += 1
+                self.on_progress()
+
+    def _song(self, entry, songs):
+        stars = taglib.read_rating(entry.path)
+        if not stars:
+            return
+        song, there = pick(songs, entry.name) or (None, 0)
+        if song is None:
+            self.unknown += 1
+        elif there:
+            self.same += there == stars
+            self.kept += there != stars
+        else:
+            try:
+                self.client.set_rating(song, stars)
+                self.sent += 1
+            except GonicError as exc:
+                if exc.kind != "server":
+                    raise
+                self.refused += 1
+
+    def summary(self):
+        def titles(n):
+            return f"{n:,}".replace(",", ".") + " Titel"
+        parts = [f"Sterne von {titles(self.sent)}n übertragen." if self.sent != 1 else "Sterne von 1 Titel übertragen."]
+        if self.same:
+            parts.append(f"{titles(self.same)}: am Server schon gleich.")
+        if self.kept:
+            parts.append(f"{titles(self.kept)}: am Server andere Sterne, nicht verändert.")
+        if self.unknown:
+            parts.append(f"{titles(self.unknown)} mit Sternen kennt der Server nicht.")
+        if self.refused:
+            parts.append(f"{titles(self.refused)} hat der Server abgelehnt.")
+        return " ".join(parts)
 
 
 # ---------- Lieblingsalben und Playlists ----------
@@ -571,6 +657,9 @@ class Sync:
         self._cond = threading.Condition()
         self._report = self._finished = None
         self._check = self._stopping = False
+        # Datei -> Sterne, die der Server noch nicht hat (nicht erreichbar oder Titel noch nicht eingelesen)
+        self._ratings = {p: s for p, s in (cfg.get("ratings") or {}).items() if relative_parts(p, cfg["music_dir"])}
+        self._rate = bool(self._ratings)
         self._jobs = deque()   # (Aufgabe, Rückmeldung, ändert etwas?)
         self._in_job = False
         self._actions = 0      # zählt, wann der Nutzer zuletzt selbst etwas abgespielt hat
@@ -600,6 +689,19 @@ class Sync:
             if self.armed:
                 self._last_own = self.client.now()
                 self._report, self._finished = None, path
+                self._cond.notify()
+
+    def rate(self, path, stars):
+        """Neue Bewertung (0 = entfernt) melden; klappt es nicht gleich, wird sie gemerkt und nachgeholt."""
+        with self._cond:
+            if relative_parts(path, self.library.root):
+                self._ratings[path], self._rate = stars, True
+                self._cond.notify()
+
+    def retry_ratings(self):
+        with self._cond:
+            if self._ratings:
+                self._rate = True
                 self._cond.notify()
 
     def submit(self, work, done, changes=False):
@@ -636,7 +738,8 @@ class Sync:
     def _run(self):
         while True:
             with self._cond:
-                while not (self._report or self._finished or self._check or self._stopping or self._jobs):
+                while not (self._report or self._finished or self._check or self._stopping or self._jobs
+                           or self._rate):
                     self._cond.wait()
                 jobs = [j for j in self._jobs if j[2] or not self._stopping]
                 self._jobs.clear()
@@ -646,12 +749,13 @@ class Sync:
                 report, self._report = self._report, None
                 ended, self._finished = self._finished, None
                 check, self._check = self._check, False
+                rate, self._rate = self._rate, False
             for work, done, _changes in jobs:
                 self._do(work, done)
             with self._cond:
                 self._in_job = False
                 self.library.cached_only = self._stopping
-                if self._stopping and not (report or ended or self._jobs):
+                if self._stopping and not (report or ended or rate or self._jobs):
                     return
             try:
                 if ended:
@@ -660,6 +764,8 @@ class Sync:
                     self._look_for_offer()
                 if report:
                     self._send(report)
+                if rate:
+                    self._send_ratings()
                 self.last_error = None
             except GonicError as exc:  # beim nächsten Melden wieder
                 self.last_error = exc
@@ -759,6 +865,29 @@ class Sync:
             self._remove_bookmarks(keep=song)
         self._save()
 
+    def _send_ratings(self):
+        with self._cond:
+            waiting = dict(self._ratings)
+        self._save()  # übersteht auch einen Absturz
+        try:
+            for path, stars in waiting.items():
+                if os.path.isfile(path):
+                    song = self.library.song_id(path)
+                    if song is None:
+                        continue  # noch nicht eingelesen: später wieder
+                    try:
+                        self.client.set_rating(song, stars)
+                    except GonicError as exc:
+                        if exc.kind != "server":
+                            raise
+                        self.library.forget()  # die ID gilt nicht mehr: beim nächsten Mal neu nachsehen
+                        continue
+                with self._cond:
+                    if self._ratings.get(path) == stars:  # sonst inzwischen neu bewertet
+                        del self._ratings[path]
+        finally:
+            self._save()
+
     def _remove_bookmarks(self, keep):
         existing = self.client.bookmarks()
         for song in [x for x in self._own if x != keep]:
@@ -770,5 +899,6 @@ class Sync:
         self._save()
 
     def _save(self):
-        self._cfg.update(own_bookmarks=list(self._own), last_own=self._last_own, dismissed=self._dismissed)
+        self._cfg.update(own_bookmarks=list(self._own), last_own=self._last_own, dismissed=self._dismissed,
+                         ratings=dict(self._ratings))
         save_config(self._cfg)

@@ -90,6 +90,7 @@ class TrackModel(QAbstractTableModel):
         self._rows = None
         self.playing_path = None
         self.write_guard = None  # z. B. Player.release_file
+        self.on_rated = None     # nach jeder geschriebenen Bewertung: on_rated(track)
 
     # --- Qt-API ---
     def rowCount(self, parent=QModelIndex()):
@@ -148,6 +149,8 @@ class TrackModel(QAbstractTableModel):
         if ok:
             track["rating"] = stars
             self.refresh_track(track)
+            if self.on_rated:
+                self.on_rated(track)
         else:
             self.write_failed.emit(track["path"], str(taglib.last_error or "unbekannter Fehler"))
         return ok

@@ -356,5 +356,84 @@ class TestShelf(GonicCase):
         self.assertEqual(done, [((3, 0, 0), None)])
 
 
+class TestRatings(GonicCase):
+    """Sterne aus den Dateien zum Server."""
+
+    def setUp(self):
+        super().setUp()
+        self.stars = {}
+        patcher = mock.patch.object(gonic.taglib, "read_rating",
+                                    lambda p: self.stars.get(os.path.relpath(p, self.root).replace(os.sep, "/"), 0))
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def rated(self):
+        return {self.server.songs[i]: n for i, n in self.server.ratings.items()}
+
+    def add_file(self, path):
+        os.makedirs(os.path.dirname(self.local(path)), exist_ok=True)
+        open(self.local(path), "wb").close()
+
+    def test_upload_fills_gaps_only(self):
+        for path in ("Neu/x.mp3", ".stversions/y.mp3", "oben.mp3", "Neu/cover.jpg"):
+            self.add_file(path)
+            self.stars[path] = 5
+        self.stars.update({A: 4, B: 3, C: 2})
+        self.server.ratings = {self.server.id(B): 5, self.server.id(C): 2}
+        up = gonic.Upload(self.client(), self.root)
+        up.run()
+        self.assertEqual(self.rated(), {A: 4, B: 5, C: 2})
+        self.assertEqual((up.sent, up.same, up.kept, up.unknown, up.refused), (1, 1, 1, 2, 0))
+        self.assertIn("2 Titel mit Sternen kennt der Server nicht", up.summary())
+        again = gonic.Upload(self.client(), self.root)
+        again.run()
+        self.assertEqual((again.sent, again.same), (0, 2))
+
+    def test_upload_stops(self):
+        self.stars.update({A: 4, B: 3})
+        up = gonic.Upload(self.client(), self.root, lambda: setattr(up, "cancelled", True))
+        up.run()
+        self.assertEqual(up.checked, 1)
+
+    def test_new_rating_is_sent_and_removed(self):
+        s = self.sync()
+        s.rate(self.local(A), 4)
+        self.wait(lambda: self.rated() == {A: 4})
+        s.rate(self.local(A), 0)
+        self.wait(lambda: self.rated() == {A: 0} and not s._ratings)
+        s.rate(os.path.join(tempfile.gettempdir(), "woanders.mp3"), 3)
+        self.assertEqual(s._ratings, {})
+
+    def test_server_away_rating_survives_restart(self):
+        away = self.client()
+        away.url = "http://127.0.0.1:9"
+        s = self.sync(away)
+        s.rate(self.local(A), 4)
+        self.wait(lambda: s.last_error)
+        s.stop(1)
+        self.assertEqual(gonic.load_config()["ratings"], {self.local(A): 4})
+        s = self.sync(ratings=gonic.load_config()["ratings"])
+        self.wait(lambda: self.rated() == {A: 4} and not s._ratings)
+        s.stop(1)
+        self.assertEqual(gonic.load_config()["ratings"], {})
+
+    def test_not_yet_scanned_track_is_sent_later(self):
+        self.add_file("Neu/x.mp3")
+        s = self.sync()
+        s.rate(self.local("Neu/x.mp3"), 5)
+        self.wait(lambda: self.server.calls("getIndexes"))
+        self.server.dirs["Neu"], self.server.songs["tr-99"] = "al-99", "Neu/x.mp3"
+        s.library.forget()  # sonst erst nach CACHE_SECONDS
+        s.retry_ratings()
+        self.wait(lambda: self.server.ratings == {"tr-99": 5} and not s._ratings)
+
+    def test_last_rating_is_sent_when_closing(self):
+        s = self.sync()
+        s.library.song_id(self.local(A))
+        s.rate(self.local(A), 2)
+        s.stop(2)
+        self.assertEqual(self.rated(), {A: 2})
+
+
 if __name__ == "__main__":
     unittest.main()

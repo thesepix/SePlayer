@@ -56,7 +56,12 @@ Hintergrund-Thread), Anbindung an den Player in `seplayer_qt/gonic_link.py`, Lei
 - Playlists mit einem Klick: „Sammeln“ (Knopf oben, Strg+P) zeigt in jeder Zeile Plus/Häkchen für die gewählte Playlist;
   das Plus beim laufenden Titel öffnet alle Playlists mit Häkchen. Häkchen wechseln sofort (`GonicLink.mark`), bis
   alle Änderungen beantwortet sind, dann gilt der Stand vom Server.
-- Noch offen: Titel in einer Playlist umsortieren. Bewertungen gleicht SePlayer bewusst nicht mit gonic ab.
+- Sterne, nur in eine Richtung (Datei -> Server), denn gonic liest Bewertungen nicht aus den Dateien: Jede neue Bewertung
+  geht sofort per `setRating` hinaus (`Sync.rate`). Was nicht ankommt (Server weg, Titel noch nicht eingelesen), steht
+  unter `ratings` in `gonic.json` und wird alle 30 s nachgeholt. Vorhandene Sterne überträgt der Knopf in den
+  Einstellungen (`gonic.Upload`, eigener Thread); andere Sterne am Server bleiben dabei stehen.
+- Noch offen: Sterne vom Handy zurück in die Dateien (eigener Dienst geplant). Nach dem Umbenennen einer Datei führt gonic
+  sie als neuen Titel ohne Sterne, dann den Knopf noch einmal benutzen. Titel in einer Playlist umsortieren.
 
 ## Offen
 - Test durch den Nutzer unter Windows; macOS und Linux bisher nur automatisch getestet, nie von Hand.

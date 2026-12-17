@@ -1,5 +1,5 @@
 """Verbindet die Oberfläche mit seplayer.gonic: wann gemeldet wird, wie ein Angebot abgespielt wird,
-Lieblingsalben und Playlists."""
+Lieblingsalben, Playlists und Sterne."""
 import os
 import threading
 import time
@@ -17,6 +17,8 @@ class GonicLink(QObject):
     offer_changed = Signal(object)          # gonic.Offer oder None
     continued = Signal(str)                 # angenommen: dieser Titel spielt jetzt
     lists_changed = Signal()                # Lieblingsalben oder Playlists neu (auch leer: ausgeschaltet)
+    upload_changed = Signal(str, bool)      # Sterne übertragen: Stand als Satz, läuft noch?
+    _uploaded = Signal(object, str, bool)   # aus dem Hintergrund: Upload, Stand, läuft noch?
     failed = Signal(str)                    # etwas, das der Nutzer wollte, ging nicht
     _answer = Signal(object, object, object, object, bool)  # Sync, was dann, Ergebnis, Fehler, leise?
     _found = Signal(object, object)         # aus dem Hintergrund: Sync, Angebot
@@ -31,6 +33,8 @@ class GonicLink(QObject):
         self._changing = 0       # Änderungen unterwegs: bis dahin gilt, was der Nutzer angeklickt hat
         self._by_path = {}       # Ordner -> Album
         self._lists_at, self._lists_ok = None, False  # zuletzt gefragt / schon einmal geklappt
+        self._upload = None
+        self._uploaded.connect(self._on_uploaded)
         self._answer.connect(self._on_answer)
         self._soon = QTimer(self, singleShot=True, interval=700)  # schnelles Weiterklicken = eine Meldung
         self._soon.timeout.connect(self._report)
@@ -62,6 +66,7 @@ class GonicLink(QObject):
     def close(self, timeout=2.0):
         self._tick.stop()
         self._soon.stop()
+        self.cancel_upload()
         sync, self.sync = self.sync, None
         if sync:
             self._report(sync)
@@ -82,6 +87,8 @@ class GonicLink(QObject):
     def _on_tick(self):
         if self.sync and self.sync.needs_check():
             self.sync.check()
+        if self.sync:
+            self.sync.retry_ratings()
         if not self._lists_ok:  # Server war weg
             self.refresh_lists()
         if self.player.is_playing():
@@ -117,7 +124,7 @@ class GonicLink(QObject):
         self.refresh_lists()
 
     def _on_found(self, sync, offer):
-        if sync is self.sync:
+        if sync is self.sync and not (offer and sync.armed):  # armed: der Nutzer hat inzwischen selbst abgespielt
             self._set_offer(offer)
 
     def _set_offer(self, offer):
@@ -143,6 +150,55 @@ class GonicLink(QObject):
             self.player.play_queue(tracks, offer.index, start=offer.position)
             self.player.user_played.emit()
             self.continued.emit(tracks[offer.index]["path"])
+
+    # --- Sterne ---
+    def rate(self, track):
+        """Nach dem Schreiben in die Datei: gonic liest Bewertungen nicht aus den Dateien."""
+        if self.sync:
+            self.sync.rate(track["path"], track["rating"])
+
+    def uploading(self):
+        return self._upload is not None
+
+    def upload_ratings(self):
+        """Alle Sterne aus dem Musikordner übertragen, in einem eigenen Thread (kann Minuten dauern)."""
+        if not self.sync or self._upload:
+            return
+        shown = time.monotonic()
+
+        def progress():
+            nonlocal shown
+            if time.monotonic() - shown > 0.3:
+                shown = time.monotonic()
+                self._uploaded.emit(upload, f"Sterne übertragen: {upload.checked} Titel geprüft, "
+                                            f"{upload.sent} übertragen …", True)
+
+        def work():
+            try:
+                upload.run()
+                text = ("Abgebrochen. " if upload.cancelled else "Fertig. ") + upload.summary()
+            except gonic.GonicError as exc:
+                text = f"{exc} Bis dahin: {upload.summary()} Ein neuer Versuch macht dort weiter."
+            except Exception as exc:  # unerwartete Antwort
+                text = f"Das Übertragen ist fehlgeschlagen ({exc}). Bis dahin: {upload.summary()}"
+            try:
+                self._uploaded.emit(upload, text, False)
+            except RuntimeError:
+                pass  # Programm inzwischen beendet
+        upload = self._upload = gonic.Upload(self.sync.client.with_timeout(gonic.UPLOAD_TIMEOUT),
+                                             self.sync.library.root, progress)
+        self.upload_changed.emit("Sterne werden übertragen …", True)
+        threading.Thread(target=work, daemon=True).start()
+
+    def cancel_upload(self):
+        if self._upload:
+            self._upload.cancelled = True
+
+    def _on_uploaded(self, upload, text, running):
+        if upload is self._upload:
+            if not running:
+                self._upload = None
+            self.upload_changed.emit(text, running)
 
     # --- Lieblingsalben und Playlists ---
     def run(self, work, then, changes=False, quiet=False):
