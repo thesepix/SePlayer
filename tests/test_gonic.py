@@ -405,8 +405,26 @@ class TestRatings(GonicCase):
         self.assertEqual(self.rated(), {A: 4, B: 3})
         hangs[0] = 5
         self.stars[C] = 2
-        with self.assertRaises(gonic.GonicError):
-            gonic.Upload(client, self.root, waits=(0, 0)).run()
+        stubborn = gonic.Upload(client, self.root, waits=(0, 0))
+        stubborn.run()
+        self.assertEqual((stubborn.failed, stubborn.same), (1, 2))
+        self.assertIn("1 Titel: Server hat nicht geantwortet", stubborn.summary())
+
+    def test_folder_server_cannot_list_is_skipped(self):
+        self.stars.update({A: 4, B: 3, "Band/CD1/Same.mp3": 2})
+        up = gonic.Upload(self.client(), self.root, waits=(0,), list_waits=(0,))
+        real = up.lister.rated_directory
+
+        def slow(folder):
+            found = real(folder)
+            if any(name == os.path.basename(A) for name, _ in found[1]):
+                raise gonic.GonicError("offline", "Der Server ist nicht erreichbar.")
+            return found
+        up.lister.rated_directory = slow
+        up.run()
+        self.assertEqual(len(up.skipped), 1)
+        self.assertIn("übersprungen: " + up.skipped[0], up.summary())
+        self.assertEqual(self.rated(), {"Band/CD1/Same.mp3": 2})
 
     def test_upload_can_be_cancelled_while_waiting(self):
         self.stars.update({A: 4})

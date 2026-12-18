@@ -35,6 +35,7 @@ QUEUE_BEFORE, QUEUE_AFTER = 50, 149   # + laufender Titel = höchstens 200 gemel
 MAX_ACCEPT = 500                      # so viele Titel übernimmt „Weiterhören“ höchstens
 UPLOAD_TIMEOUT = 30.0                 # Sterne übertragen darf auch warten, wenn der Server gerade einliest
 UPLOAD_WAITS = (5, 15, 60, 120)       # Sekunden Pause vor jedem neuen Versuch, wenn der Server hängt
+LIST_TIMEOUT, LIST_WAITS = 180.0, (10,)  # große Ordner (fast 900 Titel) braucht gonic auf einem NAS lange
 CACHE_SECONDS = 600                   # danach Ordner am Server neu nachsehen
 DISMISS_SECONDS = 3600                # so lange wird ein weggeklickter Titel nicht noch einmal angeboten
 PHONE_CLIENTS = ("tempus", "tempo", "symfonium", "dsub", "substreamer", "ultrasonic", "subtracks", "amperfy", "play:sub")
@@ -379,11 +380,15 @@ class Upload:
     class _Stop(Exception):
         pass
 
-    def __init__(self, client, root, on_progress=lambda: None, waits=UPLOAD_WAITS):
-        self.client, self.root, self.on_progress, self.waits = client, root, on_progress, waits
+    SKIP = object()
+
+    def __init__(self, client, root, on_progress=lambda: None, waits=UPLOAD_WAITS, list_waits=LIST_WAITS):
+        self.client, self.root, self.on_progress, self.waits, self.list_waits = client, root, on_progress, waits, list_waits
+        self.lister = client.with_timeout(max(client.timeout, LIST_TIMEOUT))
         self.cancelled = False
         self.waiting = False   # Server hat gerade nicht geantwortet, gleich neuer Versuch
-        self.checked = self.sent = self.same = self.kept = self.unknown = self.refused = 0
+        self.checked = self.sent = self.same = self.kept = self.unknown = self.refused = self.failed = 0
+        self.skipped = []      # Ordner, die der Server trotz Warten nicht geliefert hat
 
     def run(self):
         try:
@@ -391,10 +396,10 @@ class Upload:
         except self._Stop:
             pass
 
-    def _ask(self, call, *args):
+    def _ask(self, call, *args, waits=None):
         """Bei 50.000 Aufrufen hängt der Server sicher einmal, etwa während er einliest:
         dann kurz warten und noch einmal, statt alles abzubrechen."""
-        for wait in (*self.waits, None):
+        for wait in (*(self.waits if waits is None else waits), None):
             try:
                 return call(*args)
             except GonicError as exc:
@@ -409,6 +414,16 @@ class Upload:
                 time.sleep(0.2)
             self.waiting = False
 
+    def _or_skip(self, call, *args, waits=None):
+        """Wie `_ask`; scheitert nur dieser eine Aufruf, der Server antwortet aber sonst: SKIP (überspringen)."""
+        try:
+            return self._ask(call, *args, waits=waits)
+        except GonicError as exc:
+            if exc.kind != "offline":
+                raise
+        self._ask(self.client.ping)  # ist der Server ganz weg, endet das Übertragen hier
+        return self.SKIP
+
     def _folder(self, path, folders, songs):
         try:
             with os.scandir(path) as found:
@@ -421,7 +436,14 @@ class Upload:
             if entry.is_dir(follow_symlinks=False):
                 if not entry.name.startswith("."):  # z. B. .stversions von Syncthing
                     folder = pick(folders, entry.name)
-                    self._folder(entry.path, *(self._ask(self.client.rated_directory, folder) if folder is not None else ([], [])))
+                    if folder is None:
+                        self._folder(entry.path, [], [])
+                        continue
+                    found = self._or_skip(self.lister.rated_directory, folder, waits=self.list_waits)
+                    if found is self.SKIP:
+                        self.skipped.append(os.path.relpath(entry.path, self.root))
+                    else:
+                        self._folder(entry.path, *found)
             elif taglib.is_audio_file(entry.path):
                 self._song(entry, songs)
                 self.checked += 1
@@ -439,8 +461,10 @@ class Upload:
             self.kept += there != stars
         else:
             try:
-                self._ask(self.client.set_rating, song, stars)
-                self.sent += 1
+                if self._or_skip(self.client.set_rating, song, stars) is self.SKIP:
+                    self.failed += 1
+                else:
+                    self.sent += 1
             except GonicError as exc:
                 if exc.kind != "server":
                     raise
@@ -458,6 +482,11 @@ class Upload:
             parts.append(f"{titles(self.unknown)} mit Sternen kennt der Server nicht.")
         if self.refused:
             parts.append(f"{titles(self.refused)} hat der Server abgelehnt.")
+        if self.failed:
+            parts.append(f"{titles(self.failed)}: Server hat nicht geantwortet, übersprungen.")
+        if self.skipped:
+            parts.append("Diese Ordner hat der Server nicht rechtzeitig geliefert, übersprungen: "
+                         + ", ".join(self.skipped) + ".")
         return " ".join(parts)
 
 
