@@ -86,6 +86,10 @@ class FakeGonic:
                      if d.rpartition("/")[0] == here]
             child += [self._child(s) for s, p in self.songs.items() if p.rpartition("/")[0] == here]
             return {"directory": {"id": one("id"), "name": here, "child": child}}
+        if name == "search3":
+            want = one("query").casefold()
+            hits = [self._child(s) for s in self.songs if want in self._child(s)["title"].casefold()]
+            return {"searchResult3": {"song": hits[:int(params.get("songCount", ["20"])[0])]}}
         if name == "getBookmarks":
             return {"bookmarks": {"bookmark": [{"entry": self._child(s), "comment": c, "position": p}
                                                for s, (p, c) in self.bookmarks.items()]}}

@@ -181,6 +181,12 @@ class Client:
                 [(split_path(c["path"])[-1], (c["id"], c.get("userRating") or 0))
                  for c in children if not c.get("isDir") and c.get("path")])
 
+    def search_songs(self, query, count=100):
+        """Titel per Suche: [(Pfad am Server, (ID, Sterne))]. Für Ordner, deren Liste der Server nicht schafft."""
+        found = (self.call("search3", query=query, songCount=count, artistCount=0, albumCount=0)
+                 .get("searchResult3") or {}).get("song") or []
+        return [(c["path"], (c["id"], c.get("userRating") or 0)) for c in found if c.get("path")]
+
     def set_rating(self, song_id, stars):
         self.call("setRating", id=song_id, rating=stars)
 
@@ -388,7 +394,8 @@ class Upload:
         self.cancelled = False
         self.waiting = False   # Server hat gerade nicht geantwortet, gleich neuer Versuch
         self.checked = self.sent = self.same = self.kept = self.unknown = self.refused = self.failed = 0
-        self.skipped = []      # Ordner, die der Server trotz Warten nicht geliefert hat
+        self.skipped = []      # Titel, die auch die Suche nicht geliefert hat
+        self.searching = False # gerade Titel einzeln suchen
 
     def run(self):
         try:
@@ -441,7 +448,7 @@ class Upload:
                         continue
                     found = self._or_skip(self.lister.rated_directory, folder, waits=self.list_waits)
                     if found is self.SKIP:
-                        self.skipped.append(os.path.relpath(entry.path, self.root))
+                        self._by_search(entry.path)
                     else:
                         self._folder(entry.path, *found)
             elif taglib.is_audio_file(entry.path):
@@ -449,11 +456,39 @@ class Upload:
                 self.checked += 1
                 self.on_progress()
 
+    def _by_search(self, path):
+        """Ordner, dessen Liste der Server nicht rechtzeitig liefert (bei fast 900 Titeln passiert das):
+        jeden Titel mit Sternen einzeln über die Suche finden, am Pfad erkannt."""
+        self.searching = True
+        for here, dirs, files in os.walk(path):
+            dirs[:] = sorted(d for d in dirs if not d.startswith("."))
+            for name in sorted(files):
+                full = os.path.join(here, name)
+                if self.cancelled:
+                    return
+                if not taglib.is_audio_file(full):
+                    continue
+                stars = taglib.read_rating(full)
+                if stars:
+                    parts = os.path.relpath(full, self.root).split(os.sep)
+                    title = taglib.read_metadata(full).get("title") or os.path.splitext(name)[0]
+                    found = self._or_skip(self.client.search_songs, title)
+                    if found is self.SKIP:
+                        self.skipped.append(os.path.relpath(full, self.root))
+                    else:
+                        self._rate(stars, pick([("/".join(split_path(p)[-len(parts):]), v) for p, v in found],
+                                               "/".join(parts)))
+                self.checked += 1
+                self.on_progress()
+        self.searching = False
+
     def _song(self, entry, songs):
         stars = taglib.read_rating(entry.path)
-        if not stars:
-            return
-        song, there = pick(songs, entry.name) or (None, 0)
+        if stars:
+            self._rate(stars, pick(songs, entry.name))
+
+    def _rate(self, stars, found):
+        song, there = found or (None, 0)
         if song is None:
             self.unknown += 1
         elif there:
@@ -485,8 +520,8 @@ class Upload:
         if self.failed:
             parts.append(f"{titles(self.failed)}: Server hat nicht geantwortet, übersprungen.")
         if self.skipped:
-            parts.append("Diese Ordner hat der Server nicht rechtzeitig geliefert, übersprungen: "
-                         + ", ".join(self.skipped) + ".")
+            parts.append(f"{titles(len(self.skipped))}: Server hat nicht geantwortet, übersprungen, "
+                         f"etwa {self.skipped[0]}.")
         return " ".join(parts)
 
 

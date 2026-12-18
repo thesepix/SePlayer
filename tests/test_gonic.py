@@ -410,7 +410,7 @@ class TestRatings(GonicCase):
         self.assertEqual((stubborn.failed, stubborn.same), (1, 2))
         self.assertIn("1 Titel: Server hat nicht geantwortet", stubborn.summary())
 
-    def test_folder_server_cannot_list_is_skipped(self):
+    def test_folder_server_cannot_list_is_searched(self):
         self.stars.update({A: 4, B: 3, "Band/CD1/Same.mp3": 2})
         up = gonic.Upload(self.client(), self.root, waits=(0,), list_waits=(0,))
         real = up.lister.rated_directory
@@ -422,9 +422,13 @@ class TestRatings(GonicCase):
             return found
         up.lister.rated_directory = slow
         up.run()
-        self.assertEqual(len(up.skipped), 1)
-        self.assertIn("übersprungen: " + up.skipped[0], up.summary())
-        self.assertEqual(self.rated(), {"Band/CD1/Same.mp3": 2})
+        self.assertEqual(self.rated(), {A: 4, B: 3, "Band/CD1/Same.mp3": 2})
+        self.assertEqual((up.sent, up.skipped, up.searching), (3, [], False))
+        self.server.ratings[self.server.id(B)] = 5
+        again = gonic.Upload(self.client(), self.root, waits=(0,), list_waits=(0,))
+        again.lister.rated_directory = slow
+        again.run()
+        self.assertEqual((again.sent, again.same, again.kept), (0, 2, 1))
 
     def test_upload_can_be_cancelled_while_waiting(self):
         self.stars.update({A: 4})

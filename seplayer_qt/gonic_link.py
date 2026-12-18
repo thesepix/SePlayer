@@ -170,7 +170,8 @@ class GonicLink(QObject):
             nonlocal shown
             if time.monotonic() - shown > 0.3 or upload.waiting:
                 shown = time.monotonic()
-                wait = " Der Server antwortet gerade nicht, gleich neuer Versuch …" if upload.waiting else ""
+                wait = (" Der Server antwortet gerade nicht, gleich neuer Versuch …" if upload.waiting else
+                        " Großer Ordner: Titel werden einzeln gesucht …" if upload.searching else "")
                 self._uploaded.emit(upload, f"Sterne übertragen: {upload.checked} Titel geprüft, "
                                             f"{upload.sent} übertragen …{wait}", True)
 
