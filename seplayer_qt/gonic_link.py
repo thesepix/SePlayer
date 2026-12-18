@@ -168,10 +168,11 @@ class GonicLink(QObject):
 
         def progress():
             nonlocal shown
-            if time.monotonic() - shown > 0.3:
+            if time.monotonic() - shown > 0.3 or upload.waiting:
                 shown = time.monotonic()
+                wait = " Der Server antwortet gerade nicht, gleich neuer Versuch …" if upload.waiting else ""
                 self._uploaded.emit(upload, f"Sterne übertragen: {upload.checked} Titel geprüft, "
-                                            f"{upload.sent} übertragen …", True)
+                                            f"{upload.sent} übertragen …{wait}", True)
 
         def work():
             try:

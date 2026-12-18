@@ -33,7 +33,8 @@ API_VERSION = "1.15.0"
 TIMEOUT = 4.0
 QUEUE_BEFORE, QUEUE_AFTER = 50, 149   # + laufender Titel = höchstens 200 gemeldete Titel
 MAX_ACCEPT = 500                      # so viele Titel übernimmt „Weiterhören“ höchstens
-UPLOAD_TIMEOUT = 20.0                 # Sterne übertragen darf auch warten, wenn der Server gerade einliest
+UPLOAD_TIMEOUT = 30.0                 # Sterne übertragen darf auch warten, wenn der Server gerade einliest
+UPLOAD_WAITS = (5, 15, 60, 120)       # Sekunden Pause vor jedem neuen Versuch, wenn der Server hängt
 CACHE_SECONDS = 600                   # danach Ordner am Server neu nachsehen
 DISMISS_SECONDS = 3600                # so lange wird ein weggeklickter Titel nicht noch einmal angeboten
 PHONE_CLIENTS = ("tempus", "tempo", "symfonium", "dsub", "substreamer", "ultrasonic", "subtracks", "amperfy", "play:sub")
@@ -375,13 +376,38 @@ class Upload:
     """Einmal alle Sterne aus den Dateien zum Server bringen (gonic liest sie selbst nicht). Füllt nur Lücken:
     Hat ein Titel am Server schon andere Sterne, etwa vom Handy, bleiben sie. Liest die Dateien nur."""
 
-    def __init__(self, client, root, on_progress=lambda: None):
-        self.client, self.root, self.on_progress = client, root, on_progress
+    class _Stop(Exception):
+        pass
+
+    def __init__(self, client, root, on_progress=lambda: None, waits=UPLOAD_WAITS):
+        self.client, self.root, self.on_progress, self.waits = client, root, on_progress, waits
         self.cancelled = False
+        self.waiting = False   # Server hat gerade nicht geantwortet, gleich neuer Versuch
         self.checked = self.sent = self.same = self.kept = self.unknown = self.refused = 0
 
     def run(self):
-        self._folder(self.root, self.client.top_folders(), [])
+        try:
+            self._folder(self.root, self._ask(self.client.top_folders), [])
+        except self._Stop:
+            pass
+
+    def _ask(self, call, *args):
+        """Bei 50.000 Aufrufen hängt der Server sicher einmal, etwa während er einliest:
+        dann kurz warten und noch einmal, statt alles abzubrechen."""
+        for wait in (*self.waits, None):
+            try:
+                return call(*args)
+            except GonicError as exc:
+                if exc.kind != "offline" or wait is None:
+                    raise
+            self.waiting = True
+            self.on_progress()
+            end = time.monotonic() + wait
+            while time.monotonic() < end:
+                if self.cancelled:
+                    raise self._Stop
+                time.sleep(0.2)
+            self.waiting = False
 
     def _folder(self, path, folders, songs):
         try:
@@ -395,7 +421,7 @@ class Upload:
             if entry.is_dir(follow_symlinks=False):
                 if not entry.name.startswith("."):  # z. B. .stversions von Syncthing
                     folder = pick(folders, entry.name)
-                    self._folder(entry.path, *(self.client.rated_directory(folder) if folder is not None else ([], [])))
+                    self._folder(entry.path, *(self._ask(self.client.rated_directory, folder) if folder is not None else ([], [])))
             elif taglib.is_audio_file(entry.path):
                 self._song(entry, songs)
                 self.checked += 1
@@ -413,7 +439,7 @@ class Upload:
             self.kept += there != stars
         else:
             try:
-                self.client.set_rating(song, stars)
+                self._ask(self.client.set_rating, song, stars)
                 self.sent += 1
             except GonicError as exc:
                 if exc.kind != "server":

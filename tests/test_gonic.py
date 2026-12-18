@@ -389,6 +389,35 @@ class TestRatings(GonicCase):
         again.run()
         self.assertEqual((again.sent, again.same), (0, 2))
 
+    def test_upload_waits_when_server_hangs(self):
+        self.stars.update({A: 4, B: 3})
+        client, real, hangs = self.client(), None, [2]
+        real = client.set_rating
+
+        def flaky(*args):
+            if hangs[0]:
+                hangs[0] -= 1
+                raise gonic.GonicError("offline", "Der Server ist nicht erreichbar.")
+            real(*args)
+        client.set_rating = flaky
+        up = gonic.Upload(client, self.root, waits=(0, 0))
+        up.run()
+        self.assertEqual(self.rated(), {A: 4, B: 3})
+        hangs[0] = 5
+        self.stars[C] = 2
+        with self.assertRaises(gonic.GonicError):
+            gonic.Upload(client, self.root, waits=(0, 0)).run()
+
+    def test_upload_can_be_cancelled_while_waiting(self):
+        self.stars.update({A: 4})
+        client = self.client()
+        client.url = "http://127.0.0.1:9"
+        up = gonic.Upload(client, self.root, lambda: setattr(up, "cancelled", up.waiting), waits=(60,))
+        started = time.monotonic()
+        up.run()
+        self.assertTrue(up.cancelled)
+        self.assertLess(time.monotonic() - started, 10)
+
     def test_upload_stops(self):
         self.stars.update({A: 4, B: 3})
         up = gonic.Upload(self.client(), self.root, lambda: setattr(up, "cancelled", True))
