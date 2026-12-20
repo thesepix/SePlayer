@@ -781,6 +781,93 @@ class TestWindow(QtCase):
         self.assertEqual(self.current(), "Music")
 
 
+class TestHome(QtCase):
+    """Startseite und Leiste Start/Suche/Bibliothek (Umbau, Etappe 1)."""
+
+    def test_start_page_first_library_returns_to_last_folder(self):
+        self.open(last_folder=self.path("Aaron"))
+        self.assertIs(self.win.pages.currentWidget(), self.win.home)
+        self.assertTrue(self.win.nav.buttons["start"].isChecked())
+        self.win.nav.buttons["library"].click()
+        self.loaded()
+        self.assertIs(self.win.pages.currentWidget(), self.table)
+        self.assertEqual(self.win.model.rowCount(), 2)
+        self.assertTrue(self.win.nav.buttons["library"].isChecked())
+        self.win.nav.buttons["start"].click()
+        self.assertIs(self.win.pages.currentWidget(), self.win.home)
+
+    def test_start_page_can_be_switched_off(self):
+        self.open("Aaron", start_home=False)
+        self.assertIs(self.win.pages.currentWidget(), self.table)
+
+    def test_played_folders_appear_under_recent(self):
+        self.open("Aaron")
+        self.win.play_row(0)
+        self.go("AK1200")
+        self.win.play_row(0)
+        self.win.show_home()
+        self.settle()
+        names = [self.win.home.recent.row.item(i).text() or self.win.home.recent.row.item(i).data(Qt.UserRole + 1).name
+                 for i in range(self.win.home.recent.row.count())]
+        self.assertEqual(names[:2], ["AK1200", "Aaron"])
+
+    def test_resumed_track_shows_under_recent(self):
+        target = self.path("Aaron", "02 - Beta.wav")
+        self.open(last_folder=self.path("Aaron"), last_track=target, last_position=1.0, last_playing=False)
+        self.wait(lambda: self.win.home.recent.row.count() == 1, msg="Zuletzt gehört")
+        self.assertEqual(self.win.home.recent.row.item(0).data(Qt.UserRole + 1).path, self.path("Aaron"))
+
+    def test_ctrl_digit_on_start_page_rates_nothing(self):
+        self.open("Aaron")
+        self.table.select_only(0)
+        self.win.show_home()
+        with mock.patch.object(self.win.model, "write_rating") as write:
+            self.key(Qt.Key_3, widget=self.win.home, mods=Qt.ControlModifier)
+        write.assert_not_called()
+
+    def test_new_shows_unfinished_folders_newest_first(self):
+        new = self.path("Music")
+        os.utime(self.path("Music", "Album1"), (1, 1))
+        taglib.write_rating(self.path("Music", "Album2", "01 - Alpha.wav"), 4)
+        self.open(new_folder=new)
+        self.wait(lambda: self.win.home.new.row.count() > 0, msg="Neu")
+        albums = [self.win.home.new.row.item(i).data(Qt.UserRole + 1) for i in range(self.win.home.new.row.count())]
+        self.assertEqual([a.name for a in albums], ["Album2", "Album1"])
+        self.assertEqual(albums[0].artist, "1 von 2 bewertet")
+
+    def test_rediscover_picks_folders_with_titles(self):
+        self.open(favorites=[self.base])
+        self.wait(lambda: self.win.home.rediscover.row.count() > 0, msg="Wiederentdecken")
+        found = {self.win.home.rediscover.row.item(i).data(Qt.UserRole + 1).path
+                 for i in range(self.win.home.rediscover.row.count())}
+        self.assertEqual(found, {self.path(n) for n in ("Aaron", "AK1200")} | {self.path("Music", n) for n in ("Album1", "Album2")})
+
+    def test_double_click_on_cover_opens_and_plays(self):
+        self.open(favorites=[self.base])
+        row = self.win.home.rediscover.row
+        self.wait(lambda: row.count() > 0, msg="Wiederentdecken")
+        album = row.item(0).data(Qt.UserRole + 1)
+        row.play.emit(album)
+        self.wait(lambda: self.playing() is not None, msg="Abspielen")
+        self.assertEqual(os.path.dirname(self.playing()), album.path)
+        self.assertIs(self.win.pages.currentWidget(), self.table)
+
+
+class TestHomeHelpers(unittest.TestCase):
+    def test_remember_folder_moves_to_front_without_duplicates(self):
+        from seplayer_qt.home import RECENT_MAX, remember_folder
+        recent = remember_folder(["C:/a", "C:/b"], "C:/b")
+        self.assertEqual(recent, ["C:/b", "C:/a"])
+        many = [f"C:/{i}" for i in range(40)]
+        self.assertEqual(len(remember_folder(many, "C:/x")), RECENT_MAX)
+
+    def test_unfinished_skips_fully_rated(self):
+        from seplayer_qt import home
+        with mock.patch.object(home, "audio_files", side_effect=lambda p: [p + "/1", p + "/2"]):
+            got = home.unfinished([("A", 3), ("B", 2), ("C", 1)], read=lambda f: 5 if f.startswith("B") or f == "C/1" else 0)
+        self.assertEqual(got, [("A", 0, 2), ("C", 1, 2)])
+
+
 class TestWatch(QtCase):
     """Änderungen auf der Platte erscheinen von selbst, ohne Neustart und ohne F5."""
 

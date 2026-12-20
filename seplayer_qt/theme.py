@@ -119,6 +119,15 @@ QLineEdit, QPlainTextEdit, QListWidget {{ background: {c['field']}; border: 1px 
 QLineEdit:focus {{ border-color: {c['acc']}; }}
 QLineEdit#cell {{ border-radius: 0; padding: 0 8px; border-color: {c['acc']}; }}
 QListWidget#albums {{ background: {c['bg']}; border: 0; border-radius: 0; padding: 6px; }}
+#home {{ background: {c['bg']}; }}
+QLabel#homehead {{ font-size: 15px; font-weight: 700; }}
+QPushButton#homelink {{ background: transparent; border: 0; padding: 2px 4px; color: {c['acc']}; }}
+QPushButton#homelink:hover {{ text-decoration: underline; }}
+QPushButton#nav {{ background: transparent; border: 0; border-radius: 6px; padding: 5px 12px; text-align: left;
+    font-weight: 600; color: {c['dim']}; }}
+QPushButton#nav:hover {{ background: {c['hover']}; color: {c['fg']}; }}
+QPushButton#nav:checked {{ background: {c['sel_idle']}; color: {c['fg']}; }}
+#navline {{ background: {c['line']}; }}
 QListWidget::item {{ padding: 2px; }}
 QListWidget::item:selected {{ background: {c['sel']}; color: {c['fg']}; }}
 QPushButton {{ background: {c['hover']}; border: 1px solid {c['line']}; border-radius: 6px; padding: 6px 16px; }}
