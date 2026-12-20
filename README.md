@@ -1,6 +1,6 @@
 # SePlayer
 
-Desktop-Musikplayer für **Windows, macOS und Linux** — geschrieben in Python (tkinter-GUI + pygame-Audio). Als fertige Datei (exe/dmg/Linux-Binary) startbar **ohne Python-Installation**.
+Desktop-Musikplayer für **Windows, macOS und Linux** — geschrieben in Python mit Qt (PySide6). Seit 1.4.0 ist die Qt-Oberfläche die veröffentlichte Version; die alte tkinter-Oberfläche (`se_player.py`) liegt noch im Code, wird aber nicht mehr gebaut. Als fertige Datei (exe/dmg/Linux-Binary) startbar **ohne Python-Installation**.
 
 ## Für Entwickler & KI-Agenten
 
@@ -140,12 +140,12 @@ Ein manuelles „Run workflow“ im Actions-Tab ist **nicht nötig**: Der Workfl
 ## Entwicklung: Voraussetzungen & Start mit Python
 
 - Python 3.12 (`.python-version`; CI baut mit 3.12) — auf dem Mac am besten von https://www.python.org/downloads/
-  (diese Installation bringt tkinter und pip mit; das macOS-System-python3 hat teils kein tkinter)
+  (diese Installation bringt pip mit)
 - Ein Ausgabegerät (Soundkarte) — logisch notwendig zum Abspielen
 
 ```bash
-pip3 install -r requirements.txt    # unter Windows meist: pip
-python3 se_player.py                # unter Windows meist: python
+pip3 install -r requirements-qt.txt # unter Windows meist: pip
+python3 se_player_qt.py             # unter Windows meist: python
 ```
 
 ### Mac: „zsh: command not found: pip / python"
@@ -155,8 +155,8 @@ macOS bringt `python` und `pip` nicht im PATH. Lösung mit `python3` und einem v
 ```bash
 python3 -m venv venv
 source venv/bin/activate
-pip install -r requirements.txt
-python se_player.py
+pip install -r requirements-qt.txt
+python se_player_qt.py
 ```
 
 Falls `python3` ebenfalls fehlt: Python 3 von python.org installieren und danach ein neues
@@ -165,8 +165,8 @@ Terminalfenster öffnen. Innerhalb des aktivierten venv funktionieren danach auc
 ## Selbst bauen (auf dem jeweiligen System; Cross-Build geht nicht)
 
 ```bash
-pip3 install -r requirements.txt -r requirements-build.txt
-pyinstaller se_player.spec --noconfirm --clean
+pip3 install -r requirements-qt.txt -r requirements-build.txt
+pyinstaller se_player_qt.spec --noconfirm --clean
 # Ergebnis in dist/:  SePlayer.exe (Windows) | SePlayer.app (macOS) | SePlayer (Linux)
 # macOS .app -> .dmg:  hdiutil create -volname SePlayer -srcfolder dist/SePlayer.app -ov dist/SePlayer.dmg
 ```

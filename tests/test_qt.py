@@ -647,6 +647,31 @@ class TestList(QtCase):
 
 
 class TestWindow(QtCase):
+    def test_window_fits_small_screen(self):
+        """Erster Start und gespeicherte Größe vom großen Bildschirm: nichts ragt hinaus."""
+        from PySide6.QtCore import QRect
+        win = self.open()
+        area = QRect(0, 0, 1024, 600)
+        screen = mock.Mock()
+        screen.availableGeometry.return_value = area
+        with mock.patch.object(win, "screen", return_value=screen):
+            win._first_size()
+            self.settle()
+            self.assert_inside(win.geometry(), area)
+            win.showNormal()
+            win.setGeometry(QRect(600, 300, 1400, 900))
+            win._keep_on_screen()
+            self.settle()
+            self.assert_inside(win.geometry(), area)
+
+    def assert_inside(self, g, area, slack=4):
+        """Der echte Fenstermanager verschiebt um ein paar Pixel (Rahmen), das ist egal."""
+        self.assertLessEqual(g.width(), area.width(), g)
+        self.assertLessEqual(g.height(), area.height(), g)
+        self.assertGreaterEqual(g.left(), area.left() - slack, g)
+        self.assertLessEqual(g.right(), area.right() + slack, g)
+        self.assertLessEqual(g.bottom(), area.bottom() + slack, g)
+
     def test_ctrl_arrows_change_track(self):
         self.open("Aaron")
         self.win.play_row(0)

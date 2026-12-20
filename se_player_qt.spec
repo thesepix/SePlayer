@@ -1,7 +1,8 @@
 # -*- mode: python ; coding: utf-8 -*-
-# PyInstaller-Spec für den Qt-Version (Branch wip/qt):
+# PyInstaller-Spec für SePlayer (Qt-Oberfläche, seit 1.4.0 die veröffentlichte Version):
 #   pip install -r requirements-qt.txt -r requirements-build.txt
-#   pyinstaller se_player_qt.spec --noconfirm --clean   -> dist/SePlayer-Qt(.exe)
+#   pyinstaller se_player_qt.spec --noconfirm --clean
+#   -> Windows dist/SePlayer.exe, macOS dist/SePlayer.app, Linux dist/SePlayer
 # Bewusst KEIN eigenes app.manifest (siehe HANDOVER §3b, SxS-Fehler 14001).
 
 import imageio_ffmpeg
@@ -37,7 +38,7 @@ exe = EXE(
     a.binaries,
     a.datas,
     [],
-    name="SePlayer-Qt",
+    name="SePlayer",
     debug=False,
     strip=False,
     upx=False,
@@ -47,4 +48,4 @@ exe = EXE(
 
 import sys
 if sys.platform == "darwin":
-    app = BUNDLE(exe, name="SePlayer-Qt.app", icon=None, bundle_identifier="net.seplayer.qt")
+    app = BUNDLE(exe, name="SePlayer.app", icon="seplayer/assets/icon.ico", bundle_identifier="com.thesepix.seplayer")

@@ -1509,7 +1509,9 @@ class MainWindow(QMainWindow):
         s = self.state
         fits = s.get("layout") == LAYOUT
         if not (fits and self.restoreGeometry(_unb64(s.get("geometry")))):
-            self.resize(1180, 720)
+            self._first_size()
+        else:
+            self._keep_on_screen()
         if not (fits and self.main.restoreState(_unb64(s.get("split_main")))):
             self.main.setSizes([264, 916])
         if not (fits and self.left.restoreState(_unb64(s.get("split_left")))):
@@ -1520,6 +1522,27 @@ class MainWindow(QMainWindow):
         self.top.theme_btn.set_icon("moon" if self.dark else "sun")
         favorites = s.get("favorites")
         self.favs.set_favorites(favorites if isinstance(favorites, list) else [])
+
+    def _first_size(self):
+        """Erster Start: 1180×720, auf kleinen Bildschirmen höchstens 90 % davon, mittig."""
+        area = self.screen().availableGeometry()
+        w = max(self.minimumWidth(), min(1180, int(area.width() * 0.9)))
+        h = max(self.minimumHeight(), min(720, int(area.height() * 0.9)))
+        self.resize(w, h)
+        self.move(area.left() + (area.width() - w) // 2, area.top() + (area.height() - h) // 2)
+
+    def _keep_on_screen(self):
+        """Gespeicherte Größe von einem größeren Bildschirm: verkleinern und hereinschieben."""
+        if self.isMaximized() or self.isFullScreen():
+            return
+        area = (self.screen() or QApplication.primaryScreen()).availableGeometry()
+        g = self.geometry()
+        g.setWidth(max(self.minimumWidth(), min(g.width(), area.width())))
+        g.setHeight(max(self.minimumHeight(), min(g.height(), area.height())))
+        g.moveLeft(max(area.left(), min(g.left(), area.right() - g.width())))
+        g.moveTop(max(area.top(), min(g.top(), area.bottom() - g.height())))
+        if g != self.geometry():
+            self.setGeometry(g)
 
     def _persist(self):
         cur = self.player.current

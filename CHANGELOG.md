@@ -4,6 +4,21 @@ Format: pro Version ein Abschnitt; neueste oben. Release-Regel: Version in `sepl
 Commit `vX.Y.Z: …`, push `main`, dann `git tag vX.Y.Z && git push origin vX.Y.Z` (CI baut + released;
 Tags nie löschen/re-pushen). Nie unfertiges auf `main` — WIP auf Branch `wip/<thema>`.
 
+## v1.4.0 — Neue Oberfläche mit Qt, Anbindung an den Musikserver gonic
+- **Die veröffentlichte Version ist jetzt die Qt-Oberfläche** (`se_player_qt.py`, `se_player_qt.spec`); der Release-Bau
+  für Windows, macOS und Linux baut sie, Dateinamen wie bisher (`SePlayer-vX.Y.Z.exe` usw.). Die tkinter-Version
+  bleibt im Code, wird aber nicht mehr gebaut; v1.3.56 (letzter tkinter-Stand) wurde nie veröffentlicht.
+- Beim ersten Start übernimmt die neue Oberfläche Favoriten, Ordner und Einstellungen der alten (`state.json` →
+  `state_qt.json`).
+- Oberfläche: eine obere Zeile statt Titelleiste, Mini-Player, ausblendbare Seitenleiste, Favoriten über dem Baum,
+  Pfadzeile mit anklickbaren Ebenen, Sterne in der Player-Leiste, Doppelklick spielt ab, F2/Stillhalten bearbeitet,
+  Änderungen auf der Platte erscheinen von selbst. Wiedergabe über QtMultimedia (auch M4A/WMA).
+- **Musikserver gonic** (Einstellungen, standardmäßig aus): Weiterhören zwischen PC und Handy, Lieblingsalben (Herz),
+  Playlists mit einem Klick, Sterne gehen zum Server; „Alle Sterne zum Server übertragen“ für vorhandene Bewertungen
+  (wartet bei Hängern, sucht Titel großer Ordner einzeln). Zugang nur als Salt+Token, nie das Passwort.
+- Erster Start auf kleinen Bildschirmen: Fenster höchstens 90 % des Bildschirms und mittig; eine gespeicherte Größe
+  von einem größeren Bildschirm wird verkleinert und hereingeschoben.
+
 ## v1.3.56 — Goldene Sterne in der Liste, scharfe Darstellung bei Windows-Skalierung
 - **Sterne in der Titelliste** sind jetzt gezeichnet: größer, gold, leere Sterne dunkelgrau gefüllt; die
   Zeilenhöhe bleibt. Neu: `seplayer/star_column.py` (`StarTreeview`) — die Spalte bleibt eine normale,

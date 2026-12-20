@@ -1,7 +1,7 @@
 # SePlayer mit Qt-Oberfläche (Branch `wip/qt`)
 
 Start: `pip install -r requirements-qt.txt`, dann `python se_player_qt.py`.
-exe: `pip install -r requirements-build.txt`, dann `pyinstaller se_player_qt.spec --noconfirm` → `dist/SePlayer-Qt(.exe)`.
+exe: `pip install -r requirements-build.txt`, dann `pyinstaller se_player_qt.spec --noconfirm` → `dist/SePlayer(.exe)` (seit 1.4.0 auch der Release-Bau).
 Tests: `python -m unittest tests.test_qt` (offscreen, eigenes Konfig-Verzeichnis).
 
 Eigener Zustand in `state_qt.json`. Beim ersten Start werden Favoriten, Ordner und Einstellungen aus
