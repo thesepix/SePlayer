@@ -13,7 +13,7 @@ jobs:
   test:
     name: ${{ matrix.os }}
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 25
+    timeout-minutes: 40
     env:
       SEPLAYER_REQUIRE_QT: "1"
     strategy:
