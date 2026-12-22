@@ -128,9 +128,9 @@ class LibraryPage(QWidget):
     """Links der Baum mit A–Z, rechts die Titel; darüber Herz des Ordners und das Filterfeld. Als Albumseite
     ohne Baum und mit großem Albumkopf: dieselbe Liste, damit Sterne, Menü und Bearbeiten überall gleich gehen."""
 
-    def __init__(self, tree, table):
+    def __init__(self, tree, table, plan):
         super().__init__()
-        self.table = table
+        self.table, self.plan = table, plan
         self.letters = LetterBar()
         self.folders = QWidget()
         self.folders.setObjectName("side")
@@ -178,13 +178,28 @@ class LibraryPage(QWidget):
         self.split.setChildrenCollapsible(False)
         self.split.addWidget(self.folders)
         self.split.addWidget(right)
+        self.split.addWidget(plan)
+        plan.hide()
         self.split.setStretchFactor(1, 1)
+        self.plan_width = 310
         self.wanted = 300  # Breite des Baums, wenn genug Platz ist
-        self.split.setSizes([self.wanted, 650])
-        self.split.splitterMoved.connect(lambda *_: setattr(self, "wanted", self.split.sizes()[0]))
+        self.split.setSizes([self.wanted, 650, 0])
+        self.split.splitterMoved.connect(self._moved)
         lay = QHBoxLayout(self)
         lay.setContentsMargins(0, 0, 0, 0)
         lay.addWidget(self.split)
+
+    def _moved(self, *_):
+        tree, _list, plan = self.split.sizes()
+        if not self.folders.isHidden():
+            self.wanted = tree
+        if not self.plan.isHidden():
+            self.plan_width = plan
+
+    def show_plan(self, on):
+        self.plan.setVisible(on)
+        self.table.set_compact(on)
+        self._share()
 
     def set_mode(self, album, tree, dj=False):
         self.dj.setVisible(dj)
@@ -193,7 +208,8 @@ class LibraryPage(QWidget):
         self.folders.setVisible(tree)
         self._share()
 
-    def restore(self, width):
+    def restore(self, width, plan=None):
+        self.plan_width = plan if isinstance(plan, int) and 200 < plan < 2000 else self.plan_width
         self.wanted = width if isinstance(width, int) and 100 < width < 2000 else self.wanted
         self._share()
 
@@ -202,7 +218,11 @@ class LibraryPage(QWidget):
         if not self.folders.isHidden():
             total = self.width() - self.split.handleWidth()
             tree = max(self.folders.minimumWidth(), min(self.wanted, total - LIST_MIN))
-            self.split.setSizes([tree, total - tree])
+            self.split.setSizes([tree, total - tree, 0])
+        elif not self.plan.isHidden():
+            total = self.width() - self.split.handleWidth()
+            plan = max(self.plan.minimumWidth(), min(self.plan_width, round(total * 0.45)))
+            self.split.setSizes([0, total - plan, plan])
 
     def resizeEvent(self, event):
         super().resizeEvent(event)

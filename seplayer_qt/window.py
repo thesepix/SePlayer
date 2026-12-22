@@ -16,7 +16,7 @@ from PySide6.QtWidgets import (QApplication, QFileDialog, QFrame, QHBoxLayout, Q
                                QMainWindow, QMenu, QMessageBox, QPushButton, QSplitter, QStackedWidget,
                                QSystemTrayIcon, QVBoxLayout, QWidget)
 
-from seplayer import djtags, gonic
+from seplayer import djtags, gonic, mixplan
 from seplayer import state as statelib
 from seplayer import tags as taglib
 from seplayer.util import title_from_filename
@@ -27,6 +27,7 @@ from .dialogs import ConvertDialog, OrganizeDialog, PreferencesDialog, Propertie
 from .djindex import DjIndex
 from .djview import CommentsDialog
 from .gonic_link import GonicLink
+from .mixpanel import MixPanel, start_drag
 from .home import HomePage, NavBar, album_of, remember_folder
 from .library import KIND, LIST_ID, PATH, FolderTree, PlaylistList, display_name, has_subfolders, same_path, subfolders
 from .models import COLUMN_IDS, COLUMNS, TrackModel, TrackView, album_order, format_time, load_async, scan_folder
@@ -244,7 +245,10 @@ class MainWindow(QMainWindow):
         rl.addWidget(self.collect)
         self.collection = Collection(self)
         self.dj = DjIndex(self)
-        self.library = LibraryPage(self.tree, self.table)
+        self.plans = mixplan.Plans()
+        self.mix = MixPanel(self.plans)
+        self._mix_loader = None
+        self.library = LibraryPage(self.tree, self.table, self.mix)
         self.search = self.library.filter
         self.saved, self.artist, self.results, self.home = SavedPage(), ArtistPage(), SearchPage(), HomePage()
         self.albums = self.saved.views["albums"]
@@ -461,6 +465,15 @@ class MainWindow(QMainWindow):
         self.nav.dj.connect(lambda: self.show_dj())
         self.library.dj.chosen.connect(self.show_dj)
         self.library.dj.comments.clicked.connect(self._show_old_comments)
+        self.library.dj.plan.clicked.connect(self._show_mix)
+        self.mix.closed.connect(lambda: self._show_mix(False))
+        self.mix.changed.connect(self._on_mix_changed)
+        self.mix.play.connect(self._play_mix)
+        self.mix.save.connect(self._save_mix)
+        self.mix.finished.connect(self._finish_mix)
+        self.mix.suggest = self._mix_name
+        self.mix.confirm = lambda text: QMessageBox.question(self, "Mix-Plan", text) == QMessageBox.Yes
+        self.model.track_edited.connect(self._on_mix_track)
         self.dj.progress.connect(lambda *_: self._update_dj_head())
         self.dj.changed.connect(self._on_dj_index)
         self.player.state_changed.connect(lambda _playing: self._mark_album())
@@ -614,6 +627,140 @@ class MainWindow(QMainWindow):
         self._load(self.dj.paths(want), False, None, dj=want)
         self._update_dj_head()
 
+    # ---------- Mix-Plan ----------
+    def _show_mix(self, on):
+        self.state["mix_hidden"] = not on
+        if on:
+            self.collect.hide()
+        self._update_mix()
+
+    def _update_mix(self):
+        """Sichtbar neben der DJ-Liste; dort heißt das Plus dann „in den Plan“."""
+        on = bool(self._dj) and not self.state.get("mix_hidden")
+        self.library.dj.plan.setChecked(on)
+        if on == self.mix.isHidden():
+            self.library.show_plan(on)
+        self.table.carry = (lambda: start_drag(self.table, self.selected_tracks())) if on else None
+        if on:
+            self.collect.hide()
+            if self.plans.plans == [mixplan.Plan()]:  # noch nie benutzt
+                self.plans.current.name = self._mix_name()
+                self.mix.refresh()
+            self._read_mix()
+        self._update_collect()
+
+    def _read_mix(self):
+        """Tags der Titel im Plan im Hintergrund lesen."""
+        missing = self.mix.missing()
+        if not missing or self._mix_loader:
+            return
+        shown = {t["path"]: t for t in self.model.tracks}
+        for path in missing:
+            if path in shown or not os.path.isfile(path):
+                self.mix.tracks[path] = shown.get(path)
+        left = self.mix.missing()
+
+        def finished(_loader):
+            self._mix_loader = None
+            for path in left:
+                self.mix.tracks.setdefault(path, None)
+            self.mix.refresh(self.mix.list.chosen())
+            self._read_mix()  # inzwischen kann mehr dazugekommen sein
+        if left:
+            self._mix_loader = load_async(left, False, lambda _l, new, _total: self.mix.tracks.update(
+                {t["path"]: t for t in new}), finished, files=True)
+        else:
+            self.mix.refresh(self.mix.list.chosen())
+
+    def _mix_name(self):
+        group = (self._dj or "").split("/")[0]
+        group = group if group in djtags.GROUPS else djtags.GROUPS[1]
+        return mixplan.suggest_name(group, self.dj.mixes(group))
+
+    def _on_mix_changed(self):
+        self._read_mix()
+        self._update_collect()
+
+    def _on_mix_track(self, track):
+        path = track["path"]
+        if self.mix.tracks.get(path) and path in self.plans.current:
+            self.mix.tracks[path] = track
+            self.mix.refresh(self.mix.list.chosen())
+
+    def _add_to_mix(self, tracks):
+        self.mix.tracks.update({t["path"]: t for t in tracks})
+        self.mix.add([t["path"] for t in tracks])
+        self.message(f"{len(tracks)} Titel im Mix-Plan „{self.plans.current.name}“")
+
+    def _play_mix(self, tracks, at):
+        self.player.play_queue(tracks, at)
+        self.player.user_played.emit()
+
+    def _save_mix(self, force=False):
+        plan = self.plans.current
+        if not self.link.sync:
+            QMessageBox.information(self, "Mix-Plan", "Playlists liegen am Musikserver. Schalte ihn zuerst in den "
+                                    "Einstellungen ein. Dein Plan bleibt inzwischen hier gespeichert.")
+            return
+        name, paths = plan.name, [p for p in plan.paths if self.mix.tracks.get(p)]
+        saved = [name, *plan.paths]
+        self.mix.busy = True
+        self.mix.refresh(self.mix.list.chosen())
+        self.message("Speichere Playlist …", 60000)
+
+        def work(shelf):
+            try:
+                return shelf.put(plan.playlist, name, paths, None if force or not plan.playlist else plan.stored)
+            finally:
+                self.mix.busy = False
+
+        def done(result):
+            if result is None:
+                self.mix.refresh(self.mix.list.chosen())
+                self.message("")
+                if QMessageBox.question(self, "Mix-Plan", f"Die Playlist „{name}“ wurde inzwischen woanders geändert. "
+                                        "Mit deinem Plan überschreiben?") == QMessageBox.Yes:
+                    self._save_mix(force=True)
+                return
+            plan.playlist, plan.stored, unknown = result
+            plan.saved = saved
+            self.plans.save()
+            self.mix.refresh(self.mix.list.chosen())
+            text = f"Playlist „{name}“ mit {len(plan.stored)} Titeln gespeichert"
+            self.message(text + (f", {unknown} kennt der Server nicht" if unknown else ""), 7000)
+            if self._playlist and self._playlist.id == plan.playlist:
+                self.show_playlist(plan.playlist, note=text)
+        self.link.change_playlist(work, done)
+
+    def _finish_mix(self):
+        plan, tracks = self.plans.current, self.mix.ready_tracks()
+        group = (self._dj or "").split("/")[0]
+        tag = mixplan.mixed_tag(plan.name, group if group in djtags.GROUPS else djtags.GROUPS[1])
+        if QMessageBox.question(
+                self, "Mix ist fertig", f"In die Dateien von {len(tracks)} Titeln wird der DJ-Tag „"
+                f"{tag.replace('/', ' ')}“ geschrieben. Andere Tags bleiben.\n\nJetzt machen?") == QMessageBox.Yes:
+            self._change_dj(tracks, lambda tags: djtags.add(tags, tag))
+            self.message(f"{len(tracks)} Titel stehen jetzt unter „{tag.replace('/', ' ')}“", 7000)
+
+    def _edit_playlist_as_mix(self, playlist):
+        """Vorhandene Playlist als Mix-Plan öffnen; ist sie es schon, zu diesem Plan wechseln."""
+        def opened(found):
+            plan = next((p for p in self.plans.plans if p.playlist == found.id), None)
+            if plan:
+                self.plans.choose(plan)
+            else:
+                paths = list(dict.fromkeys(path for _id, path in found.entries if path))
+                gone = found.hidden + len(found.entries) - len(paths)
+                plan = mixplan.Plan(found.name, paths, found.id, [i for i, _path in found.entries], [found.name, *paths])
+                self.mix.new_plan(plan)
+                if gone:
+                    self.message(f"{gone} Titel der Playlist fehlen auf diesem Rechner oder sind doppelt. Beim Speichern "
+                                 "fallen sie heraus.", 10000)
+            self.state["mix_hidden"] = False
+            self.show_dj()
+            self.mix.refresh()
+        self.link.run(lambda shelf: shelf.open(playlist.id), opened)
+
     def _update_dj_head(self):
         if not self._dj:
             return
@@ -718,6 +865,7 @@ class MainWindow(QMainWindow):
         self._playlist, self._album, self._dj = playlist, album, dj
         self.pages.setCurrentWidget(self.library)
         self.library.set_mode(album, not (playlist or album or dj), bool(dj))
+        self._update_mix()
         if self._loader:
             self._loader.cancelled = True
         self.tree.forget_pending()
@@ -788,6 +936,8 @@ class MainWindow(QMainWindow):
         return next((p for p in own if p.id == self.state.get("collect_in")), own[0] if own else None)
 
     def _set_collect(self, on):
+        if on and not self.mix.isHidden():
+            self._show_mix(False)
         self.collect.setVisible(on and self.link.sync is not None)
         if on and self.pages.currentWidget() is not self.library:
             self.message("Zum Sammeln ein Album öffnen")
@@ -800,7 +950,11 @@ class MainWindow(QMainWindow):
         self.top.collect_btn.setVisible(self.link.sync is not None and self._mini_restore is None)
         self.top.collect_btn.set_icon("playlist_add", active=on)
         self.collect.pick.setText((target.name.replace("&", "&&") if target else "Playlist wählen") + "   ")
-        self.table.set_collected((lambda row: self._in_playlist(target, self._track_at(row)["path"])) if on else None)
+        if self.table.carry:
+            planned = {os.path.normcase(p) for p in self.plans.current.paths}
+            self.table.set_collected(lambda row: os.path.normcase(self._track_at(row)["path"]) in planned)
+        else:
+            self.table.set_collected((lambda row: self._in_playlist(target, self._track_at(row)["path"])) if on else None)
         track = self.player.current
         self.btn_add.setVisible(self.link.sync is not None)
         self.btn_add.setEnabled(track is not None)
@@ -840,7 +994,15 @@ class MainWindow(QMainWindow):
 
     def _collect_row(self, row):
         rows = self.table.selected_rows()
-        self._collect_rows(rows if row in rows else [row], row)
+        rows = rows if row in rows else [row]
+        if self.table.carry:
+            tracks = [self._track_at(r) for r in rows]
+            if self._track_at(row)["path"] in self.plans.current:
+                self.mix.remove([t["path"] for t in tracks])
+            else:
+                self._add_to_mix(tracks)
+        else:
+            self._collect_rows(rows, row)
 
     def _collect_selected(self):
         """Strg+P: Sammeln einschalten, danach die markierten Titel hinzufügen oder herausnehmen."""
@@ -1329,6 +1491,7 @@ class MainWindow(QMainWindow):
                 self._add_playlist_menu(menu, paths)
 
     def _on_server_failed(self, text):
+        self.mix.refresh(self.mix.list.chosen())  # Speichern wieder möglich
         self._foot_timer.stop()
         self._update_foot()
         QMessageBox.information(self, "Musikserver", text)
@@ -1457,6 +1620,7 @@ class MainWindow(QMainWindow):
         m.setAttribute(Qt.WA_DeleteOnClose)
         m.addAction("Abspielen", lambda: self.show_playlist(playlist.id, True))
         if playlist.own:
+            m.addAction("Im Mix-Plan bearbeiten", lambda: self._edit_playlist_as_mix(playlist))
             m.addAction("Löschen …", lambda: self._delete_playlist(playlist))
             m.addAction("Umbenennen …", lambda: self._rename_playlist(playlist))
         m.popup(view.viewport().mapToGlobal(pos))
@@ -1681,6 +1845,9 @@ class MainWindow(QMainWindow):
             a = QAction(text, m)
             a.triggered.connect(lambda _=False, slot=slot: slot())
             actions.append(a)
+        a = QAction("In den Mix-Plan" + n, m)
+        a.triggered.connect(lambda: self._add_to_mix(tracks))
+        actions.append(a)
         dj = self._dj_menu(tracks)
         dj.setAttribute(Qt.WA_DeleteOnClose, False)
         dj.setParent(m, dj.windowFlags())
@@ -1708,7 +1875,12 @@ class MainWindow(QMainWindow):
         tracks = self.selected_tracks()
         if tracks:
             dialog = OrganizeDialog(self, tracks, self.player.release_file, self._reload)
-            if dialog.exec():
+            before = [(t, t["path"]) for t in tracks]
+            done = dialog.exec()
+            if self.plans.moved({old: t["path"] for t, old in before}):
+                self.mix.refresh()
+                self._read_mix()
+            if done:
                 self.message(dialog.result_text.replace("\n", " "))
 
     def _open_convert(self):
@@ -1737,7 +1909,7 @@ class MainWindow(QMainWindow):
     def _fill_columns_menu(self, m):
         m.clear()
         for i, (cid, title, _w) in enumerate(COLUMNS):
-            a = QAction(title, m, checkable=True, checked=not self.table.isColumnHidden(i))
+            a = QAction(title, m, checkable=True, checked=self.table.column_on(i))
             a.setEnabled(cid != "title")
             a.toggled.connect(lambda on, i=i: self.table.set_column_visible(i, on))
             m.addAction(a)
@@ -1885,6 +2057,7 @@ class MainWindow(QMainWindow):
         self.now_stars.setEnabled(True)
         self.now_stars.set_rating(track.get("rating"))
         self._update_dj_button()
+        self.mix.set_playing(track["path"])
         artist = f"{track['artist']} – " if track.get("artist") else ""
         self.setWindowTitle(f"{artist}{title} — SePlayer")
         if self.tray:
@@ -2055,7 +2228,7 @@ class MainWindow(QMainWindow):
         # „split_side“ statt des früheren „split_main“: die Leiste ist ohne Ordnerbaum schmaler
         if not (fits and self.main.restoreState(_unb64(s.get("split_side")))):
             self.main.setSizes([190, 990])
-        self.library.restore(s.get("tree_width"))
+        self.library.restore(s.get("tree_width"), s.get("mix_width"))
         if fits and self.table.horizontalHeader().restoreState(_unb64(s.get("header"))):
             self.table.take_widths()
         self.left.setVisible(not (fits and s.get("side_hidden")))
@@ -2095,8 +2268,9 @@ class MainWindow(QMainWindow):
                               last_playing=self.player.is_playing())
         if self._mini_restore is None:  # im Mini-Player gilt weiter die Größe des großen Fensters
             self.state.update(geometry=_b64(self.saveGeometry()), split_side=_b64(self.main.saveState()),
-                              tree_width=self.library.wanted, side_hidden=self.left.isHidden(), layout=LAYOUT)
-        header = self.table.horizontalHeader()
+                              tree_width=self.library.wanted, mix_width=self.library.plan_width, side_hidden=self.left.isHidden(), layout=LAYOUT)
+        header, compact = self.table.horizontalHeader(), self.table.compact
+        self.table.set_compact(False)  # gemerkt werden die Spalten, wie der Nutzer sie eingestellt hat
         if self._folder_sort:  # Playlist offen: die Sortierung der Ordner merken
             shown = header.sortIndicatorSection(), header.sortIndicatorOrder()
             header.blockSignals(True)
@@ -2106,6 +2280,7 @@ class MainWindow(QMainWindow):
             header.blockSignals(False)
         else:
             saved = header.saveState()
+        self.table.set_compact(compact)
         self.state.update(header=_b64(saved), favorites=self.favorites,
                           last_folder=self._folder or self.state.get("last_folder") or "",
                           theme="dark" if self.dark else "light", volume=self.volume.value(),

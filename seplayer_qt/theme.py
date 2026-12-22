@@ -139,6 +139,12 @@ QPushButton#tab {{ background: transparent; border: 0; border-radius: 13px; padd
     color: {c['dim']}; }}
 QPushButton#tab:hover {{ background: {c['hover']}; color: {c['fg']}; }}
 QPushButton#tab:checked {{ background: {c['sel_idle']}; color: {c['fg']}; }}
+#mixpanel QPushButton {{ padding-left: 8px; padding-right: 8px; }}
+#mixpanel {{ background: {c['side']}; border-left: 1px solid {c['line']}; }}
+QListWidget#plan {{ background: {c['side']}; border: 0; border-top: 1px solid {c['line']}; border-radius: 0; padding: 0; }}
+QLineEdit#planname {{ background: transparent; border-color: transparent; font-size: 16px; font-weight: 700; }}
+QLineEdit#planname:hover {{ border-color: {c['line']}; }}
+QLineEdit#planname:focus {{ border-color: {c['acc']}; background: {c['field']}; }}
 QLabel#albumtitle {{ font-size: 26px; font-weight: 700; }}
 QPushButton#artistlink {{ background: transparent; border: 0; padding: 0; text-align: left; font-size: 15px;
     font-weight: 600; color: {c['fg']}; }}

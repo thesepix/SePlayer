@@ -251,8 +251,10 @@ class Client:
     def playlist(self, playlist_id):
         return self.call("getPlaylist", id=playlist_id).get("playlist") or {}
 
-    def create_playlist(self, name, song_ids):
-        return self.call("createPlaylist", name=name, songId=song_ids).get("playlist") or {}
+    def create_playlist(self, name, song_ids, playlist_id=None):
+        """Mit `playlist_id` wird deren ganzer Inhalt ersetzt, in dieser Reihenfolge."""
+        extra = {"playlistId": playlist_id} if playlist_id else {}
+        return self.call("createPlaylist", name=name, songId=song_ids, **extra).get("playlist") or {}
 
     def update_playlist(self, playlist_id, **changes):
         self.call("updatePlaylist", playlistId=playlist_id, **changes)
@@ -712,6 +714,27 @@ class Shelf:
                 raise GonicError("server", "Der Server kennt keinen dieser Titel. Die Playlist wurde nicht angelegt.")
             self.client.create_playlist(name, ids)
             return len(ids), 0
+        return self._with_songs(paths, send)
+
+    def put(self, playlist_id, name, paths, stored=None):
+        """Ganze Playlist in dieser Reihenfolge schreiben (neu, wenn es sie nicht oder nicht mehr gibt).
+        Ergebnis: (Playlist-ID, Titel-IDs, dem Server unbekannt), oder None, wenn darin nicht mehr `stored` steht:
+        dann hat sie jemand anders geändert, und der Nutzer entscheidet."""
+        lists = self.playlists()
+        there = next((p for p in lists if p.id == playlist_id and p.own), None)
+        if any(p.name.casefold() == name.casefold() and p is not there for p in lists):
+            raise GonicError("server", f"Eine Playlist „{name}“ gibt es schon. Gib dem Mix einen anderen Namen.")
+        if there and stored is not None:
+            opened = self.open(there.id)
+            if opened.hidden or [i for i, _path in opened.entries] != list(stored):
+                return None
+
+        def send(ids):
+            if not ids:
+                raise GonicError("server", "Der Server kennt keinen dieser Titel. Die Playlist wurde nicht gespeichert.")
+            made = self.client.create_playlist(name, ids, there.id if there else None)
+            self._lists.pop(made.get("id"), None)
+            return made.get("id") or "", ids
         return self._with_songs(paths, send)
 
     def remove(self, opened, rows):

@@ -134,8 +134,13 @@ class FakeGonic:
             self.stars.append(one("albumId"))
         elif name == "unstar":
             self.stars = [s for s in self.stars if s != one("albumId")]
+        elif name == "createPlaylist" and params.get("playlistId", [""])[0] in self.lists:
+            self.lists[one("playlistId")][:2] = [one("name"), params.get("songId", [])]
+            return {"playlist": {"id": one("playlistId")}}
         elif name == "createPlaylist":
-            self.lists[f"pl-{len(self.lists) + 1}"] = [one("name"), params.get("songId", []), USER]
+            key = f"pl-{len(self.lists) + 1}"
+            self.lists[key] = [one("name"), params.get("songId", []), USER]
+            return {"playlist": {"id": key}}
         elif name == "deletePlaylist":
             del self.lists[one("id")]
         elif name == "updatePlaylist":

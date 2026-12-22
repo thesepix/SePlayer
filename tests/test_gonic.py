@@ -3,6 +3,7 @@ import os
 import shutil
 import sys
 import tempfile
+import threading
 import time
 import unicodedata
 import unittest
@@ -473,6 +474,9 @@ class TestRatings(GonicCase):
         s = self.sync()
         s.rate(self.local("Neu/x.mp3"), 5)
         self.wait(lambda: self.server.calls("getIndexes"))
+        done = threading.Event()  # erst weiter, wenn der vergebliche Versuch ganz vorbei ist
+        s.submit(lambda: None, lambda *_: done.set())
+        self.assertTrue(done.wait(5))
         self.server.dirs["Neu"], self.server.songs["tr-99"] = "al-99", "Neu/x.mp3"
         s.library.forget()  # sonst erst nach CACHE_SECONDS
         s.retry_ratings()

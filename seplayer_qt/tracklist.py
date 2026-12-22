@@ -20,6 +20,7 @@ EDIT_DELAY_NEW = 900     # … und in einer, die der Klick erst markiert hat (Du
 EDIT_SLACK = 8           # so weit darf die Maus dabei zittern
 SCROLL_MS = 30           # Takt des Mitscrollens, wenn man beim Markieren über den Rand zieht
 FLEX_MIN = 70
+ROOMY = 105              # so breit sollen Textspalten neben dem Mix-Plan mindestens sein
 FLEX_COLS = [COLUMN_IDS.index(c) for c in ("title", "artist", "album", "comment", "genre", "filename", "path", "dj")]
 
 
@@ -134,6 +135,9 @@ class TrackTable(QTableView):
         super().__init__(parent)
         self.hover_row, self.hover_stars = -1, 0
         self.collected = None  # beim Sammeln: Zeile -> schon in der Playlist?
+        self.carry = None      # gesetzt: Ziehen an einem Titel trägt die markierten fort, statt zu markieren
+        self._late_select = -1  # in mehrere markierte geklickt: erst beim Loslassen nur diese Zeile markieren
+        self.compact, self._tucked = False, set()  # wenig Platz: diese Spalten sind vorübergehend weg
         self._on_plus = False  # dort gedrückt: bis zum Loslassen weder ziehen noch auswählen
         self._typed, self._typed_at = "", 0.0
         self._hint = ""
@@ -191,6 +195,7 @@ class TrackTable(QTableView):
     # ---------- Spalten: die Textspalten teilen sich immer die ganze Breite ----------
     def reset_columns(self):
         hh = self.horizontalHeader()
+        self._tucked.clear()
         self._fitting = True
         for i, (cid, _label, width) in enumerate(COLUMNS):
             hh.moveSection(hh.visualIndex(i), i)
@@ -198,7 +203,34 @@ class TrackTable(QTableView):
             self.setColumnWidth(i, width)
         self._fitting = False
         self._weights = {i: float(COLUMNS[i][2]) for i in FLEX_COLS}
+        self._tuck()
+
+    def set_compact(self, on):
+        """Neben dem Mix-Plan: was dort am wenigsten hilft, weicht, solange der Platz nicht reicht."""
+        if on != self.compact:
+            self.compact = on
+            self._tuck()
+
+    def _tuck(self):
+        self._fitting = True
+        for i in self._tucked:
+            self.setColumnHidden(i, False)
+        self._tucked.clear()
+        for cid in ("comment", "nr", "path", "filename", "bitrate", "size", "format", "genre", "disc", "year", "album"):
+            shown = [i for i in range(len(COLUMNS)) if not self.isColumnHidden(i)]
+            need = sum(ROOMY if i in FLEX_COLS else self.columnWidth(i) for i in shown)
+            if not self.compact or need <= self.viewport().width():
+                break
+            i = COLUMN_IDS.index(cid)
+            if i in shown:
+                self.setColumnHidden(i, True)
+                self._tucked.add(i)
+        self._fitting = False
         self.fit_columns()
+
+    def column_on(self, col):
+        """So hat es der Nutzer eingestellt."""
+        return not self.isColumnHidden(col) or col in self._tucked
 
     def take_widths(self):
         """Nach dem Wiederherstellen: aktuelle Breiten sind die neuen Verhältnisse."""
@@ -254,6 +286,7 @@ class TrackTable(QTableView):
 
     def set_column_visible(self, col, visible):
         self._fitting = True
+        self._tucked.discard(col)
         self.setColumnHidden(col, not visible)
         if visible and self.columnWidth(col) < 20:
             self.setColumnWidth(col, COLUMNS[col][2])
@@ -262,7 +295,10 @@ class TrackTable(QTableView):
 
     def resizeEvent(self, event):
         super().resizeEvent(event)
-        self.fit_columns()
+        if self.compact:
+            self._tuck()
+        else:
+            self.fit_columns()
 
     # ---------- Auswahl ----------
     def selected_rows(self):
@@ -412,6 +448,12 @@ class TrackTable(QTableView):
             if not moved:
                 return
             self._cancel_edit()
+            if self.carry and self._drag_from >= 0:
+                self._end_drag()
+                self._press_row = self._click_row = self._late_select = -1
+                self._set_hover(-1, 0)
+                self.carry()
+                return
             self._dragging, self._press_row, self._click_row = True, -1, -1
             self._set_hover(-1, 0)
             self.setState(QAbstractItemView.DragSelectingState)
@@ -510,7 +552,12 @@ class TrackTable(QTableView):
                and time.monotonic() - self._active_at > 0.5)  # nicht beim Klick, der das Fenster nach vorn holt
         delay = EDIT_DELAY if self.selected_rows() == [row] and self.hasFocus() else EDIT_DELAY_NEW
         self._begin_drag(row, event)
-        super().mousePressEvent(event)
+        chosen = self.selected_rows()
+        if self.carry and plain and not second and row in chosen and len(chosen) > 1:
+            self.setFocus()
+            self._late_select, arm = row, False
+        else:
+            super().mousePressEvent(event)
         self._arm_edit, self._edit_index, self._edit_pos = delay if arm else 0, QPersistentModelIndex(idx), pos
         self._click_row, self._click_pos = row if plain and not second else -1, pos
         self._click_at = time.monotonic()
@@ -528,6 +575,10 @@ class TrackTable(QTableView):
         self._end_drag()
         if self._on_plus:
             self._on_plus = False
+            return
+        late, self._late_select = self._late_select, -1
+        if late >= 0:
+            self.select_only(late)
             return
         pressed, self._press_row = self._press_row, -1
         if pressed < 0:

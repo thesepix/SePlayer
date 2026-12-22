@@ -18,10 +18,11 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 os.environ["SEPLAYER_NO_TRAY"] = "1"
 
 try:
-    from PySide6.QtCore import SIGNAL, QEvent, QPoint, Qt
+    from PySide6.QtCore import SIGNAL, QEvent, QPoint, QPointF, Qt
+    from PySide6.QtGui import QDragEnterEvent, QDropEvent
     from PySide6.QtTest import QTest
     from PySide6.QtWidgets import QApplication, QMessageBox
-    from seplayer_qt import albums, dialogs, djview, models, watch, window
+    from seplayer_qt import albums, dialogs, djview, mixpanel, models, watch, window
     from seplayer_qt.library import PATH
     from seplayer_qt.models import COLUMN_IDS, RATING_COL, TITLE_COL
     from seplayer_qt.stars import STAR_GAP, STAR_SIZE, stars_rect
@@ -1080,6 +1081,156 @@ class TestDj(QtCase):
         self.assertEqual([d.tables["sure"].item(0, c).text() for c in range(3)],
                          ["Breakcore Rundown Five", "1", "Breakcore Rundown 5"])
         self.assertEqual(open(path, "rb").read(), before)
+
+
+class TestMixPlan(QtCase):
+    """Mix-Plan neben der DJ-Liste, gespeichert als Playlist am nachgebauten Server."""
+
+    def setUp(self):
+        super().setUp()
+        self.files = [self.path(d, n + ".wav") for d in ("Aaron", "AK1200") for n in ("01 - Alpha", "02 - Beta")]
+        self.server = FakeGonic([os.path.relpath(f, self.base).replace(os.sep, "/") for f in self.files])
+        self.addCleanup(self.server.close)
+        for f in self.files:
+            taglib.write_dj(f, "Breakcore")
+        salt, token = gonic.make_token(PASSWORD)
+        gonic.save_config({"enabled": True, "url": self.server.url, "user": USER, "salt": salt, "token": token,
+                           "music_dir": self.base})
+        self.open()
+        self.win.show_dj("Breakcore")
+        self.wait(lambda: self.win.model.rowCount() == 4 and not self.win._loader)
+        self.mix = self.win.mix
+
+    def order(self):
+        return [self.files.index(p) for p in self.win.plans.current.paths]
+
+    def add(self, *files):
+        self.win._add_to_mix([next(t for t in self.win.model.tracks if t["path"] == self.files[i]) for i in files])
+
+    def drop(self, paths, row, low=False):
+        lst = self.mix.list
+        rect = lst.visualRect(lst.model().index(row, 0))
+        pos = QPointF(60, rect.bottom() - 4 if low else rect.top() + 4)
+        mime = mixpanel.pack(paths)
+        for kind in (QDragEnterEvent, QDropEvent):
+            point = pos.toPoint() if kind is QDragEnterEvent else pos
+            event = kind(point, Qt.CopyAction, mime, Qt.LeftButton, Qt.NoModifier)
+            QApplication.sendEvent(lst.viewport(), event)
+            self.assertTrue(event.isAccepted())
+
+    def test_collect_reorder_and_play(self):
+        self.assertTrue(self.mix.isVisible())
+        self.assertFalse(self.mix.save_btn.isEnabled())
+        row = 1
+        path = self.win._track_at(row)["path"]
+        idx = self.win.proxy.index(row, COLUMN_IDS.index("title"))
+        for there in (True, False, True):
+            QTest.mouseClick(self.table.viewport(), Qt.LeftButton, pos=self.table.plus_rect(idx).center())
+            self.assertEqual((path in self.win.plans.current, self.table.collected(row)), (there, there))
+        self.mix.remove([path])
+        self.add(0, 1, 2)
+        self.drop([self.files[2]], 0)
+        self.assertEqual(self.order(), [2, 0, 1])
+        self.drop([self.files[2]], 1, low=True)
+        self.assertEqual(self.order(), [0, 2, 1])
+        self.drop([self.files[3]], 0, low=True)  # aus der Liste links
+        self.assertEqual(self.order(), [0, 3, 2, 1])
+        self.assertEqual(self.mix.list.chosen(), [self.files[3]])
+        self.key(Qt.Key_Up, self.mix.list, Qt.AltModifier)
+        self.assertEqual(self.order(), [3, 0, 2, 1])
+        self.key(Qt.Key_Down, self.mix.list, Qt.AltModifier)
+        self.assertEqual(self.order(), [0, 3, 2, 1])
+        self.assertIn("2:00", self.mix.length.text())
+        rect = self.mix.list.visualRect(self.mix.list.model().index(1, 0))
+        QTest.mouseDClick(self.mix.list.viewport(), Qt.LeftButton, pos=rect.center())
+        self.wait(self.playing)
+        self.assertEqual([self.files.index(t["path"]) for t in self.win.player.queue], [0, 3, 2, 1])
+        self.assertEqual(self.win.player.index, 1)
+        cross = self.mix.list.cross(self.mix.list.model().index(0, 0)).center()
+        QTest.mouseClick(self.mix.list.viewport(), Qt.LeftButton, pos=cross)
+        self.assertEqual(self.order(), [3, 2, 1])
+
+    def test_dragging_a_row_carries_the_selection(self):
+        self.table.selectAll()
+        y = self.table.visualRect(self.win.proxy.index(1, 1)).center()
+        with mock.patch.object(window, "start_drag") as carried:
+            QTest.mousePress(self.table.viewport(), Qt.LeftButton, pos=y)
+            QTest.mouseMove(self.table.viewport(), y + QPoint(60, 30))
+            QTest.mouseRelease(self.table.viewport(), Qt.LeftButton, pos=y + QPoint(60, 30))
+        self.assertEqual(len(carried.call_args.args[1]), 4)
+        QTest.mouseClick(self.table.viewport(), Qt.LeftButton, pos=y)
+        self.assertEqual(self.table.selected_rows(), [1])
+        self.win.library.dj.plan.click()
+        self.assertFalse(self.mix.isVisible())
+        self.assertIsNone(self.table.carry)
+
+    def save(self):
+        self.mix.save_btn.click()
+        self.wait(lambda: not self.win.link._changing and not self.mix.busy)
+        self.settle(20)
+
+    def test_save_update_and_changed_elsewhere(self):
+        self.mix.name.setText("Breakcore Rundown 24")
+        self.mix.name.editingFinished.emit()
+        self.add(1, 0)
+        self.save()
+        ids = [f"tr-{i + 1}" for i in range(4)]
+        self.assertEqual(self.server.lists, {"pl-1": ["Breakcore Rundown 24", [ids[1], ids[0]], USER]})
+        self.assertFalse(self.mix.save_btn.isEnabled())
+        self.mix.add([self.files[0]], 0)
+        self.assertEqual((self.mix.save_btn.text(), self.mix.save_btn.isEnabled()), ("Playlist speichern", True))
+        self.save()
+        self.assertEqual(self.server.lists["pl-1"][1], [ids[0], ids[1]])
+        self.server.lists["pl-1"][1] = [ids[3]]  # am Handy geändert
+        self.mix.add([self.files[2]])
+        with mock.patch.object(QMessageBox, "question", return_value=QMessageBox.No):
+            self.save()
+        self.assertEqual(self.server.lists["pl-1"][1], [ids[3]])
+        with mock.patch.object(QMessageBox, "question", return_value=QMessageBox.Yes):
+            self.save()
+            self.wait(lambda: self.server.lists["pl-1"][1] == [ids[0], ids[1], ids[2]])
+        self.wait(lambda: not self.win.plans.current.unsaved)
+        self.assertEqual(self.warnings, [])
+
+    def test_playlist_becomes_plan_and_plan_survives_restart(self):
+        self.server.lists["pl-1"] = ["Alt", ["tr-3", "tr-1"], USER]
+        self.win.link.refresh_lists(now=True)
+        self.wait(lambda: self.win.link.playlists)
+        self.win._edit_playlist_as_mix(self.win.link.playlists[0])
+        self.wait(lambda: self.win.plans.current.playlist == "pl-1")
+        self.assertEqual((self.order(), self.win.plans.current.unsaved), ([2, 0], False))
+        self.mix.add([self.files[1]], 1)
+        self.win.close()
+        self.open()
+        self.win.show_dj("Breakcore")
+        self.wait(lambda: len(self.win.mix.ready_tracks()) == 3)
+        self.assertEqual(self.order(), [2, 1, 0])
+
+    def test_finished_mix_tags_files_after_asking(self):
+        self.mix.name.setText("Breakcore Rundown 24")
+        self.mix.name.editingFinished.emit()
+        self.add(0, 3)
+        with mock.patch.object(QMessageBox, "question", return_value=QMessageBox.No):
+            self.mix.done_btn.click()
+        self.assertEqual(taglib.read_dj(self.files[0])[0], "Breakcore")
+        with mock.patch.object(QMessageBox, "question", return_value=QMessageBox.Yes):
+            self.mix.done_btn.click()
+        self.assertEqual([taglib.read_dj(f)[0] for f in self.files],
+                         ["Breakcore; Breakcore/Mixed/Rundown 24", "Breakcore", "Breakcore",
+                          "Breakcore; Breakcore/Mixed/Rundown 24"])
+        self.mix.new_plan()
+        self.assertEqual(self.win.plans.current.name, "Breakcore Rundown 25")
+
+    def test_columns_give_way_but_are_remembered(self):
+        self.win.resize(1000, 700)
+        self.settle()
+        comment = COLUMN_IDS.index("comment")
+        self.assertTrue(self.table.isColumnHidden(comment))
+        self.assertTrue(self.table.column_on(comment))
+        self.assertFalse(self.table.horizontalScrollBar().maximum())
+        self.win.close()
+        self.open("Aaron")
+        self.assertFalse(self.table.isColumnHidden(comment))
 
 
 class TestSearch(QtCase):
