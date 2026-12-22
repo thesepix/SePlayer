@@ -1735,6 +1735,9 @@ class TestGonic(QtCase):
         _wav(path, 3)
         taglib.write_metadata(path, {"title": "Alpha", "artist": "Aaron", "track": "1"})
         taglib.write_metadata(self.path("Aaron", "02 - Beta.wav"), {"track": "2"})
+        patcher = mock.patch("seplayer_qt.gonic_link.NOW_AFTER", 1.2)
+        patcher.start()
+        self.addCleanup(patcher.stop)
         self.start("Aaron")
         self.win.play_row(0)
         self.wait(lambda: self.win.player.position() > 0.6)
@@ -1743,6 +1746,7 @@ class TestGonic(QtCase):
         self.wait(lambda: self.current_is(self.BETA))
         self.settle(300)
         self.assertEqual([p for p, _at in self.server.plays], [self.ALPHA])
+        self.assertEqual(self.server.now.count(self.ALPHA), 1)
         self.assertLess(abs(self.server.plays[0][1] - time.time()), 20)
 
     def test_skipping_and_untagged_do_not_count(self):

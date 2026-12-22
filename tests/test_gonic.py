@@ -494,8 +494,14 @@ class TestRatings(GonicCase):
         s = self.sync()
         s.listened(self.local(A), 1700000000.5)
         s.listened(os.path.join(tempfile.gettempdir(), "woanders.mp3"), 1)
-        self.wait(lambda: self.server.plays == [(A, 1700000000.5)] and not s._listens)
+        self.wait(lambda: self.server.plays == [(A, 1700000000.5)] and not s.listens.waiting)
         self.assertIn("gehört gemeldet: 1", s.status())
+
+    def test_playing_now(self):
+        s = self.sync()
+        s.playing(self.local(A))
+        self.wait(lambda: self.server.now == [A])
+        self.assertEqual((self.server.plays, s.listens.waiting), ([], []))
 
     def test_server_away_listen_survives_restart(self):
         away = self.client()
@@ -503,31 +509,74 @@ class TestRatings(GonicCase):
         s = self.sync(away)
         now = time.time()
         s.listened(self.local(A), now)
-        self.wait(lambda: s.last_error)
+        self.wait(lambda: s.listens.problem)
+        self.assertIn("Der Server ist nicht erreichbar. Nächster Versuch um", s.status())
         s.stop(1)
         kept = gonic.load_config()["listens"]
         self.assertEqual([x[:3] for x in kept], [[self.local(A), now, 0]])
-        s = self.sync(listens=[[*x[:3], 0] for x in kept])
-        self.wait(lambda: len(self.server.plays) == 1 and not s._listens)
+        s = self.sync(listens=kept)
+        self.wait(lambda: len(self.server.plays) == 1 and not s.listens.waiting)
         s.stop(1)
         self.assertEqual(gonic.load_config()["listens"], [])
 
-    def test_rejected_listen_waits_and_gives_up(self):
-        self.server.reject = True
-        s = self.sync()
+    def test_slow_listenbrainz_holds_nothing_up(self):
+        self.server.slow = 1.5
+        client = self.client()
+        client.timeout = 0.5  # so lange dürfte jeder andere Aufruf brauchen
+        s = self.sync(client)
         s.listened(self.local(A), time.time())
-        self.wait(lambda: s._listens and s._listens[0][2] == 1)
-        s.retry_listens()  # noch nicht wieder dran
+        self.wait(lambda: self.server.calls("scrobble"))
+        s.rate(self.local(B), 3)
+        self.wait(lambda: self.server.ratings)
+        self.assertEqual(self.server.plays, [])
+        self.wait(lambda: self.server.plays and not s.listens.waiting)
+        self.assertEqual(len(self.server.calls("scrobble")), 1)
+
+    def test_listenbrainz_down_tries_one_title_and_loses_none(self):
+        self.server.reject = "http post: EOF"
+        s = self.sync()
+        now = time.time()
+        for n, f in enumerate((A, B, C)):
+            s.listened(self.local(f), now + n)
+        self.wait(lambda: s.listens.problem)
+        s.playing(self.local(A))
         time.sleep(0.1)
         self.assertEqual(len(self.server.calls("scrobble")), 1)
+        self.assertIn("gonic erreicht ListenBrainz gerade nicht", s.status())
+        for n in range(1, 9):  # öfter als LISTEN_TRIES, die Pausen werden länger
+            self.assertAlmostEqual(s.listens._pause - time.time(), min(300 * 2 ** (n - 1), 1800), delta=3)
+            with s.listens._cond:
+                s.listens._pause = 0
+                s.listens._cond.notify()
+            self.wait(lambda: s.listens._fails == n + 1)
+        self.server.reject = ""
+        with s.listens._cond:
+            s.listens._pause = 0
+            s.listens._cond.notify()
+        self.wait(lambda: not s.listens.waiting)
+        self.assertEqual(sorted(self.server.plays), sorted((f, int((now + n) * 1000) / 1000) for n, f in enumerate((A, B, C))))
+        self.assertEqual(s.listens.problem, "")
+
+    def test_wrong_token_is_named(self):
+        self.server.reject = "unauthorized: listenbrainz error"
+        s = self.sync()
+        s.listened(self.local(A), time.time())
+        self.wait(lambda: "Token" in s.status())
+        self.assertEqual(len(s.listens.waiting), 1)
+
+    def test_rejected_listen_waits_and_gives_up(self):
+        self.server.reject = ">= 400: 400: listenbrainz error"
+        s = self.sync()
+        s.listened(self.local(A), time.time())
+        self.wait(lambda: s.listens.waiting and s.listens.waiting[0][2] == 1)
+        time.sleep(0.1)  # noch nicht wieder dran
+        self.assertEqual(len(self.server.calls("scrobble")), 1)
         with mock.patch.object(gonic, "LISTEN_WAIT", 0):
-            s._listens[0][3] = 0
-            for _ in range(200):
-                s.retry_listens()
-                time.sleep(0.01)
-                if not s._listens:
-                    break
-        self.assertEqual((len(self.server.calls("scrobble")), s._listens), (gonic.LISTEN_TRIES, []))
+            with s.listens._cond:
+                s.listens.waiting[0][3] = 0
+                s.listens._cond.notify()
+            self.wait(lambda: not s.listens.waiting)
+        self.assertEqual(len(self.server.calls("scrobble")), gonic.LISTEN_TRIES)
 
 
 if __name__ == "__main__":

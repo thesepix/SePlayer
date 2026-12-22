@@ -23,7 +23,8 @@ class FakeGonic:
                 self.dirs.setdefault("/".join(parts[:n]), f"al-{len(self.dirs) + 1}")
         self.ratings = {}  # Titel-ID -> Sterne
         self.log, self.delay = [], 0.0
-        self.plays, self.reject = [], False  # Gehörtes: (Pfad, Beginn); ListenBrainz lehnt ab
+        self.plays, self.now = [], []  # Gehörtes: (Pfad, Beginn); läuft gerade: Pfad
+        self.reject, self.slow = "", 0  # Grund, aus dem ListenBrainz ablehnt; Sekunden, die es braucht
         outer = self
 
         class Handler(BaseHTTPRequestHandler):
@@ -117,11 +118,14 @@ class FakeGonic:
             return error(70, "couldn't find a track with that id")
         if name == "scrobble":
             if self.reject:
-                return error(0, "error when submitting: listenbrainz error")
+                return error(0, f"error when submitting: {self.reject}")
             if one("id") not in self.songs:
                 return error(0, "error finding track: record not found")
-            assert one("submission") == "true"
-            self.plays.append((self.songs[one("id")], int(one("time")) / 1000))
+            time.sleep(self.slow)  # gonic wartet auf ListenBrainz
+            if one("submission") == "true":
+                self.plays.append((self.songs[one("id")], int(one("time")) / 1000))
+            else:
+                self.now.append(self.songs[one("id")])
         elif name == "setRating":
             if one("id") not in self.songs:
                 return error(0, "fetch track: record not found")

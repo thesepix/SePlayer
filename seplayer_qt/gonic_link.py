@@ -12,6 +12,7 @@ from seplayer import tags as taglib
 
 from .collection import album_folder
 
+NOW_AFTER = 5     # Sekunden, bis „läuft gerade“ gemeldet wird: Durchklicken zählt nicht
 LISTS_EVERY = 20  # Sekunden: öfter fragt das Zurückkehren ins Fenster nicht nach
 
 
@@ -31,7 +32,7 @@ class GonicLink(QObject):
         super().__init__(parent)
         self.player, self.sync, self.offer = player, None, None
         self._heard, self._heard_track, self._heard_at = 0.0, None, 0.0  # wirklich gehörte Sekunden, Titel, Beginn
-        self._last_pos, self._counted = 0.0, False
+        self._last_pos, self._counted, self._told = 0.0, False, False
         self._ended = False      # Queue zu Ende: das Stoppen danach ist keine Pause
         self._accepting = None
         self.albums, self.playlists, self.artists = [], [], []
@@ -99,7 +100,6 @@ class GonicLink(QObject):
             self.sync.check()
         if self.sync:
             self.sync.retry_ratings()
-            self.sync.retry_listens()
         if not self._lists_ok:  # Server war weg
             self.refresh_lists()
         if self.player.is_playing():
@@ -115,6 +115,10 @@ class GonicLink(QObject):
             self._heard_at = time.time()
         self._heard += step
         track = self._heard_track
+        if self.sync and track and not self._told and self._heard >= NOW_AFTER:
+            self._told = True
+            if track.get("title") and track.get("artist"):
+                self.sync.playing(track["path"])
         if self.sync and track and duration > 0 and self._heard >= min(duration / 2, 240):
             self._counted = True
             if track.get("title") and track.get("artist"):  # „Unbekannt“ hilft dort niemandem
@@ -123,7 +127,7 @@ class GonicLink(QObject):
     def _on_track(self, track):
         # derselbe Titel mittendrin: die Datei wurde nur kurz zum Schreiben freigegeben
         if track is not self._heard_track or self.player.resume_position() < 1:
-            self._heard, self._counted, self._heard_track = 0.0, False, track
+            self._heard, self._counted, self._told, self._heard_track = 0.0, False, False, track
         self._ended = False
         self._soon.start()
 
