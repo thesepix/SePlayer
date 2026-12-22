@@ -130,6 +130,7 @@ QPushButton#nav {{ background: transparent; border: 0; border-radius: 6px; paddi
     font-weight: 600; color: {c['dim']}; }}
 QPushButton#nav:hover {{ background: {c['hover']}; color: {c['fg']}; }}
 QPushButton#nav:checked {{ background: {c['sel_idle']}; color: {c['fg']}; }}
+QPushButton#nav:disabled {{ color: {c['off']}; background: transparent; }}
 QPushButton#djbtn {{ background: transparent; border: 1px solid {c['off']}; border-radius: 6px; padding: 0;
     font-size: 11px; font-weight: 700; color: {c['dim']}; }}
 QPushButton#djbtn:hover {{ background: {c['hover']}; color: {c['fg']}; }}

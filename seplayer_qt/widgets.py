@@ -2,7 +2,7 @@
 import html
 import sys
 
-from PySide6.QtCore import QRectF, QSize, Qt, Signal
+from PySide6.QtCore import QRect, QRectF, QSize, Qt, Signal
 from PySide6.QtGui import QColor, QPainter, QPainterPath, QPixmap
 from PySide6.QtWidgets import (QAbstractButton, QFrame, QHBoxLayout, QLabel, QLineEdit, QMenu, QSizePolicy,
                                QPushButton, QSlider, QWidget)
@@ -119,6 +119,14 @@ class Slider(QSlider):
 
 class NowLabel(QWidget):
     """„Titel  Interpret · Album“ in einer Zeile, rechts gekürzt."""
+    clicked = Signal()
+
+    def mousePressEvent(self, event):
+        event.setAccepted(event.button() == Qt.LeftButton)
+
+    def mouseReleaseEvent(self, event):
+        if event.button() == Qt.LeftButton and self.rect().contains(event.position().toPoint()):
+            self.clicked.emit()
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -291,49 +299,92 @@ class CoverView(QWidget):
         p.drawPixmap(target.topLeft(), pm)
 
 
-class Breadcrumb(QLabel):
+class Breadcrumb(QWidget):
     """Pfad als „Music › Label › Album“; die oberen Ebenen sind anklickbar."""
 
     navigate = Signal(str)
+    SEP = "  ›  "
 
     def __init__(self, parent=None):
         super().__init__(parent)
-        self._parts = []
-        self.setTextFormat(Qt.RichText)
-        self.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
-        self.setFocusPolicy(Qt.NoFocus)
-        self.linkActivated.connect(self._on_link)
+        self._parts, self._shown = [], []  # gezeigt: [(Text, Rechteck, Ziel oder "")]
+        self._hover = self._pressed = ""
+        self.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Expanding)
+        self.setMouseTracking(True)
 
     def set_parts(self, parts):
         """[(Name, Pfad)] von oben nach unten; nur so viele Ebenen, wie Platz haben."""
         self._parts = list(parts)
+        self._hover = self._pressed = ""
         self.setToolTip(parts[-1][1] if parts else "")
-        self._render()
-
-    def _on_link(self, href):
-        self.navigate.emit(self._parts[int(href)][1])
+        self.setAccessibleName(" › ".join(name for name, _path in parts))
+        self._arrange()
 
     def resizeEvent(self, event):
         super().resizeEvent(event)
-        self._render()
+        self._arrange()
 
-    def _render(self):
-        if not self._parts:
-            self.setText("")
-            return
-        fm, sep, width = self.fontMetrics(), "  ›  ", self.width()
-        last = fm.elidedText(self._parts[-1][0], Qt.ElideRight, max(20, width))
-        used, start = fm.horizontalAdvance(last), len(self._parts) - 1
-        while start > 0:
-            used += fm.horizontalAdvance(self._parts[start - 1][0] + sep) + 2
-            if used > width:
-                break
-            start -= 1
-        dim = theme.colors["dim"]
-        out = "".join(f'<a href="{i}" style="color:{dim};text-decoration:none">{html.escape(self._parts[i][0])}</a>'
-                      f'<span style="color:{dim}">&nbsp;&nbsp;›&nbsp;&nbsp;</span>'
-                      for i in range(start, len(self._parts) - 1))
-        self.setText(f'<span style="white-space:pre">{out}{html.escape(last)}</span>')
+    def _arrange(self):
+        self._shown = []
+        if self._parts:
+            fm, width = self.fontMetrics(), self.width()
+            gap = fm.horizontalAdvance(self.SEP)
+            last = fm.elidedText(self._parts[-1][0], Qt.ElideRight, max(20, width))
+            used, start = fm.horizontalAdvance(last), len(self._parts) - 1
+            while start > 0:
+                used += fm.horizontalAdvance(self._parts[start - 1][0]) + gap
+                if used > width:
+                    break
+                start -= 1
+            x = 0
+            for name, path in self._parts[start:-1] + [(last, "")]:
+                w = fm.horizontalAdvance(name)
+                self._shown.append((name, QRect(x, 0, w, self.height()), path))
+                x += w + gap
+        self.update()
+
+    def paintEvent(self, _event):
+        p = QPainter(self)
+        plain, line = self.font(), self.font()
+        line.setUnderline(True)
+        for i, (name, r, path) in enumerate(self._shown):
+            on = bool(path) and path == self._hover
+            p.setFont(line if on else plain)
+            p.setPen(theme.color("fg" if on or i == len(self._shown) - 1 else "dim"))
+            p.drawText(r, Qt.AlignVCenter | Qt.TextDontClip, name)
+            if i < len(self._shown) - 1:
+                p.setFont(plain)
+                p.setPen(theme.color("dim"))
+                p.drawText(QRect(r.right() + 1, 0, 60, r.height()), Qt.AlignVCenter, self.SEP)
+
+    def _at(self, pos):
+        return next((path for _name, r, path in self._shown if path and r.contains(pos.toPoint())), "")
+
+    def _set_hover(self, path):
+        if path != self._hover:
+            self._hover = path
+            self.setCursor(Qt.PointingHandCursor if path else Qt.ArrowCursor)
+            self.update()
+
+    def mouseMoveEvent(self, event):
+        self._set_hover(self._at(event.position()))
+
+    def leaveEvent(self, event):
+        super().leaveEvent(event)
+        self._set_hover("")
+
+    def mousePressEvent(self, event):
+        """Klick auf eine Ebene bleibt hier; überall sonst verschiebt die obere Zeile das Fenster."""
+        self._pressed = self._at(event.position()) if event.button() == Qt.LeftButton else ""
+        event.setAccepted(bool(self._pressed))
+
+    def mouseReleaseEvent(self, event):
+        pressed, self._pressed = self._pressed, ""
+        if pressed and self._at(event.position()) == pressed:
+            self.navigate.emit(pressed)
+
+    def mouseDoubleClickEvent(self, event):
+        event.setAccepted(bool(self._at(event.position())))  # nicht nebenbei das Fenster maximieren
 
 
 class Logo(QWidget):

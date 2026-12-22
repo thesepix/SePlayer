@@ -32,7 +32,7 @@ from .mixpanel import MixPanel, start_drag
 from .home import HomePage, NavBar, album_of, remember_folder
 from .library import KIND, LIST_ID, PATH, FolderTree, PlaylistList, display_name, has_subfolders, same_path, subfolders
 from .models import COLUMN_IDS, COLUMNS, TrackModel, TrackView, album_order, format_time, load_async, scan_folder
-from .pages import ArtistPage, HeartButton, LibraryPage, SavedPage, SearchPage, folder_tile
+from .pages import ArtistPage, LibraryPage, SavedPage, SearchPage, folder_tile
 from .player import Player
 from .stars import StarBar
 from .tracklist import TrackTable
@@ -317,9 +317,6 @@ class MainWindow(QMainWindow):
         lay.addLayout(mid, 1)
         lay.addSpacing(8)
 
-        self.btn_love = HeartButton()
-        self.btn_love.setEnabled(False)
-        lay.addWidget(self.btn_love)
         self.now_stars = StarBar()
         self.now_stars.setEnabled(False)
         lay.addWidget(self.now_stars)
@@ -359,6 +356,7 @@ class MainWindow(QMainWindow):
         add("Ordner öffnen …", self._open_folder_dialog, "Ctrl+O")
         add("Suchen …", self._open_search, "Ctrl+Shift+F")
         self.act_pin = add("", self._love_shown, "Ctrl+D")
+        add("Läuft gerade", self.show_playing, "Ctrl+L")
         add("Neu einlesen", self._refresh, "F5")
         m.addSeparator()
         view = m.addMenu("Ansicht")
@@ -452,7 +450,7 @@ class MainWindow(QMainWindow):
         head.artist.clicked.connect(self._open_album_artist)
         head.folder.clicked.connect(self._show_library)
         self.artist.folder.clicked.connect(lambda: self.goto_folder(self.artist.path))
-        self.btn_love.clicked.connect(self._love_playing)
+        self.now.clicked.connect(self.show_playing)
         self.lists.folded.connect(lambda closed: self.state.update(playlists_closed=closed))
         self.top.collect_btn.clicked.connect(lambda: self._set_collect(self.collect.isHidden()))
         self.collect.closed.connect(lambda: self._set_collect(False))
@@ -486,6 +484,7 @@ class MainWindow(QMainWindow):
             view.menu.connect(self._album_menu)
             view.toggle_play.connect(self.toggle_play)
         self.nav.start.connect(self.show_home)
+        self.nav.playing.connect(self.show_playing)
         self.nav.search.connect(self._open_search)
         self.nav.library.connect(self._show_library)
         self.nav.saved.connect(self.show_saved)
@@ -621,6 +620,23 @@ class MainWindow(QMainWindow):
             self.library.album.show_album(path)
         self._folder, self._recursive = path, bool(cd_folders(path))
         self._load([path], self._recursive, then or (lambda _tracks: self.table.take_focus()), album=True)
+
+    def show_playing(self):
+        """Album des laufenden Titels, der Titel markiert. Im Mini-Player ist dafür kein Platz."""
+        track = self.player.current
+        if not track or self._mini_restore is not None:
+            return
+        folder = album_folder(os.path.dirname(track["path"]))
+        if not os.path.isdir(folder):
+            self.message("Der Ordner des laufenden Titels ist gerade nicht erreichbar")
+            return
+
+        def mark(_tracks):
+            row = self.proxy.row_of_path(track["path"])
+            if row >= 0:
+                self.table.select_only(row)
+            self.table.take_focus()
+        self.show_album(folder, then=mark)
 
     # ---------- DJ-Tags ----------
     def show_dj(self, want=None):
@@ -1195,15 +1211,9 @@ class MainWindow(QMainWindow):
         if self._shown_path():
             self.toggle_heart(self._shown_path())
 
-    def _love_playing(self):
-        if self.player.current:
-            self.toggle_heart(album_folder(os.path.dirname(self.player.current["path"])))
-
     def _update_love(self):
         """Alle Herz-Knöpfe und Kacheln auf den Stand bringen."""
-        track, path = self.player.current, self._shown_path()
-        self.btn_love.setEnabled(track is not None)
-        self.btn_love.set_loved(bool(track) and self.is_loved(album_folder(os.path.dirname(track["path"]))), "Album")
+        path = self._shown_path()
         self.library.heart.setVisible(bool(self._folder))
         self.library.heart.set_loved(self.is_loved(self._folder), "Ordner")
         self.library.album.heart.set_loved(self.is_loved(self._folder), "Album")
@@ -2021,9 +2031,7 @@ class MainWindow(QMainWindow):
             hint = "Links einen Ordner auswählen"
         self.table.set_hint(hint)
         self.top.collect_btn.setVisible(self.link.sync is not None and self._mini_restore is None)
-        page = self.pages.currentWidget()
-        self.nav.set_page({self.home: "start", self.results: "search", self.saved: "saved"}.get(
-            page, "dj" if self._dj and page is self.library else None if (self._playlist or self._album) and page is self.library else "library" if page is self.library else None))
+        self._update_nav()
         self.library.title.setText(self._playlist.name if self._playlist else self._dj.replace("/", " ") if self._dj else
                                    display_name(self._folder) if self._folder else "")
         self._note_place()
@@ -2035,6 +2043,17 @@ class MainWindow(QMainWindow):
                                         format_time(self._length) if self._length else "")
             self._mark_album()
         self._update_foot()
+
+    def _update_nav(self):
+        """Welcher Eintrag links leuchtet. Albumseiten und Playlists gehören zu keinem, außer das Album läuft gerade."""
+        page = self.pages.currentWidget()
+        key = {self.home: "start", self.results: "search", self.saved: "saved"}.get(page)
+        if page is self.library:
+            key = "dj" if self._dj else None if self._playlist else "library"
+            if self._album:
+                key = "playing" if self._album_plays() else None
+        self.nav.buttons["playing"].setEnabled(self.player.current is not None)
+        self.nav.set_page(key)
 
     def _path_parts(self):
         if self._mini_restore is not None:
@@ -2115,6 +2134,8 @@ class MainWindow(QMainWindow):
         self.now_stars.set_rating(track.get("rating"))
         self._update_dj_button()
         self.mix.set_playing(track["path"])
+        self.now.setCursor(Qt.PointingHandCursor)
+        self._update_nav()
         artist = f"{track['artist']} – " if track.get("artist") else ""
         self.setWindowTitle(f"{artist}{title} — SePlayer")
         if self.tray:
@@ -2259,7 +2280,7 @@ class MainWindow(QMainWindow):
                 ("F2", "angeklicktes Feld in der Liste bearbeiten (auch per Rechtsklick, oder anklicken "
                  "und die Maus kurz stillhalten)"), (f"{ctrl} + F", "offene Liste filtern"),
                 (f"{ctrl} + Umschalt + F", "in der ganzen Sammlung suchen"), (f"{ctrl} + D", "offenen Ordner oder Künstler merken (Herz)"),
-                ("Alt + ←", "zurück"), ("Buchstaben", "zum passenden Ordner/Titel springen"),
+                (f"{ctrl} + L", "zum Album des laufenden Titels"), ("Alt + ←", "zurück"), ("Buchstaben", "zum passenden Ordner/Titel springen"),
                 (f"{ctrl} + P", "Titel für eine Playlist sammeln, nochmal: markierte hinzufügen/herausnehmen"),
                 (f"{ctrl} + B / {ctrl} + M", "Seitenleiste / Mini-Player"), ("F5", "neu einlesen")]
         QMessageBox.about(self, "Tastenkürzel", "<table cellpadding=4>" + "".join(

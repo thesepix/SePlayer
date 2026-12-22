@@ -226,8 +226,9 @@ class HomePage(QScrollArea):
 
 
 class NavBar(QWidget):
-    """Start, Suche, Bibliothek: links über den Favoriten."""
+    """Start, Läuft gerade, Suche, Bibliothek …: links über den Playlists."""
     start = Signal()
+    playing = Signal()
     search = Signal()
     library = Signal()
     saved = Signal()
@@ -239,7 +240,9 @@ class NavBar(QWidget):
         lay.setContentsMargins(6, 6, 6, 2)
         lay.setSpacing(1)
         self.buttons = {}
-        for key, text, tip in (("start", "Start", "Startseite"), ("search", "Suche", "In der ganzen Sammlung suchen"),
+        for key, text, tip in (("start", "Start", "Startseite"),
+                               ("playing", "Läuft gerade", "Zum Album des laufenden Titels (Strg+L)"),
+                               ("search", "Suche", "In der ganzen Sammlung suchen"),
                                ("library", "Bibliothek", "Alle Ordner"),
                                ("saved", "Gemerkt", "Künstler und Alben mit Herz"),
                                ("dj", "DJ", "Titel nach DJ-Tags")):
@@ -251,6 +254,7 @@ class NavBar(QWidget):
             b.clicked.connect(lambda _=False, key=key: getattr(self, key).emit())
             lay.addWidget(b)
             self.buttons[key] = b
+        self.buttons["playing"].setEnabled(False)
         line = QFrame()
         line.setObjectName("navline")
         line.setFixedHeight(1)

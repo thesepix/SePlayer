@@ -795,6 +795,40 @@ class TestWindow(QtCase):
         self.assertEqual(self.win._folder, self.path("Music"))
         self.assertEqual(self.current(), "Music")
 
+    def test_breadcrumb_click_does_not_move_the_window(self):
+        self.open("Music", "Album1")
+        where, moved = self.win.top.where, []
+        self.win.top.mousePressEvent = lambda event: moved.append(event)
+        where.resize(3000, where.height())
+        name, rect, path = where._shown[-2]
+        self.assertEqual((name, path), ("Music", self.path("Music")))
+        QTest.mouseClick(where, Qt.LeftButton, pos=where._shown[-1][1].center())  # der offene Ordner: kein Ziel
+        self.assertEqual((len(moved), self.win._folder), (1, self.path("Music", "Album1")))
+        QTest.mouseClick(where, Qt.LeftButton, pos=rect.center())
+        self.assertEqual((len(moved), self.win._folder), (1, self.path("Music")))
+
+    def test_back_to_the_playing_album(self):
+        self.open("Music", "Album1")
+        button = self.win.nav.buttons["playing"]
+        self.assertFalse(button.isEnabled())
+        self.win.play_row(1)
+        self.wait(self.playing)
+        path = self.playing()
+        self.assertTrue(button.isEnabled())
+        for go in (button.click, lambda: QTest.mouseClick(self.win.now, Qt.LeftButton)):
+            self.win.show_home()
+            self.assertFalse(button.isChecked())
+            go()
+            self.loaded()
+            self.assertTrue(self.win._album)
+            self.assertEqual(self.win._folder, self.path("Music", "Album1"))
+            self.assertEqual([t["path"] for t in self.win.selected_tracks()], [path])
+            self.assertTrue(button.isChecked())
+            self.assertEqual(self.playing(), path)
+        self.win.show_album(self.path("AK1200"))
+        self.loaded()
+        self.assertFalse(button.isChecked())
+
 
 class TestHome(QtCase):
     """Startseite und Leiste Start/Suche/Bibliothek (Umbau, Etappe 1)."""
@@ -1777,9 +1811,9 @@ class TestGonic(QtCase):
         self.assertEqual(self.playing(), self.path("AK1200", "01 - Alpha.wav"))
         self.assertTrue(self.table.isVisible())
         self.assertTrue(self.win.library.album.heart.active)
-        self.win.btn_love.click()  # Herz in der Player-Leiste
+        self.win.library.album.heart.click()
         self.wait(lambda: len(self.server.stars) == 1)
-        self.wait(lambda: not self.win.btn_love.active)
+        self.wait(lambda: not self.win.library.album.heart.active)
 
     def tile_heart(self, view, row=0):
         rect = view.visualRect(view.model().index(row, 0))
