@@ -16,7 +16,7 @@ from PySide6.QtWidgets import (QApplication, QFileDialog, QFrame, QHBoxLayout, Q
                                QMainWindow, QMenu, QMessageBox, QPushButton, QSplitter, QStackedWidget,
                                QSystemTrayIcon, QVBoxLayout, QWidget)
 
-from seplayer import djtags, gonic, mixplan
+from seplayer import djlists, djtags, gonic, mixplan
 from seplayer import state as statelib
 from seplayer import tags as taglib
 from seplayer.util import title_from_filename
@@ -26,6 +26,7 @@ from .collection import ArtistTile, Collection, album_folder, cd_folders
 from .dialogs import ConvertDialog, OrganizeDialog, PreferencesDialog, PropertiesDialog
 from .djindex import DjIndex
 from .djview import CommentsDialog
+from .djsync import DjSync, PhoneDialog
 from .gonic_link import GonicLink
 from .mixpanel import MixPanel, start_drag
 from .home import HomePage, NavBar, album_of, remember_folder
@@ -516,6 +517,14 @@ class MainWindow(QMainWindow):
             lambda playing: self.btn_play.set_icon("pause" if playing else "play"))
         self.player.error.connect(self._on_play_error)
         self.link = GonicLink(self.player, self)
+        self.djsync = DjSync(self.dj, self)
+        self.djsync.apply = self._dj_from_phone
+        self.djsync.ask = lambda text: QMessageBox.question(self, "DJ-Tags am Handy", text) == QMessageBox.Yes
+        self.djsync.note.connect(lambda text, running: text and self.message(text, 60000 if running else 10000))
+        self.link.skip = self.djsync.lists.owns
+        self.link.refreshed.connect(self._look_at_phone)
+        self.dj.changed.connect(lambda _scanned: self.djsync.kick())
+        self.library.dj.phone.clicked.connect(self._choose_phone_tags)
         self.link.lists_changed.connect(self._on_lists)
         self.link.failed.connect(self._on_server_failed)
         self.link.upload_changed.connect(lambda text, running: self.message(text, 4000 if running else 20000))
@@ -570,6 +579,7 @@ class MainWindow(QMainWindow):
             self._update_view()
         self.tree.setFocus()
         self.link.configure(gonic.load_config())
+        self.djsync.configure(self.link.sync)
         self._refresh_collection()
         if self.state.get("start_home", True):
             self.show_home()  # der letzte Ordner lädt dahinter, „Bibliothek“ führt zu ihm zurück
@@ -838,6 +848,49 @@ class MainWindow(QMainWindow):
             QMessageBox.warning(self, "DJ-Tags", "Konnte nicht geschrieben werden bei:\n" + "\n".join(failed[:10])
                                 + f"\n\n{taglib.last_error or ''}")
 
+    def _choose_phone_tags(self):
+        if not self.link.sync:
+            QMessageBox.information(self, "DJ-Tags am Handy", "Dafür braucht es den Musikserver. Schalte ihn zuerst in "
+                                    "den Einstellungen ein.")
+            return
+        lists = self.djsync.lists
+        dialog = PhoneDialog(self, self.dj, lists.wants or ([] if lists.known else djlists.DEFAULT))
+        if dialog.exec():
+            self.djsync.set_wants(dialog.wants())
+            self.link.refresh_lists(now=True)
+            if dialog.wants():
+                self.message("DJ-Playlists werden vorbereitet. Beim ersten Mal kann das einige Minuten dauern.", 60000)
+
+    def _look_at_phone(self):
+        if self.djsync.lists.wants:
+            if not self.dj.ready:  # sonst liest erst die DJ-Seite die Sammlung ein
+                self.dj.refresh(gonic.load_config().get("music_dir"))
+            self.djsync.kick()
+
+    def _dj_from_phone(self, changes):
+        """{Datei: [(Tag, dazu?)]} in die Dateien schreiben; liefert die, bei denen es nicht ging."""
+        shown = {t["path"]: t for t in (*self.model.tracks, self.player.current) if t}
+        failed, edited = set(), []
+        self.model.blockSignals(True)
+        for path, steps in changes.items():
+            track = shown.get(path) or taglib.read_metadata(path)
+            tags = old = djtags.split(djtags.of(track))
+            for want, on in steps:
+                tags = djlists.put_in(tags, want) if on else djlists.take_out(tags, want)
+            if tags != old:
+                if self.model.write_dj(track, djtags.to_write(track, tags)):
+                    edited.append(track)
+                else:
+                    failed.add(path)
+        self.model.blockSignals(False)
+        for track in edited:
+            self.model.refresh_track(track)
+        self._update_dj_button()
+        self._on_dj_index(True)
+        if failed:
+            self.message(f"DJ-Tags vom Handy: {len(failed)} Dateien ließen sich nicht ändern, neuer Versuch später", 10000)
+        return failed
+
     def _new_dj_genre(self, tracks):
         text, ok = QInputDialog.getText(self, "Neues Genre", "Name, zum Beispiel „Braindance Techno“:")
         tag = djtags.parse_genre(text) if ok else ""
@@ -919,6 +972,10 @@ class MainWindow(QMainWindow):
 
     def _on_lists(self):
         self.lists.set_playlists(self.link.playlists)
+        if not self.mix.busy and (changed := self.plans.take_over(self.link.playlists)):
+            self.mix.refresh()
+            self._on_mix_changed()
+            self.message(f"Am Handy geändert, übernommen: Mix-Plan „{'“, „'.join(changed)}“", 7000)
         self._fill_saved()
         if self._home_shown():
             self._refresh_home()
@@ -2185,6 +2242,7 @@ class MainWindow(QMainWindow):
                 if not gonic.save_config(cfg):
                     QMessageBox.warning(self, "Einstellungen", "Die Einstellungen für gonic ließen sich nicht speichern.")
                 self.link.configure(cfg)
+                self.djsync.configure(self.link.sync)
                 self.message("Abgleich mit gonic ist " + ("eingeschaltet" if self.link.sync else "ausgeschaltet"))
             self.state["autoload_last"] = dialog.autoload.isChecked()
             self.state["resume_last"] = dialog.resume.isChecked()
@@ -2301,6 +2359,7 @@ class MainWindow(QMainWindow):
         if self._loader:
             self._loader.cancelled = True
         self.hide()  # das Melden an gonic darf kurz dauern
+        self.djsync.stop()
         self.link.close()
         self.player.stop()
         if self.tray:

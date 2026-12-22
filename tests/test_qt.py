@@ -22,7 +22,7 @@ try:
     from PySide6.QtGui import QDragEnterEvent, QDropEvent
     from PySide6.QtTest import QTest
     from PySide6.QtWidgets import QApplication, QMessageBox
-    from seplayer_qt import albums, dialogs, djview, mixpanel, models, watch, window
+    from seplayer_qt import albums, dialogs, djsync, djview, mixpanel, models, watch, window
     from seplayer_qt.library import PATH
     from seplayer_qt.models import COLUMN_IDS, RATING_COL, TITLE_COL
     from seplayer_qt.stars import STAR_GAP, STAR_SIZE, stars_rect
@@ -34,7 +34,7 @@ except ImportError:
 
 from fake_gonic import PASSWORD, USER, FakeGonic
 
-from seplayer import fileops, gonic
+from seplayer import djlists, djtags, fileops, gonic
 from seplayer import state as statelib
 from seplayer import tags as taglib
 
@@ -1231,6 +1231,130 @@ class TestMixPlan(QtCase):
         self.win.close()
         self.open("Aaron")
         self.assertFalse(self.table.isColumnHidden(comment))
+
+
+class TestDjPhone(QtCase):
+    """DJ-Tags am Handy setzen und wegnehmen, über Playlists am nachgebauten Server."""
+
+    def setUp(self):
+        super().setUp()
+        self.files = [self.path(d, n + ".wav") for d in ("Aaron", "AK1200") for n in ("01 - Alpha", "02 - Beta")]
+        self.server = FakeGonic([os.path.relpath(f, self.base).replace(os.sep, "/") for f in self.files])
+        self.addCleanup(self.server.close)
+        self.ids = [f"tr-{i + 1}" for i in range(4)]
+        taglib.write_dj(self.files[0], "Breakcore; Breakcore/New")
+        salt, token = gonic.make_token(PASSWORD)
+        gonic.save_config({"enabled": True, "url": self.server.url, "user": USER, "salt": salt, "token": token,
+                           "music_dir": self.base})
+        lists = djlists.DjLists()
+        lists.wants = ["Breakcore", "Breakcore/New"]
+        lists.save()
+
+    def songs(self, name):
+        return next((v[1] for v in self.server.lists.values() if v[0] == name), None)
+
+    def sync(self):
+        """Bis eine Runde ganz durch ist."""
+        with mock.patch.object(self.win.djsync, "_finish", side_effect=self.win.djsync._finish) as finish:
+            self.wait(lambda: not self.win.djsync.running)
+            self.win.djsync._soon.stop()
+            self.win.djsync._start()
+            self.wait(lambda: finish.called)
+        self.win.djsync._soon.stop()
+
+    def start(self, *args):
+        self.open(*args)
+        self.wait(lambda: self.win.dj.ready)
+        self.sync()
+        self.assertEqual((self.songs("DJ Breakcore"), self.songs("DJ Breakcore New")), ([self.ids[0]], [self.ids[0]]))
+
+    def change(self, name, songs):
+        next(v for v in self.server.lists.values() if v[0] == name)[1] = songs
+
+    def test_phone_and_player_change_tags(self):
+        self.start("Aaron")
+        self.change("DJ Breakcore New", [self.ids[0], self.ids[1], self.ids[2]])
+        self.sync()
+        for f in self.files[:3]:
+            self.assertEqual(taglib.read_dj(f)[0], "Breakcore; Breakcore/New")
+        self.assertEqual(self.win.model.tracks[1]["djtags"], "Breakcore; Breakcore/New")  # gleich zu sehen
+        self.assertEqual(self.songs("DJ Breakcore"), self.ids[:3])
+        self.change("DJ Breakcore New", [self.ids[1], self.ids[2]])
+        self.sync()
+        self.assertEqual(taglib.read_dj(self.files[0])[0], "Breakcore")
+        self.win._change_dj([self.win.model.tracks[1]], lambda tags: djtags.remove(tags, "Breakcore"))
+        self.sync()
+        self.assertEqual((self.songs("DJ Breakcore"), self.songs("DJ Breakcore New")),
+                         ([self.ids[0], self.ids[2]], [self.ids[2]]))
+        self.assertEqual(taglib.read_dj(self.files[1])[0], "")
+        self.assertEqual(self.warnings, [])
+
+    def test_playlists_are_not_listed_twice(self):
+        self.server.lists["pl-1"] = ["Mix", [self.ids[0]], USER]
+        self.start("Aaron")
+        self.win.link.refresh_lists(now=True)
+        self.settle(20)
+        self.wait(lambda: self.win.link.playlists)
+        self.assertEqual([p.name for p in self.win.link.playlists], ["Mix"])
+
+    def test_deleted_playlist_keeps_tags(self):
+        self.start("Aaron")
+        del self.server.lists[next(k for k, v in self.server.lists.items() if v[0] == "DJ Breakcore New")]
+        self.sync()
+        self.assertEqual(self.win.djsync.lists.wants, ["Breakcore"])
+        self.assertEqual(taglib.read_dj(self.files[0])[0], "Breakcore; Breakcore/New")
+        self.assertIsNone(self.songs("DJ Breakcore New"))
+
+    def test_many_at_once_only_after_asking(self):
+        self.start("Aaron")
+        with mock.patch.object(djsync, "MANY", 0):
+            self.win.djsync.ask = asked = mock.Mock(return_value=False)
+            self.change("DJ Breakcore New", [])
+            self.sync()
+            self.assertTrue(asked.called)
+            self.assertEqual(self.songs("DJ Breakcore New"), [self.ids[0]])  # wieder drin
+            self.assertEqual(taglib.read_dj(self.files[0])[0], "Breakcore; Breakcore/New")
+            self.change("DJ Breakcore New", [])
+            asked.return_value = True
+            self.sync()
+        self.assertEqual(taglib.read_dj(self.files[0])[0], "Breakcore")
+
+    def test_failed_write_is_tried_again(self):
+        self.start("Aaron")
+        self.change("DJ Breakcore New", self.ids[:2])
+        with mock.patch.object(taglib, "write_dj", return_value=False):
+            self.sync()
+        self.assertEqual(self.songs("DJ Breakcore New"), self.ids[:2])
+        self.sync()
+        self.assertEqual(taglib.read_dj(self.files[1])[0], "Breakcore; Breakcore/New")
+
+    def test_choose_tags(self):
+        self.start("Aaron")
+        dialog = djsync.PhoneDialog(self.win, self.win.dj, ["Breakcore"])
+        self.assertEqual(dialog.wants(), ["Breakcore"])
+        self.assertIn("(1 Titel)", dialog.boxes["Breakcore/New"].text())
+        self.assertNotIn("Breakcore/Mixed", dialog.boxes)
+        dialog.boxes["Breakcore/B-Sides"].setChecked(True)
+        self.assertEqual(dialog.wants(), ["Breakcore", "Breakcore/B-Sides"])
+        dialog.deleteLater()
+
+    def test_mix_plan_follows_phone(self):
+        self.server.lists["pl-1"] = ["Rundown", self.ids[:3], USER]
+        self.start("Aaron")
+        self.win.link.refresh_lists(now=True)
+        self.wait(lambda: self.win.link.playlists)
+        self.win._edit_playlist_as_mix(self.win.link.playlists[0])
+        self.wait(lambda: self.win.plans.current.playlist == "pl-1")
+        self.server.lists["pl-1"][1] = [self.ids[2], self.ids[0]]
+        self.win.link.refresh_lists(now=True)
+        plan = self.win.plans.current
+        self.wait(lambda: plan.paths == [self.files[2], self.files[0]])
+        self.assertFalse(plan.unsaved)
+        self.win.mix.add([self.files[1]])  # hier Ungespeichertes: nichts überschreiben
+        self.server.lists["pl-1"][1] = [self.ids[0]]
+        self.win.link.refresh_lists(now=True)
+        self.wait(lambda: self.win.link.playlists[0].count == 1)
+        self.assertEqual(plan.paths, [self.files[2], self.files[0], self.files[1]])
 
 
 class TestSearch(QtCase):

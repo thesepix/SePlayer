@@ -571,6 +571,7 @@ class Playlist:
     count: int
     own: bool              # nur eigene lassen sich ändern
     paths: frozenset = frozenset()  # Dateien auf diesem Rechner (normcase), für Häkchen
+    entries: tuple = ()    # ((Titel-ID, Datei oder None), …) in der Reihenfolge der Playlist
 
 
 @dataclass
@@ -587,7 +588,8 @@ class Shelf:
 
     def __init__(self, client, library):
         self.client, self.library = client, library
-        self._lists = {}   # Playlist-ID -> (Stand, Dateien): nur geänderte werden neu gelesen
+        self._lists = {}   # Playlist-ID -> (Stand, Dateien, Einträge): nur geänderte werden neu gelesen
+        self.skip = lambda listed: False  # diese Playlists führt jemand anders (DJ-Tags fürs Handy)
         self._paths = {}   # Album-ID -> Pfad am Server; ändert sich nicht, einmal fragen genügt
 
     def hearts(self, folders):
@@ -659,8 +661,8 @@ class Shelf:
     def playlists(self):
         found = [Playlist(p["id"], p.get("name") or "Playlist", p.get("songCount") or 0,
                           (p.get("owner") or self.client.user).casefold() == self.client.user.casefold(),
-                          self._files(p))
-                 for p in self.client.playlists()]
+                          *self._files(p))
+                 for p in self.client.playlists() if not self.skip(p)]
         return sorted(found, key=lambda p: (p.name.casefold(), p.id))
 
     def _files(self, listed):
@@ -671,10 +673,10 @@ class Shelf:
             except GonicError as exc:
                 if exc.kind != "server":
                     raise
-                return frozenset()
-            paths = (local_path(self.library.root, e.get("path")) for e in entries)
-            self._lists[key] = state, frozenset(os.path.normcase(p) for p in paths if p)
-        return self._lists[key][1]
+                return frozenset(), ()
+            entries = tuple((e["id"], local_path(self.library.root, e.get("path"))) for e in entries)
+            self._lists[key] = state, frozenset(os.path.normcase(p) for _id, p in entries if p), entries
+        return self._lists[key][1:]
 
     def drop(self, playlist_id, paths):
         """Dateien aus einer Playlist nehmen, egal an welcher Stelle sie stehen."""

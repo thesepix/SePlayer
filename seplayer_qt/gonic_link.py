@@ -36,6 +36,7 @@ class GonicLink(QObject):
         self._accepting = None
         self.albums, self.playlists, self.artists = [], [], []
         self.artist_folders = {}  # Künstler-ID -> Ordner, wenn er in den Tags anders heißt (merkt das Fenster)
+        self.skip = lambda listed: False  # Playlists, die nicht in die Liste gehören
         self._changing = 0       # Änderungen unterwegs: bis dahin gilt, was der Nutzer angeklickt hat
         self._by_path = {}       # Ordner -> Album; bei CD1/CD2 auch der Ordner darüber
         self._artist_by_path = {}
@@ -62,6 +63,7 @@ class GonicLink(QObject):
         self.close()
         if gonic.is_ready(cfg):
             self.sync = sync = gonic.Sync(cfg, lambda offer: self._found.emit(sync, offer))
+            sync.shelf.skip = self.skip
             if self.player.is_playing() and self.player.user_started:
                 sync.user_played()
                 self._soon.start()

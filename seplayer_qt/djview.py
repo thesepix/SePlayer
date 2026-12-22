@@ -64,6 +64,11 @@ class DjHead(QFrame):
         self.status = QLabel()
         self.status.setObjectName("hint")
         self.subs.addWidget(self.status)
+        self.phone = QPushButton("Am Handy …")
+        self.phone.setObjectName("homelink")
+        self.phone.setCursor(Qt.PointingHandCursor)
+        self.phone.setToolTip("Welche DJ-Tags es am Handy als Playlist gibt")
+        self.subs.addWidget(self.phone)
         lay.addLayout(top)
         lay.addLayout(self.subs)
 

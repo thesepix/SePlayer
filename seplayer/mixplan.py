@@ -106,6 +106,25 @@ class Plans:
         self.at = min(self.at, len(self.plans) - 1)
         self.save()
 
+    def take_over(self, playlists):
+        """Am Handy umsortierte Playlists in ihre Pläne holen, außer der Plan hat selbst Ungespeichertes: dann fragt
+        das Speichern. Liefert die Namen der geänderten Pläne."""
+        changed = []
+        for plan in self.plans:
+            if not plan.playlist or plan.unsaved or len(plan.stored) != len(plan.paths):
+                continue  # (kennt der Server nicht alle Titel, gingen die übrigen verloren)
+            there = next((p for p in playlists if p.id == plan.playlist), None)
+            if not there or not there.entries or len(there.entries) != there.count \
+                    or any(path is None for _id, path in there.entries):
+                continue  # unvollständig: nichts wegwerfen
+            ids, paths = [i for i, _p in there.entries], list(dict.fromkeys(p for _id, p in there.entries))
+            if ids != plan.stored or there.name != plan.name:
+                plan.name, plan.paths, plan.stored, plan.saved = there.name, paths, ids, [there.name, *paths]
+                changed.append(plan.name)
+        if changed:
+            self.save()
+        return changed
+
     def moved(self, paths):
         """Dateien wurden umbenannt: {alt: neu}."""
         new = {_key(a): b for a, b in paths.items() if a != b}
