@@ -1421,6 +1421,35 @@ class TestGonic(QtCase):
         self.win.close()
         self.assertGreaterEqual(self.server.queue["position"], 21000)
 
+    def test_heard_track_is_reported_once(self):
+        path = self.path("Aaron", "01 - Alpha.wav")
+        _wav(path, 3)
+        taglib.write_metadata(path, {"title": "Alpha", "artist": "Aaron", "track": "1"})
+        taglib.write_metadata(self.path("Aaron", "02 - Beta.wav"), {"track": "2"})
+        self.start("Aaron")
+        self.win.play_row(0)
+        self.wait(lambda: self.win.player.position() > 0.6)
+        self.win.model.write_dj(self.win.player.current, "Breakcore")  # Datei kurz frei: zählt nicht von vorn
+        self.wait(lambda: self.server.plays)
+        self.wait(lambda: self.current_is(self.BETA))
+        self.settle(300)
+        self.assertEqual([p for p, _at in self.server.plays], [self.ALPHA])
+        self.assertLess(abs(self.server.plays[0][1] - time.time()), 20)
+
+    def test_skipping_and_untagged_do_not_count(self):
+        for name, tags in (("01 - Alpha.wav", {"title": "A", "artist": "B", "track": "1"}),
+                           ("02 - Beta.wav", {"title": "B", "track": "2"})):
+            _wav(self.path("Aaron", name), 3)
+            taglib.write_metadata(self.path("Aaron", name), tags)
+        self.start("Aaron")
+        self.win.play_row(0)
+        self.wait(self.win.player.is_playing)
+        self.win.player.seek(2.4)
+        self.wait(lambda: self.current_is(self.BETA))
+        self.wait(lambda: self.win.link._counted)
+        self.settle(200)
+        self.assertEqual(self.server.plays, [])
+
     def test_off_or_unreachable_changes_nothing(self):
         for cfg in ({**self.cfg, "enabled": False}, {**self.cfg, "url": "http://127.0.0.1:9"}):
             gonic.save_config(cfg)

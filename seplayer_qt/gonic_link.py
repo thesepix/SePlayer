@@ -30,6 +30,8 @@ class GonicLink(QObject):
     def __init__(self, player, parent=None):
         super().__init__(parent)
         self.player, self.sync, self.offer = player, None, None
+        self._heard, self._heard_track, self._heard_at = 0.0, None, 0.0  # wirklich gehörte Sekunden, Titel, Beginn
+        self._last_pos, self._counted = 0.0, False
         self._ended = False      # Queue zu Ende: das Stoppen danach ist keine Pause
         self._accepting = None
         self.albums, self.playlists, self.artists = [], [], []
@@ -48,6 +50,7 @@ class GonicLink(QObject):
         self._found.connect(self._on_found)
         self._loaded.connect(self._on_loaded)
         player.track_changed.connect(self._on_track)
+        player.position_changed.connect(self._on_position)
         player.state_changed.connect(self._on_state)
         player.seeked.connect(self._soon.start)
         player.user_played.connect(self._on_user_played)
@@ -94,12 +97,31 @@ class GonicLink(QObject):
             self.sync.check()
         if self.sync:
             self.sync.retry_ratings()
+            self.sync.retry_listens()
         if not self._lists_ok:  # Server war weg
             self.refresh_lists()
         if self.player.is_playing():
             self._report()
 
-    def _on_track(self, _track):
+    def _on_position(self, position, duration):
+        """Als gehört gilt ein Titel nach der Hälfte, spätestens nach vier Minuten (Regel von ListenBrainz).
+        Gezählt wird, was wirklich lief; Springen zählt nicht."""
+        step, self._last_pos = position - self._last_pos, position
+        if self._counted or not self.player.is_playing() or not 0 < step < 2:
+            return
+        if not self._heard:
+            self._heard_at = time.time()
+        self._heard += step
+        track = self._heard_track
+        if self.sync and track and duration > 0 and self._heard >= min(duration / 2, 240):
+            self._counted = True
+            if track.get("title") and track.get("artist"):  # „Unbekannt“ hilft dort niemandem
+                self.sync.listened(track["path"], self._heard_at)
+
+    def _on_track(self, track):
+        # derselbe Titel mittendrin: die Datei wurde nur kurz zum Schreiben freigegeben
+        if track is not self._heard_track or self.player.resume_position() < 1:
+            self._heard, self._counted, self._heard_track = 0.0, False, track
         self._ended = False
         self._soon.start()
 

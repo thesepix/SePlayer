@@ -6,6 +6,9 @@ Upload   überträgt einmalig alle Sterne aus den Dateien; einzelne neue meldet 
 Shelf    Lieblingsalben (star) und Playlists des Servers; läuft in demselben Hintergrund-Thread
 Sync     Hintergrund-Thread: meldet die Wiedergabe (Lesezeichen + Play-Queue) und sucht den Stand anderer Geräte
 
+Gehörtes (Sync.listened) meldet SePlayer mit `scrobble`; gonic zählt es und reicht es an ListenBrainz weiter, wenn der
+Nutzer dort sein Konto verbunden hat. Kein „läuft gerade“ (submission=false): gonic würde auch das als gehört zählen.
+
 Regeln: nie raten (kein eindeutiger Treffer = überspringen), fremde Lesezeichen nie löschen, Server weg = still weiter.
 """
 import hashlib
@@ -37,6 +40,8 @@ UPLOAD_TIMEOUT = 30.0                 # Sterne übertragen darf auch warten, wen
 UPLOAD_WAITS = (5, 15, 60, 120)       # Sekunden Pause vor jedem neuen Versuch, wenn der Server hängt
 LIST_TIMEOUT, LIST_WAITS = 180.0, (10,)  # große Ordner (fast 900 Titel) braucht gonic auf einem NAS lange
 CACHE_SECONDS = 600                   # danach Ordner am Server neu nachsehen
+LISTEN_TRIES = 5                      # so oft versucht, wenn der Server Gehörtes ablehnt; Funkstille zählt nicht
+LISTEN_WAIT, LISTEN_KEEP = 300, 14 * 86400  # Sekunden bis zum nächsten Versuch / so lange auf unbekannte Titel warten
 DISMISS_SECONDS = 3600                # so lange wird ein weggeklickter Titel nicht noch einmal angeboten
 PHONE_CLIENTS = ("tempus", "tempo", "symfonium", "dsub", "substreamer", "ultrasonic", "subtracks", "amperfy", "play:sub")
 
@@ -189,6 +194,9 @@ class Client:
 
     def set_rating(self, song_id, stars):
         self.call("setRating", id=song_id, rating=stars)
+
+    def scrobble(self, song_id, at):
+        self.call("scrobble", id=song_id, time=int(at * 1000), submission="true")
 
     def directory(self, folder_id):
         """(Unterordner, Titel) als Listen von (Name, ID)."""
@@ -805,6 +813,10 @@ class Sync:
         # Datei -> Sterne, die der Server noch nicht hat (nicht erreichbar oder Titel noch nicht eingelesen)
         self._ratings = {p: s for p, s in (cfg.get("ratings") or {}).items() if relative_parts(p, cfg["music_dir"])}
         self._rate = bool(self._ratings)
+        # Gehörtes, das der Server noch nicht hat: [Datei, Beginn, Versuche, frühestens wieder]
+        self._listens = [x for x in cfg.get("listens") or [] if isinstance(x, list) and len(x) == 4]
+        self._listen = bool(self._listens)
+        self._listens_sent = 0
         self._jobs = deque()   # (Aufgabe, Rückmeldung, ändert etwas?)
         self._in_job = False
         self._actions = 0      # zählt, wann der Nutzer zuletzt selbst etwas abgespielt hat
@@ -849,6 +861,20 @@ class Sync:
                 self._rate = True
                 self._cond.notify()
 
+    def listened(self, path, at):
+        """Ein Titel wurde gehört (Beginn als Uhrzeit); ohne Verbindung wird er gemerkt und nachgemeldet."""
+        with self._cond:
+            if relative_parts(path, self.library.root):
+                self._listens.append([path, at, 0, 0])
+                self._listen = True
+                self._cond.notify()
+
+    def retry_listens(self):
+        with self._cond:
+            if any(x[3] <= time.time() for x in self._listens):
+                self._listen = True
+                self._cond.notify()
+
     def submit(self, work, done, changes=False):
         """`work()` im Hintergrund ausführen, danach dort `done(Ergebnis, Fehler)`. Was am Server etwas ändert,
         wird auch beim Beenden noch erledigt."""
@@ -884,7 +910,7 @@ class Sync:
         while True:
             with self._cond:
                 while not (self._report or self._finished or self._check or self._stopping or self._jobs
-                           or self._rate):
+                           or self._rate or self._listen):
                     self._cond.wait()
                 jobs = [j for j in self._jobs if j[2] or not self._stopping]
                 self._jobs.clear()
@@ -895,12 +921,13 @@ class Sync:
                 ended, self._finished = self._finished, None
                 check, self._check = self._check, False
                 rate, self._rate = self._rate, False
+                listen, self._listen = self._listen, False
             for work, done, _changes in jobs:
                 self._do(work, done)
             with self._cond:
                 self._in_job = False
                 self.library.cached_only = self._stopping
-                if self._stopping and not (report or ended or rate or self._jobs):
+                if self._stopping and not (report or ended or rate or listen or self._jobs):
                     return
             try:
                 if ended:
@@ -911,6 +938,8 @@ class Sync:
                     self._send(report)
                 if rate:
                     self._send_ratings()
+                if listen:
+                    self._send_listens()
                 self.last_error = None
             except GonicError as exc:  # beim nächsten Melden wieder
                 self.last_error = exc
@@ -921,7 +950,12 @@ class Sync:
         """Ein Satz für die Einstellungen: klappt der Abgleich?"""
         if self.last_error is not None:
             return f"Letzter Versuch fehlgeschlagen: {self.last_error}"
-        return self.note or "Eingeschaltet. Gemeldet wird, sobald du hier einen Titel abspielst."
+        text = self.note or "Eingeschaltet. Gemeldet wird, sobald du hier einen Titel abspielst."
+        if self._listens_sent:
+            text += f"\nSeit dem Start als gehört gemeldet: {self._listens_sent}."
+        if self._listens:
+            text += f"\nGehörtes, das noch auf den Server wartet: {len(self._listens)}."
+        return text
 
     @staticmethod
     def _do(work, done):
@@ -1033,6 +1067,35 @@ class Sync:
         finally:
             self._save()
 
+    def _send_listens(self):
+        with self._cond:
+            waiting = [x for x in self._listens if x[3] <= time.time()]
+        self._save()  # übersteht auch einen Absturz
+        try:
+            for entry in waiting:
+                path, at, tries, _next = entry
+                song = self.library.song_id(path) if os.path.isfile(path) else None
+                done = song is not None
+                if done:
+                    try:
+                        self.client.scrobble(song, at)
+                        self._listens_sent += 1
+                    except GonicError as exc:
+                        # „Funkstille“ kann auch heißen, dass gonic auf ListenBrainz wartet: nicht sofort noch einmal
+                        done = exc.kind == "server" and tries + 1 >= LISTEN_TRIES
+                        entry[2:] = [tries + (exc.kind == "server"), time.time() + LISTEN_WAIT * (tries + 1)]
+                        if exc.kind != "server":
+                            raise
+                        self.library.forget()  # vielleicht gilt nur die ID nicht mehr
+                elif not self._stopping:
+                    done = time.time() - at > LISTEN_KEEP
+                    entry[3] = time.time() + LISTEN_WAIT
+                if done:
+                    with self._cond:
+                        self._listens.remove(entry)
+        finally:
+            self._save()
+
     def _remove_bookmarks(self, keep):
         existing = self.client.bookmarks()
         for song in [x for x in self._own if x != keep]:
@@ -1045,5 +1108,5 @@ class Sync:
 
     def _save(self):
         self._cfg.update(own_bookmarks=list(self._own), last_own=self._last_own, dismissed=self._dismissed,
-                         ratings=dict(self._ratings))
+                         ratings=dict(self._ratings), listens=[list(x) for x in self._listens])
         save_config(self._cfg)

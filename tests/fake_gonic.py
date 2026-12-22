@@ -23,6 +23,7 @@ class FakeGonic:
                 self.dirs.setdefault("/".join(parts[:n]), f"al-{len(self.dirs) + 1}")
         self.ratings = {}  # Titel-ID -> Sterne
         self.log, self.delay = [], 0.0
+        self.plays, self.reject = [], False  # Gehörtes: (Pfad, Beginn); ListenBrainz lehnt ab
         outer = self
 
         class Handler(BaseHTTPRequestHandler):
@@ -114,7 +115,14 @@ class FakeGonic:
             return {"playlist": shown(one("id"), True)} if one("id") in self.lists else error(70, "playlist not found")
         if any(s not in self.songs for k in ("songId", "songIdToAdd") for s in params.get(k, [])):
             return error(70, "couldn't find a track with that id")
-        if name == "setRating":
+        if name == "scrobble":
+            if self.reject:
+                return error(0, "error when submitting: listenbrainz error")
+            if one("id") not in self.songs:
+                return error(0, "error finding track: record not found")
+            assert one("submission") == "true"
+            self.plays.append((self.songs[one("id")], int(one("time")) / 1000))
+        elif name == "setRating":
             if one("id") not in self.songs:
                 return error(0, "fetch track: record not found")
             self.ratings[one("id")] = int(one("rating"))

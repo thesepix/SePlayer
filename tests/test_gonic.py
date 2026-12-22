@@ -485,6 +485,46 @@ class TestRatings(GonicCase):
         s.stop(2)
         self.assertEqual(self.rated(), {A: 2})
 
+    # --- Gehörtes ---
+    def test_listen_is_sent_with_its_start(self):
+        s = self.sync()
+        s.listened(self.local(A), 1700000000.5)
+        s.listened(os.path.join(tempfile.gettempdir(), "woanders.mp3"), 1)
+        self.wait(lambda: self.server.plays == [(A, 1700000000.5)] and not s._listens)
+        self.assertIn("gehört gemeldet: 1", s.status())
+
+    def test_server_away_listen_survives_restart(self):
+        away = self.client()
+        away.url = "http://127.0.0.1:9"
+        s = self.sync(away)
+        now = time.time()
+        s.listened(self.local(A), now)
+        self.wait(lambda: s.last_error)
+        s.stop(1)
+        kept = gonic.load_config()["listens"]
+        self.assertEqual([x[:3] for x in kept], [[self.local(A), now, 0]])
+        s = self.sync(listens=[[*x[:3], 0] for x in kept])
+        self.wait(lambda: len(self.server.plays) == 1 and not s._listens)
+        s.stop(1)
+        self.assertEqual(gonic.load_config()["listens"], [])
+
+    def test_rejected_listen_waits_and_gives_up(self):
+        self.server.reject = True
+        s = self.sync()
+        s.listened(self.local(A), time.time())
+        self.wait(lambda: s._listens and s._listens[0][2] == 1)
+        s.retry_listens()  # noch nicht wieder dran
+        time.sleep(0.1)
+        self.assertEqual(len(self.server.calls("scrobble")), 1)
+        with mock.patch.object(gonic, "LISTEN_WAIT", 0):
+            s._listens[0][3] = 0
+            for _ in range(200):
+                s.retry_listens()
+                time.sleep(0.01)
+                if not s._listens:
+                    break
+        self.assertEqual((len(self.server.calls("scrobble")), s._listens), (gonic.LISTEN_TRIES, []))
+
 
 if __name__ == "__main__":
     unittest.main()

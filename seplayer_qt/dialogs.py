@@ -381,7 +381,7 @@ class GonicSettings(QGroupBox):
     def __init__(self, cfg):
         super().__init__("Musikserver gonic")
         self._cfg, self._run = cfg, 0
-        self.enabled = QCheckBox("Mit dem Musikserver abgleichen: Weiterhören, Lieblingsalben, Playlists, Sterne")
+        self.enabled = QCheckBox("Mit dem Musikserver abgleichen: Weiterhören, Herzen, Playlists, Sterne, Gehörtes")
         self.url = QLineEdit(cfg.get("url") or "")
         self.url.setPlaceholderText("http://musikserver:4747")
         self.user = QLineEdit(cfg.get("user") or "")
@@ -422,6 +422,10 @@ class GonicSettings(QGroupBox):
         form.addRow("Musikordner", folder)
         form.addRow(buttons)
         form.addRow(self.result)
+        self.listens = _wrapped("Gehörtes meldet SePlayer an gonic. Von dort geht es weiter an ListenBrainz, wenn du auf der "
+                                "Webseite von gonic unter „listenbrainz“ deinen Token einträgst.")
+        self.listens.setObjectName("hint")
+        form.addRow(self.listens)
         lay = QVBoxLayout(self)
         lay.addWidget(self.enabled)
         lay.addWidget(self.fields)
@@ -461,7 +465,7 @@ class GonicSettings(QGroupBox):
         cfg = dict(self._cfg if base is None else base)
         url, user, folder = gonic.clean_url(self.url.text()), self.user.text().strip(), self.music_dir.text().strip()
         if (url, user) != (cfg.get("url"), cfg.get("user")):  # anderer Server: Gemerktes gilt dort nicht
-            for key in ("own_bookmarks", "last_own", "dismissed", "ratings"):
+            for key in ("own_bookmarks", "last_own", "dismissed", "ratings", "listens"):
                 cfg.pop(key, None)
         cfg.update(enabled=self.enabled.isChecked(), url=url, user=user,
                    music_dir=os.path.normpath(folder) if folder else "")
