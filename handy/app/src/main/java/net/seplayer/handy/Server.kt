@@ -1,0 +1,186 @@
+package net.seplayer.handy
+
+import java.io.File
+import java.io.IOException
+import java.net.HttpURLConnection
+import java.net.URL
+import java.net.URLEncoder
+import java.security.MessageDigest
+import java.security.SecureRandom
+import org.json.JSONArray
+import org.json.JSONObject
+
+const val CLIENT = "SePlayer-Handy"
+
+data class Song(
+    val id: String, val title: String, val artist: String, val albumId: String, val album: String,
+    val track: Int, val disc: Int, val duration: Int, val size: Long, val suffix: String, val cover: String,
+    val stars: Int,
+) {
+    fun json(): JSONObject = JSONObject().put("id", id).put("title", title).put("artist", artist)
+        .put("albumId", albumId).put("album", album).put("track", track).put("discNumber", disc)
+        .put("duration", duration).put("size", size).put("suffix", suffix).put("coverArt", cover)
+        .put("userRating", stars)
+
+    companion object {
+        fun of(j: JSONObject) = Song(
+            j.optString("id"), j.optString("title"),
+            j.optString("displayArtist").ifEmpty { j.optString("artist") },
+            j.optString("albumId").ifEmpty { j.optString("parent") }, j.optString("album"),
+            j.optInt("track"), j.optInt("discNumber"), j.optInt("duration"), j.optLong("size"),
+            j.optString("suffix"), j.optString("coverArt"), j.optInt("userRating"),
+        )
+    }
+}
+
+/** `songs` ist leer, solange das Album nur aus einer Liste bekannt ist. */
+data class Album(
+    val id: String, val title: String, val artist: String, val cover: String, val hearted: Boolean,
+    val count: Int, val songs: List<Song>,
+) {
+    val rated get() = songs.count { it.stars > 0 }
+    val done get() = songs.isNotEmpty() && rated == songs.size
+    val seconds get() = songs.sumOf { it.duration }
+
+    fun json(): JSONObject = JSONObject().put("id", id).put("name", title).put("artist", artist)
+        .put("coverArt", cover).put("songCount", count).put("song", JSONArray(songs.map { it.json() }))
+        .apply { if (hearted) put("starred", "1") }
+
+    companion object {
+        fun of(j: JSONObject) = Album(
+            j.optString("id"), j.optString("name").ifEmpty { j.optString("title") },
+            j.optString("displayArtist").ifEmpty { j.optString("artist") }, j.optString("coverArt"),
+            j.has("starred"), j.optInt("songCount"), j.objects("song").map(Song::of),
+        )
+    }
+}
+
+data class Folder(val id: String, val name: String)
+
+/** Ein Ordner der Bibliothek: Unterordner und ob direkt darin Titel liegen. */
+data class Listing(val folders: List<Folder>, val hasSongs: Boolean)
+
+data class ServerQueue(val songs: List<Song>, val index: Int, val position: Long, val by: String, val changed: Long)
+
+fun JSONObject.objects(key: String): List<JSONObject> =
+    optJSONArray(key)?.let { a -> List(a.length()) { a.getJSONObject(it) } } ?: emptyList()
+
+/** Der Server hat geantwortet, aber abgelehnt. Alles andere ist eine gewöhnliche IOException: nicht erreichbar. */
+class Refused(val code: Int, message: String) : Exception(message)
+
+data class Login(val server: String, val user: String, val salt: String, val token: String) {
+    /** Anmeldung für Adressen, die der Player selbst lädt. */
+    fun url(method: String, vararg params: Pair<String, String>) =
+        "$server/rest/$method.view?" + form(listOf(*params))
+
+    fun form(params: List<Pair<String, String>>) =
+        (params + listOf("u" to user, "t" to token, "s" to salt, "v" to "1.15.0", "c" to CLIENT, "f" to "json"))
+            .joinToString("&") { (k, v) -> k + "=" + URLEncoder.encode(v, "UTF-8") }
+
+    companion object {
+        /** Gespeichert wird nie das Passwort, nur der daraus berechnete Schlüssel. */
+        fun make(server: String, user: String, password: String): Login {
+            val salt = ByteArray(8).also { SecureRandom().nextBytes(it) }.hex()
+            val token = MessageDigest.getInstance("MD5").digest((password + salt).toByteArray()).hex()
+            val full = server.trim().trimEnd('/').let { if ("://" in it) it else "http://$it" }
+            return Login(full, user.trim(), salt, token)
+        }
+
+        private fun ByteArray.hex() = joinToString("") { "%02x".format(it) }
+    }
+}
+
+/** Alle Aufrufe blockieren und gehören in den Hintergrund. */
+class Server(val login: Login, private val timeout: Int = 15_000) {
+    fun patient() = Server(login, 90_000)
+
+    fun call(method: String, vararg params: Pair<String, String>) = call(method, listOf(*params))
+
+    fun call(method: String, params: List<Pair<String, String>>): JSONObject {
+        val con = URL("${login.server}/rest/$method.view").openConnection() as HttpURLConnection
+        try {
+            con.connectTimeout = 8_000
+            con.readTimeout = timeout
+            con.doOutput = true
+            con.outputStream.use { it.write(login.form(params).toByteArray()) }
+            if (con.responseCode != 200) throw IOException("Antwort ${con.responseCode}")
+            val text = con.inputStream.bufferedReader().readText()
+            val answer = try {
+                JSONObject(text).getJSONObject("subsonic-response")
+            } catch (e: org.json.JSONException) {
+                throw IOException("Keine Antwort eines Musikservers", e)
+            }
+            if (answer.optString("status") != "ok") {
+                val error = answer.optJSONObject("error") ?: JSONObject()
+                throw Refused(error.optInt("code"), error.optString("message"))
+            }
+            return answer
+        } finally {
+            con.disconnect()
+        }
+    }
+
+    fun topFolders() = (call("getIndexes").optJSONObject("indexes") ?: JSONObject()).objects("index")
+        .flatMap { it.objects("artist") }.map { Folder(it.getString("id"), it.optString("name")) }
+
+    fun listing(id: String): Listing {
+        val child = (call("getMusicDirectory", "id" to id).optJSONObject("directory") ?: JSONObject()).objects("child")
+        val (dirs, songs) = child.partition { it.optBoolean("isDir") }
+        return Listing(dirs.map { Folder(it.getString("id"), it.optString("title")) }, songs.isNotEmpty())
+    }
+
+    fun album(id: String) = Album.of(call("getAlbum", "id" to id).getJSONObject("album"))
+
+    /** Neueste Herzen zuerst. */
+    fun hearts() = (call("getStarred2").optJSONObject("starred2") ?: JSONObject()).objects("album")
+        .sortedByDescending { it.optString("starred") }.map(Album::of)
+
+    fun search(text: String): Pair<List<Album>, List<Song>> {
+        val found = call("search3", "query" to text, "artistCount" to "0", "albumCount" to "40", "songCount" to "40")
+            .optJSONObject("searchResult3") ?: JSONObject()
+        return found.objects("album").map(Album::of) to found.objects("song").map(Song::of)
+    }
+
+    fun queue(): ServerQueue? {
+        val q = call("getPlayQueue").optJSONObject("playQueue") ?: return null
+        val songs = q.objects("entry").map(Song::of)
+        val at = songs.indexOfFirst { it.id == q.optString("current") }
+        if (at < 0) return null
+        val changed = try {
+            java.time.OffsetDateTime.parse(q.optString("changed")).toInstant().toEpochMilli()
+        } catch (e: java.time.DateTimeException) {
+            0L
+        }
+        return ServerQueue(songs, at, q.optLong("position"), q.optString("changedBy"), changed)
+    }
+
+    /** Lädt erst neben das Ziel; ein abgebrochener Download hinterlässt nie eine halbe Datei. */
+    fun download(url: String, to: File, stopped: () -> Boolean = { false }) {
+        val part = File(to.path + ".part")
+        val con = URL(url).openConnection() as HttpURLConnection
+        try {
+            con.connectTimeout = 8_000
+            con.readTimeout = 30_000
+            if (con.responseCode != 200) throw IOException("Antwort ${con.responseCode}")
+            // Fehler kommen bei Subsonic mit Status 200 und als Text.
+            if ((con.contentType ?: "").let { "json" in it || "xml" in it }) throw Refused(70, "Datei fehlt am Server")
+            val length = con.contentLengthLong
+            con.inputStream.use { from ->
+                part.outputStream().use { out ->
+                    val buffer = ByteArray(1 shl 16)
+                    while (true) {
+                        if (stopped()) throw IOException("abgebrochen")
+                        val n = from.read(buffer)
+                        if (n < 0) break
+                        out.write(buffer, 0, n)
+                    }
+                }
+            }
+            if (length >= 0 && part.length() != length) throw IOException("unvollständig")
+            if (!part.renameTo(to)) throw IOException("Speichern nicht möglich")
+        } finally {
+            part.delete()
+            con.disconnect()
+        }
+    }
+}

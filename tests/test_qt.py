@@ -1659,7 +1659,7 @@ class TestGonic(QtCase):
         self.win.player.previous()  # nach mehr als 3 s: Titelanfang
         self.win.player.previous()
         self.wait(lambda: self.current_is(self.ALPHA))
-        self.wait(lambda: list(self.server.bookmarks) == [self.server.id(self.ALPHA)])
+        self.wait(lambda: self.server.queue["current"] == self.server.id(self.ALPHA))
         self.assertEqual(len(self.server.queue["ids"]), 2)
 
     def test_phone_to_pc(self):
@@ -1712,14 +1712,14 @@ class TestGonic(QtCase):
         self.win.close()
         self.assertEqual(self.server.queue["by"], "Tempus")
 
-    def test_end_of_queue_removes_bookmark(self):
+    def test_end_of_queue_leaves_nothing_to_continue(self):
         self.start("Aaron")
         self.win.play_row(1)
-        self.wait(lambda: self.server.bookmarks)
+        self.wait(lambda: self.server.queue)
         self.win.player.next(auto=True)
-        self.wait(lambda: not self.server.bookmarks)
+        self.wait(lambda: not self.server.queue["current"])
         self.settle(900)
-        self.assertEqual(self.server.bookmarks, {})
+        self.assertEqual((self.server.queue["current"], self.server.bookmarks), ("", {}))
 
     def test_closing_reports_last_position(self):
         self.start("Aaron")

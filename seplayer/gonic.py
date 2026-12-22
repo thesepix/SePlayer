@@ -4,12 +4,12 @@ Client   Aufrufe mit Salt+Token, klare Fehlerarten
 Library  lokale Datei <-> Titel am Server, immer über den Pfad relativ zum Musikordner
 Upload   überträgt einmalig alle Sterne aus den Dateien; einzelne neue meldet Sync.rate
 Shelf    Lieblingsalben (star) und Playlists des Servers; läuft in demselben Hintergrund-Thread
-Sync     Hintergrund-Thread: meldet die Wiedergabe (Lesezeichen + Play-Queue) und sucht den Stand anderer Geräte
+Sync     Hintergrund-Thread: meldet die Wiedergabe (Play-Queue) und sucht den Stand anderer Geräte
 
 Gehörtes (Sync.listened) meldet SePlayer mit `scrobble`; gonic zählt es und reicht es an ListenBrainz weiter, wenn der
 Nutzer dort sein Konto verbunden hat. „Läuft gerade“ (Sync.playing) geht denselben Weg; gonic zählt auch das als gehört.
 
-Regeln: nie raten (kein eindeutiger Treffer = überspringen), fremde Lesezeichen nie löschen, Server weg = still weiter.
+Regeln: nie raten (kein eindeutiger Treffer = überspringen), Server weg = still weiter.
 """
 import hashlib
 import json
@@ -213,14 +213,13 @@ class Client:
         found = (self.call("getBookmarks").get("bookmarks") or {}).get("bookmark") or []
         return {b["entry"]["id"]: b.get("comment") or "" for b in found if b.get("entry")}
 
-    def create_bookmark(self, song_id, seconds, comment):
-        self.call("createBookmark", id=song_id, position=int(seconds * 1000), comment=comment)
-
     def delete_bookmark(self, song_id):
         self.call("deleteBookmark", id=song_id)
 
     def save_queue(self, song_ids, current, seconds):
-        self.call("savePlayQueue", id=song_ids, current=current, position=int(seconds * 1000))
+        """`current` None: durchgehört, es gibt nichts weiterzuhören."""
+        now = {} if current is None else {"current": current, "position": int(seconds * 1000)}
+        self.call("savePlayQueue", id=song_ids, **now)
 
     def play_queue(self):
         return self.call("getPlayQueue").get("playQueue") or {}
@@ -802,6 +801,8 @@ class Offer:
 
     @property
     def device(self):
+        if self.client == "SePlayer-Handy":
+            return "vom Handy"
         if self.client.startswith("SePlayer-"):
             return "von " + self.client[len("SePlayer-"):]
         if any(p in self.client.casefold() for p in PHONE_CLIENTS):
@@ -959,6 +960,7 @@ class Sync:
         self.last_error = None
         self.note = ""         # was zuletzt gemeldet oder warum nichts gemeldet wurde
         self._cfg = cfg
+        # Lesezeichen früherer Versionen (bis test10): Tempus machte aus jedem eine Karte, die nie mehr verschwand
         self._own = [x for x in cfg.get("own_bookmarks") or [] if isinstance(x, str)]
         self._last_own = float(cfg.get("last_own") or 0)  # zuletzt hier gespielt (Uhr des Servers)
         self._dismissed = cfg.get("dismissed")
@@ -976,7 +978,7 @@ class Sync:
         self._in_job = False
         self._actions = 0      # zählt, wann der Nutzer zuletzt selbst etwas abgespielt hat
         self._done = None      # zuletzt erfolgreich gemeldet
-        self._current = None   # (Pfad, Titel-ID, Kommentar) des laufenden Titels
+        self._sent = []        # Titel-IDs der zuletzt gemeldeten Warteschlange
         self._thread = threading.Thread(target=self._run, name="gonic", daemon=True)
         self._thread.start()
 
@@ -996,7 +998,7 @@ class Sync:
             self._cond.notify()
 
     def finished(self, path):
-        """Letzter Titel lief zu Ende: sein Lesezeichen wird nicht mehr gebraucht."""
+        """Letzter Titel lief zu Ende: das Handy soll ihn nicht mehr zum Weiterhören anbieten."""
         with self._cond:
             if self.armed:
                 self._last_own = self.client.now()
@@ -1081,14 +1083,17 @@ class Sync:
                 if self._stopping and not (report or ended or rate or self._jobs):
                     return
             try:
-                if ended:
-                    self._remove_bookmarks(keep=None)
+                if ended and self._sent:
+                    self.client.save_queue(self._sent, None, 0)
+                    self._sent, self._done = [], None
                 if check and not self._stopping:
                     self._look_for_offer()
                 if report:
                     self._send(report)
                 if rate:
                     self._send_ratings()
+                if self._own and not self._stopping:
+                    self._remove_bookmarks()
                 self.last_error = None
             except GonicError as exc:  # beim nächsten Melden wieder
                 self.last_error = exc
@@ -1163,31 +1168,20 @@ class Sync:
             queue = self.client.play_queue()
             if self._newer_elsewhere(queue):
                 return
-        if not self._current or self._current[0] != report.path:
-            song = self.library.song_id(report.path)
-            if song is None:
-                self.note = f"Nicht gemeldet, der Server kennt diese Datei nicht: {os.path.basename(report.path)}"
-                return
-            existing = self.client.bookmarks()
-            mine = existing.get(song, self.client.name) == self.client.name
-            # ein fremdes Lesezeichen am selben Titel rückt mit, behält seinen Kommentar und wird nie gelöscht
-            self._current = (report.path, song, self.client.name if mine else existing[song])
-            if mine and song not in self._own:
-                self._own.append(song)
-                self._save()
-        _path, song, comment = self._current
-        self.client.create_bookmark(song, report.position, comment)
+        song = self.library.song_id(report.path)
+        if song is None:
+            self.note = f"Nicht gemeldet, der Server kennt diese Datei nicht: {os.path.basename(report.path)}"
+            return
         ids, current_at = [], None
         for path in report.queue:
             found = song if path == report.path else self.library.song_id(path)
             if found:
                 ids.append(found)
                 current_at = current_at if path != report.path else len(ids) - 1
-        self.client.save_queue(ids if current_at is not None else [song], song, report.position)
-        self._done = state
+        ids = ids if current_at is not None else [song]
+        self.client.save_queue(ids, song, report.position)
+        self._sent, self._done = ids, state
         self.note = f"Zuletzt gemeldet um {time.strftime('%H:%M')} Uhr: {os.path.basename(report.path)}"
-        if any(x != song for x in self._own):
-            self._remove_bookmarks(keep=song)
         self._save()
 
     def _send_ratings(self):
@@ -1213,14 +1207,12 @@ class Sync:
         finally:
             self._save()
 
-    def _remove_bookmarks(self, keep):
+    def _remove_bookmarks(self):
         existing = self.client.bookmarks()
-        for song in [x for x in self._own if x != keep]:
+        for song in list(self._own):
             if existing.get(song) == self.client.name:  # inzwischen von woanders gesetzt? Dann ist es nicht unseres
                 self.client.delete_bookmark(song)
             self._own.remove(song)
-        if keep is None:
-            self._current = self._done = None
         self._save()
 
     def _save(self):

@@ -129,58 +129,34 @@ class TestPaths(GonicCase):
 
 
 class TestReport(GonicCase):
-    def test_playing_writes_bookmark_and_queue(self):
+    def test_playing_writes_queue_and_no_bookmark(self):
         s = self.sync()
         s.user_played()
         self.play(s, B, 192.5)
         self.wait(lambda: self.server.queue)
-        self.assertEqual(self.server.bookmarks, {self.server.id(B): (192500, "SePlayer-Test")})
+        self.assertEqual(self.server.bookmarks, {})
         q = self.server.queue
         self.assertEqual((q["ids"], q["current"], q["position"], q["by"]),
                          ([self.server.id(p) for p in (A, B, C)], self.server.id(B), 192500, "SePlayer-Test"))
 
-    def test_only_own_bookmarks_are_deleted(self):
-        foreign = self.server.id(OTHER)
-        self.server.bookmarks = {foreign: (5000, "anderes Gerät"), self.server.id(C): (7000, "Handy")}
-        s = self.sync()
-        s.user_played()
-        for i, path in enumerate((A, C, B)):  # C trägt schon ein fremdes Lesezeichen
-            self.play(s, path, 10 + i)
-            self.wait(lambda p=path: self.server.queue and self.server.queue["current"] == self.server.id(p))
+    def test_bookmarks_of_older_versions_are_cleaned_up(self):
+        a, b, c = (self.server.id(p) for p in (A, B, C))
+        self.server.bookmarks = {a: (5000, "SePlayer-Test"), b: (7000, "Handy"), c: (9000, "SePlayer-Test")}
+        s = self.sync(own_bookmarks=[a, b])  # b hat inzwischen das Handy übernommen, c steht nicht in der Liste
+        s.check()
+        self.wait(lambda: a not in self.server.bookmarks)
         s.stop()
-        self.assertEqual(self.server.bookmarks, {foreign: (5000, "anderes Gerät"), self.server.id(C): (11000, "Handy"),
-                                                 self.server.id(B): (12000, "SePlayer-Test")})
+        self.assertEqual(self.server.bookmarks, {b: (7000, "Handy"), c: (9000, "SePlayer-Test")})
+        self.assertEqual(gonic.load_config()["own_bookmarks"], [])
 
-    def test_own_bookmark_taken_over_by_phone_stays(self):
-        s = self.sync()
-        s.user_played()
-        self.play(s, A, 10)
-        self.wait(lambda: self.server.queue)
-        self.server.bookmarks[self.server.id(A)] = (99000, "Handy")
-        self.play(s, B, 1)
-        self.wait(lambda: self.server.queue["current"] == self.server.id(B))
-        s.stop()
-        self.assertEqual(self.server.bookmarks[self.server.id(A)], (99000, "Handy"))
-
-    def test_bookmark_of_last_session_is_cleaned_up(self):
-        s = self.sync()
-        s.user_played()
-        self.play(s, A, 10)
-        self.wait(lambda: self.server.queue)
-        s.stop()
-        self.assertIn(self.server.id(A), self.server.bookmarks)  # bleibt fürs Handy
-        s = self.sync(**{k: v for k, v in gonic.load_config().items() if k != "music_dir"})
-        s.user_played()
-        self.play(s, B, 5)
-        self.wait(lambda: list(self.server.bookmarks) == [self.server.id(B)])
-
-    def test_finished_removes_bookmark(self):
+    def test_finished_leaves_nothing_to_continue(self):
         s = self.sync()
         s.user_played()
         self.play(s, A, 10)
         self.wait(lambda: self.server.queue)
         s.finished(self.local(A))
-        self.wait(lambda: not self.server.bookmarks)
+        self.wait(lambda: not self.server.queue["current"])
+        self.assertEqual(self.server.queue["ids"], [self.server.id(p) for p in (A, B, C)])
 
     def test_unknown_track_is_skipped(self):
         s = self.sync()
@@ -198,8 +174,8 @@ class TestReport(GonicCase):
             self.wait(lambda: s.last_error)
         self.assertEqual(s.last_error.kind, "offline")
         self.play(s, A, 40)
-        self.wait(lambda: self.server.bookmarks)
-        self.assertEqual(self.server.bookmarks[self.server.id(A)][0], 40000)
+        self.wait(lambda: self.server.queue)
+        self.assertEqual(self.server.queue["position"], 40000)
 
     def test_stop_never_waits_long(self):
         self.server.delay = 6

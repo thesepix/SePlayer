@@ -36,10 +36,10 @@ Einstellungen → „Musikserver gonic“, standardmäßig aus. Logik in `seplay
 Hintergrund-Thread), Anbindung an den Player in `seplayer_qt/gonic_link.py`, Leiste `OfferBar` unter der Liste.
 
 - Zugang in `gonic.json` im Konfig-Verzeichnis: nur Salt+Token, nie das Passwort. Das Paar genügt aber zum Anmelden.
-- Meldet bei Pause, Titelwechsel, Sprung, Beenden und alle 30 s: Lesezeichen (`createBookmark`) und höchstens 200 Titel
-  Queue (`savePlayQueue`). Anfragen gehen als POST, damit die Zugangsdaten nicht in Adressen und Protokollen stehen.
-- Eigene Lesezeichen tragen den Clientnamen als Kommentar. Gelöscht wird nur, was diesen Kommentar noch hat. Liegt am
-  laufenden Titel ein fremdes, rückt dessen Stelle mit, Kommentar und Lesezeichen bleiben.
+- Meldet bei Pause, Titelwechsel, Sprung, Beenden und alle 30 s höchstens 200 Titel Queue (`savePlayQueue`), nach dem letzten
+  Titel ohne `current`: dann gibt es nichts weiterzuhören. Anfragen gehen als POST, damit die Zugangsdaten nicht in Adressen und Protokollen stehen.
+- Lesezeichen setzt SePlayer seit test11 keine mehr: Tempus machte aus jedem eine Karte, die nie verschwand. Eigene aus
+  früheren Versionen werden einmal gelöscht, fremde nie.
 - `Sync.armed`: nach dem Start wird erst gemeldet, wenn kein neuerer Stand eines anderen Geräts wartet oder der Nutzer
   selbst abspielt. Pausiert wird vor dem Melden nachgesehen, ob ein anderes Gerät inzwischen weitergespielt hat.
 - Zuordnung nur über den Pfad unterhalb des Musikordners; mehrdeutig oder unbekannt = überspringen. Dateien direkt im

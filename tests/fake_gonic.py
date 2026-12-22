@@ -157,7 +157,8 @@ class FakeGonic:
         elif name == "deleteBookmark":
             self.bookmarks.pop(one("id"), None)
         elif name == "savePlayQueue":
-            self.queue = {"ids": params["id"], "current": one("current"), "position": int(one("position")),
+            self.queue = {"ids": params["id"], "current": params.get("current", [""])[0],
+                          "position": int(params.get("position", ["0"])[0]),
                           "by": one("c"), "changed": time.time()}
         elif name == "getPlayQueue" and self.queue:
             q = self.queue
