@@ -20,7 +20,7 @@ EDIT_DELAY_NEW = 900     # … und in einer, die der Klick erst markiert hat (Du
 EDIT_SLACK = 8           # so weit darf die Maus dabei zittern
 SCROLL_MS = 30           # Takt des Mitscrollens, wenn man beim Markieren über den Rand zieht
 FLEX_MIN = 70
-FLEX_COLS = [COLUMN_IDS.index(c) for c in ("title", "artist", "album", "comment", "filename", "path", "dj")]
+FLEX_COLS = [COLUMN_IDS.index(c) for c in ("title", "artist", "album", "comment", "genre", "filename", "path", "dj")]
 
 
 class RowDelegate(QStyledItemDelegate):
@@ -207,10 +207,10 @@ class TrackTable(QTableView):
                 self._weights[i] = float(self.columnWidth(i))
         self.fit_columns()
 
-    def fit_columns(self, keep=None):
-        """Freie Breite nach Verhältnis verteilen; `keep` (gerade gezogene Spalte) bleibt, wie sie ist."""
+    def fit_columns(self):
+        """Freie Breite nach Verhältnis verteilen."""
         visible = [i for i in range(len(COLUMNS)) if not self.isColumnHidden(i)]
-        flex = [i for i in visible if i in self._weights and i != keep]
+        flex = [i for i in visible if i in self._weights]
         if self._fitting or not flex:
             return
         free = self.viewport().width() - sum(self.columnWidth(i) for i in visible if i not in flex)
@@ -230,7 +230,24 @@ class TrackTable(QTableView):
             QTimer.singleShot(0, lambda: self._user_resized(section))
 
     def _user_resized(self, section):
-        self.fit_columns(keep=section)
+        """Der Rand folgt der Maus: den Platz gibt oder nimmt die nächste Spalte rechts, am rechten Ende links."""
+        hh = self.horizontalHeader()
+        shown = [i for i in map(hh.logicalIndex, range(hh.count())) if not self.isColumnHidden(i)]
+        if section not in shown:
+            return
+        at = shown.index(section)
+        order = [i for i in shown[at + 1:] + shown[:at][::-1] if i in self._weights] + [section]
+        extra = sum(self.columnWidth(i) for i in shown) - self.viewport().width()
+        self._fitting = True
+        for i in order:
+            width = self.columnWidth(i)
+            new = max(FLEX_MIN if i in self._weights else hh.minimumSectionSize(), width - extra)
+            if new < width or extra < 0:
+                self.setColumnWidth(i, new)
+                extra -= width - new
+            if not extra:
+                break
+        self._fitting = False
         for i in FLEX_COLS:
             if not self.isColumnHidden(i):
                 self._weights[i] = float(self.columnWidth(i))

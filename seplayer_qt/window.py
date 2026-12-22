@@ -456,7 +456,8 @@ class MainWindow(QMainWindow):
         self.btn_add.clicked.connect(self._show_add_menu)
         self.btn_dj.clicked.connect(self._show_dj_menu)
         self.table.dj_clicked.connect(lambda pos: self._dj_menu(self.selected_tracks()).popup(pos))
-        self.model.on_dj = lambda track: self.dj.set(track["path"], track.get("djtags") or "")
+        self.model.on_dj = lambda track: self.dj.set(
+            track["path"], track.get("djtags") or "", track.get("old_comment") or "")
         self.nav.dj.connect(lambda: self.show_dj())
         self.library.dj.chosen.connect(self.show_dj)
         self.library.dj.comments.clicked.connect(self._show_old_comments)
@@ -641,7 +642,7 @@ class MainWindow(QMainWindow):
 
         def sync():
             for tag, box in boxes.items():
-                box.setChecked(all(djtags.has(djtags.split(t.get("djtags")), tag) for t in tracks))
+                box.setChecked(all(djtags.has(djtags.split(djtags.of(t)), tag) for t in tracks))
 
         def switch(tag, on):
             self._change_dj(tracks, lambda tags: djtags.add(tags, tag) if on else djtags.remove(tags, tag))
@@ -677,8 +678,12 @@ class MainWindow(QMainWindow):
 
     def _change_dj(self, tracks, change):
         self.model.blockSignals(True)  # bei vielen Dateien EINE Meldung statt eines Dialogs je Datei
-        failed = [t["filename"] for t in tracks
-                  if not self.model.write_dj(t, djtags.join(change(djtags.split(t.get("djtags")))))]
+        failed = []
+        for t in tracks:
+            old = djtags.split(djtags.of(t))
+            new = change(old)
+            if new != old and not self.model.write_dj(t, djtags.to_write(t, new)):
+                failed.append(t["filename"])
         self.model.blockSignals(False)
         for t in tracks:
             self.model.refresh_track(t)
@@ -702,7 +707,7 @@ class MainWindow(QMainWindow):
 
     def _update_dj_button(self):
         track = self.player.current
-        text = djtags.short(track.get("djtags")) if track else ""
+        text = djtags.short(djtags.of(track)) if track else ""
         self.btn_dj.setEnabled(track is not None)
         self.btn_dj.setChecked(bool(text))
         self.btn_dj.setToolTip(f"DJ-Tags: {text}" if text else "DJ-Tags setzen")

@@ -2,10 +2,12 @@
 „Braindance/Mixed/Roundup 13“. In der Datei stehen sie lesbar in einem eigenen Feld („DJTAGS“, getrennt
 durch „; “). Reine Funktionen ohne Oberfläche."""
 import re
+from functools import lru_cache
 
 GROUPS = ("Braindance", "Breakcore")
 SUBS = ("New", "Classic", "Mixed", "B-Sides")
 DOUBLE, REJECTED = "Doppelt", "Aussortiert"
+NONE = ";"  # Feld in der Datei: bewusst ohne Tag, der alte Kommentar zählt nicht mehr
 ASIDE = (DOUBLE, REJECTED)  # solche Titel kommen in keine Auswahl außer ihrer eigenen
 
 
@@ -173,3 +175,22 @@ def from_comment(text):
         if len(groups) == 1 and word in _GENRES:
             tags = add(tags, f"{groups[0]}/{_GENRES[word]}")
     return tags, sure
+
+
+@lru_cache(maxsize=4096)
+def _from_old(comment):
+    return join(from_comment(comment)[0])
+
+
+def effective(text, comment):
+    """Was gilt: das eigene Feld der Datei, sonst das, was der alte Kommentar bedeutet."""
+    return text or _from_old(comment or "")
+
+
+def of(track):
+    return effective(track.get("djtags"), track.get("old_comment"))
+
+
+def to_write(track, tags):
+    """Text für die Datei. „Alles entfernt“ muss stehen bleiben, sonst käme der alte Kommentar zurück."""
+    return join(tags) or (NONE if _from_old(track.get("old_comment") or "") else "")

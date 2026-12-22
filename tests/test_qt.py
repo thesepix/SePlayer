@@ -625,6 +625,33 @@ class TestList(QtCase):
         self.settle()
         self.assertEqual((self.table.columnWidth(album), total()), (250, self.table.viewport().width()))
 
+    def test_dragging_a_border_takes_from_the_neighbour(self):
+        self.open("Aaron")
+        self.win.resize(1500, 600)
+        self.settle()
+        self.table.set_column_visible(COLUMN_IDS.index("genre"), True)
+        hh = self.table.horizontalHeader()
+        genre, dj = COLUMN_IDS.index("genre"), models.DJ_COL
+        shown = [i for i in map(hh.logicalIndex, range(hh.count())) if not hh.isSectionHidden(i)]
+        self.assertEqual(shown[-2:], [genre, dj])
+        before = {i: self.table.columnWidth(i) for i in shown}
+
+        def drag(x, dx):
+            y = hh.height() // 2
+            QTest.mousePress(hh.viewport(), Qt.LeftButton, pos=QPoint(x, y))
+            for step in range(1, 5):
+                QTest.mouseMove(hh.viewport(), QPoint(x + dx * step // 4, y))
+                self.settle()
+            QTest.mouseRelease(hh.viewport(), Qt.LeftButton, pos=QPoint(x + dx, y))
+            self.settle()
+        drag(hh.sectionViewportPosition(dj) - 1, -40)
+        after = {i: self.table.columnWidth(i) for i in shown}
+        self.assertEqual(after, {**before, genre: before[genre] - 40, dj: before[dj] + 40})
+        drag(hh.sectionViewportPosition(genre) - 1, -300)  # weiter, als die Spalte davor hergibt
+        self.assertEqual(sum(self.table.columnWidth(i) for i in shown), self.table.viewport().width())
+        self.assertGreater(self.table.columnWidth(genre), after[genre])
+        self.assertEqual(self.table.columnWidth(dj), after[dj])
+
     def test_typing_jumps_to_title(self):
         self.open("Aaron")
         self.table.setFocus()
@@ -1018,6 +1045,28 @@ class TestDj(QtCase):
             self.wait(lambda: self.win.dj.ready)
         self.assertEqual([c.args[0] for c in read.call_args_list], [b])  # nur die geänderte Datei gelesen
         self.assertEqual(self.win.dj.paths("Breakcore"), [b])
+
+    def test_old_comments_fill_page_until_changed(self):
+        path = self.path("Aaron", "01 - Alpha.wav")
+        taglib.write_metadata(path, {"comment": "Breakcore B-Sides"})
+        with open(path, "rb") as fh:
+            before = fh.read()
+        self.open()
+        self.win.show_dj("Breakcore/B-Sides")
+        self.wait(lambda: self.win.model.rowCount() == 1 and not self.win._loader)
+        idx = self.win.proxy.index(0, models.DJ_COL)
+        self.assertEqual(idx.data(), "Breakcore B-Sides")
+        self.assertIn("alten Kommentar", idx.data(Qt.ToolTipRole))
+        with open(path, "rb") as fh:
+            self.assertEqual(fh.read(), before)
+        track = self.win.model.tracks[0]
+        self.win._change_dj([track], lambda tags: tags)  # keine Änderung, nichts schreiben
+        self.assertEqual(taglib.read_dj(path)[0], "")
+        self.win._change_dj([track], lambda tags: window.djtags.add(tags, "Breakcore/New"))
+        self.assertEqual(taglib.read_dj(path), ("Breakcore; Breakcore/B-Sides; Breakcore/New", "Breakcore B-Sides"))
+        self.win._change_dj([track], lambda tags: [])
+        self.assertEqual((idx.data(), self.win.dj.paths("Breakcore/B-Sides")), ("", []))
+        self.assertEqual(taglib.read_dj(path)[0], window.djtags.NONE)  # bleibt leer, auch nach dem Neueinlesen
 
     def test_preview_of_old_comments_changes_nothing(self):
         path = self.path("Aaron", "01 - Alpha.wav")

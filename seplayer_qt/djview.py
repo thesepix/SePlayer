@@ -98,9 +98,10 @@ class CommentsDialog(QDialog):
 
     def __init__(self, parent, comments):
         super().__init__(parent)
-        self.setWindowTitle("Alte Kommentare als DJ-Tags (Vorschau)")
+        self.setWindowTitle("Alte Kommentare als DJ-Tags")
         self.resize(760, 620)
-        hint = QLabel("Das ist nur eine Vorschau, an deinen Dateien ändert sich nichts. „Bitte prüfen“ sind Kommentare, "
+        hint = QLabel("So liest die DJ-Seite deine alten Kommentare. An deinen Dateien ändert sich dadurch nichts; erst "
+                      "wenn du bei einem Titel selbst etwas änderst, kommen die Tags in die Datei. „Bitte prüfen“ sind Kommentare, "
                       "bei denen die Bedeutung nicht sicher ist.")
         hint.setWordWrap(True)
         rows = {"sure": [], "check": [], "stay": []}

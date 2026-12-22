@@ -326,9 +326,22 @@ def _read_dj(tags):
     return ""
 
 
+def _old_comment(tags):
+    """Die längste Fassung des Kommentars: das alte ID3v1-Feld ist nach 30 Zeichen abgeschnitten."""
+    if hasattr(tags, "getall"):
+        found = [_frame_text(f) for f in tags.getall("COMM") if f.desc in ("", "ID3v1 Comment")]
+    else:
+        found = []
+        for key in ("comment", "\xa9cmt"):
+            try:
+                found += [str(v) for v in tags.get(key) or []]
+            except (KeyError, ValueError):
+                continue
+    return max(found, key=len, default="").strip("\0 ")
+
+
 def read_dj(path):
-    """Nur (DJ-Tags, Kommentar), schnell genug für die ganze Sammlung. Vom Kommentar die längste Fassung: das
-    alte ID3v1-Feld ist nach 30 Zeichen abgeschnitten."""
+    """Nur (DJ-Tags, Kommentar), schnell genug für die ganze Sammlung."""
     try:
         if path.lower().endswith(".mp3"):
             tags, _had = _load_mp3_id3(path)
@@ -336,16 +349,7 @@ def read_dj(path):
             tags = getattr(MutagenFile(_open_path(path)), "tags", None)
         if tags is None:
             return "", ""
-        if hasattr(tags, "getall"):
-            found = [_frame_text(f) for f in tags.getall("COMM") if f.desc in ("", "ID3v1 Comment")]
-        else:
-            found = []
-            for key in ("comment", "\xa9cmt"):
-                try:
-                    found += [str(v) for v in tags.get(key) or []]
-                except (KeyError, ValueError):
-                    continue
-        return _read_dj(tags), max(found, key=len, default="").strip("\0 ")
+        return _read_dj(tags), _old_comment(tags)
     except Exception:
         return "", ""
 
@@ -520,7 +524,7 @@ def read_metadata(path):
     meta = {key: "" for key in TEXT_FIELDS}
     meta.update({
         "duration": 0.0, "bitrate": 0, "sample_rate": 0, "channels": 0,
-        "size": 0, "rating": 0, "djtags": "",
+        "size": 0, "rating": 0, "djtags": "", "old_comment": "",
         "filename": os.path.basename(path),
         "ext": os.path.splitext(path)[1].lstrip(".").lower(),
         "path": path,
@@ -545,7 +549,7 @@ def read_metadata(path):
         if tags is not None:
             for field in TEXT_FIELDS:
                 meta[field] = _read_text(tags, field)
-            meta["djtags"] = _read_dj(tags)
+            meta["djtags"], meta["old_comment"] = _read_dj(tags), _old_comment(tags)
             meta["year"] = meta["year"][:4]
             meta["track"] = meta["track"].split("/")[0]
             meta["disc"] = meta["disc"].split("/")[0]

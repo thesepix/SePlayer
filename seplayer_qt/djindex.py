@@ -145,16 +145,16 @@ class DjIndex(QObject):
         self.entries = {**(entries or {}), **self._written}  # inzwischen Geändertes ist neuer
         self.changed.emit(True)
 
-    def set(self, path, text):
+    def set(self, path, text, comment):
         """Nach dem Schreiben einer Datei."""
         path = os.path.normpath(path)
         try:
             st = os.stat(path)
         except OSError:
             return
-        entry = (st.st_mtime_ns, st.st_size, text, self.entries.get(path, (0, 0, "", ""))[3])
+        entry = (st.st_mtime_ns, st.st_size, text, comment)
         self.entries[path] = self._written[path] = entry
-        if self.ready:  # sonst kennt die Datenbank den alten Kommentar noch nicht: die Datei wird ohnehin gelesen
+        if self.ready:  # sonst schreibt gerade das Einlesen in die Datenbank
             try:
                 db = _connect()
                 try:
@@ -166,14 +166,18 @@ class DjIndex(QObject):
                 pass
         self.changed.emit(False)
 
+    def _texts(self):
+        return {djtags.effective(e[2], e[3]) for e in self.entries.values()}
+
     def paths(self, want):
-        return sorted((p for p, e in self.entries.items() if e[2] and djtags.chosen(djtags.split(e[2]), want)),
+        fits = {text for text in self._texts() if djtags.chosen(djtags.split(text), want)}
+        return sorted((p for p, e in self.entries.items() if djtags.effective(e[2], e[3]) in fits),
                       key=str.casefold)
 
     def known(self):
         """Alle vergebenen Tags ohne die einzelnen Mixe."""
         out = {}
-        for text in {e[2] for e in self.entries.values() if e[2]}:
+        for text in self._texts():
             for tag in djtags.split(text):
                 if tag.count("/") < 2:
                     out.setdefault(tag.casefold(), tag)
@@ -182,7 +186,7 @@ class DjIndex(QObject):
     def mixes(self, group):
         """Namen der Mixe einer Gruppe, „Rundown 2“ vor „Rundown 10“."""
         start = group + "/Mixed/"
-        names = {tag[len(start):] for text in {e[2] for e in self.entries.values() if e[2]}
+        names = {tag[len(start):] for text in self._texts()
                  for tag in djtags.split(text) if tag.startswith(start)}
         return sorted(names, key=lambda n: [(0, int(x), "") if x.isdigit() else (1, 0, x.casefold())
                                             for x in re.split(r"(\d+)", n) if x])

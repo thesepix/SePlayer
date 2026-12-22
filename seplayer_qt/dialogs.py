@@ -196,6 +196,8 @@ class PropertiesDialog(QDialog):
                         ok_rating = taglib.write_rating(t["path"], stars)
             if fields and ok_fields:
                 t.update(fields)
+                if "comment" in fields:
+                    t["old_comment"] = fields["comment"]
             if rate and ok_rating:
                 t["rating"] = stars
                 if self.on_rated:

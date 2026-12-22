@@ -28,7 +28,7 @@ COLUMNS = [
     ("size", "Größe", 80),
     ("filename", "Datei", 220),
     ("path", "Pfad", 320),
-    ("dj", "DJ", 120),
+    ("dj", "DJ", 155),
 ]
 COLUMN_IDS = [c[0] for c in COLUMNS]
 RATING_COL = COLUMN_IDS.index("rating")
@@ -59,7 +59,7 @@ def _display(track, col):
     if col == "rating":
         return ""  # zeichnet der Delegate
     if col == "dj":
-        return djtags.short(track.get("djtags"), compact=True)
+        return djtags.short(djtags.of(track), compact=True)
     if col == "title":
         return str(track.get("title") or track.get("filename") or "")
     return str(track.get(EDITABLE.get(col, col)) or "")
@@ -129,7 +129,10 @@ class TrackModel(QAbstractTableModel):
             return int(track.get("rating") or 0) if col == "rating" else str(track.get(EDITABLE.get(col, col)) or "")
         if role == Qt.ToolTipRole:
             if col == "dj":
-                return djtags.short(track.get("djtags")) or "Klicken, um DJ-Tags zu setzen"
+                text = djtags.short(djtags.of(track))
+                if text and not track.get("djtags"):
+                    text += "\n(aus dem alten Kommentar)"
+                return text or "Klicken, um DJ-Tags zu setzen"
             return track.get("path") if col in ("path", "filename") else _display(track, col) or None
         return None
 
@@ -187,6 +190,10 @@ class TrackModel(QAbstractTableModel):
         if ok:
             for key, value in fields.items():
                 track[key] = value.split("/")[0] if key in ("track", "disc") else value
+            if "comment" in fields:  # daraus kommen die DJ-Tags, solange die Datei keine eigenen hat
+                track["old_comment"] = fields["comment"]
+                if self.on_dj:
+                    self.on_dj(track)
             self.refresh_track(track)
         else:
             self.write_failed.emit(track["path"], str(taglib.last_error or "unbekannter Fehler"))
