@@ -1,6 +1,6 @@
-"""Cover als Kacheln für Alben und Künstler. Der Knopf auf dem Cover spielt das Album, ohne die Ansicht zu
-verlassen; Doppelklick oder Enter öffnet und spielt es. Künstler (rund) öffnet schon ein einfacher Klick.
-Das Herz oben rechts merkt Album oder Künstler; leer erscheint es nur unter der Maus."""
+"""Cover als Kacheln für Alben und Künstler. Ein Klick (oder Enter) öffnet die Seite dazu, der Knopf auf dem
+Cover spielt das Album, ohne die Ansicht zu verlassen. Künstler sind rund. Das Herz oben rechts merkt Album oder
+Künstler; leer erscheint es nur unter der Maus."""
 import os
 
 from PySide6.QtCore import QObject, QRect, QRectF, QRunnable, QSize, Qt, QThreadPool, Signal
@@ -136,7 +136,7 @@ class _Delegate(QStyledItemDelegate):
 
 
 class AlbumView(QListWidget):
-    play = Signal(object)       # gonic.Album: öffnen und spielen
+    opened = Signal(object)     # Kachel angeklickt
     play_here = Signal(object)  # Knopf auf dem Cover: spielen/pausieren, Ansicht bleibt
     love = Signal(object)       # Herz auf dem Cover
     menu = Signal(object, object)  # Rechtsklick: Kachel, Bildschirmposition
@@ -163,7 +163,6 @@ class AlbumView(QListWidget):
         self.setAccessibleName("Lieblingsalben")
         self.setContextMenuPolicy(Qt.CustomContextMenu)
         self.customContextMenuRequested.connect(self._ask_menu)
-        self.itemDoubleClicked.connect(lambda item: self.play.emit(item.data(ALBUM)))
 
     def _ask_menu(self, pos):
         album = self.album_at(pos)
@@ -262,7 +261,7 @@ class AlbumView(QListWidget):
         if event.modifiers() & ~Qt.KeypadModifier == Qt.NoModifier:
             if key in (Qt.Key_Return, Qt.Key_Enter):
                 if self.current():
-                    self.play.emit(self.current())
+                    self.opened.emit(self.current())
                 return
             if key == Qt.Key_Space:
                 self.toggle_play.emit()
@@ -318,24 +317,17 @@ class AlbumView(QListWidget):
         else:
             super().mouseReleaseEvent(event)
             if tile >= 0 and tile == self.indexAt(event.position().toPoint()).row():
-                album = self.item(tile).data(ALBUM)
-                if isinstance(album, ArtistTile):
-                    self.play.emit(album)
+                self.opened.emit(self.item(tile).data(ALBUM))
 
     def mouseDoubleClickEvent(self, event):
-        index = self.indexAt(event.position().toPoint())
-        if index.isValid() and isinstance(index.data(ALBUM), ArtistTile):
-            return  # der erste Klick hat ihn schon geöffnet
-        if self._button_at(event.position()) < 0 and self._heart_at(event.position()) < 0:  # auf dem Knopf gilt schon der erste Klick
-            super().mouseDoubleClickEvent(event)
+        """Der erste Klick hat schon alles getan."""
 
     def mouseMoveEvent(self, event):
         if self._pressed < 0:
             super().mouseMoveEvent(event)
         on, heart = self._button_at(event.position()), self._heart_at(event.position())
         index = self.indexAt(event.position().toPoint())
-        artist = index.isValid() and isinstance(index.data(ALBUM), ArtistTile)
-        self.viewport().setCursor(Qt.PointingHandCursor if on >= 0 or heart >= 0 or artist else Qt.ArrowCursor)
+        self.viewport().setCursor(Qt.PointingHandCursor if index.isValid() else Qt.ArrowCursor)
         if (on, heart) != (self.on_button, self.on_heart):
             self.on_button, self.on_heart = on, heart
             self.viewport().update()

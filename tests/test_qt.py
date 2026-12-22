@@ -829,15 +829,112 @@ class TestHome(QtCase):
                  for i in range(self.win.home.rediscover.row.count())}
         self.assertEqual(found, {self.path(n) for n in ("Aaron", "AK1200")} | {self.path("Music", n) for n in ("Album1", "Album2")})
 
-    def test_double_click_on_cover_opens_and_plays(self):
+    def test_click_on_cover_opens_album_page(self):
         self.open(favorites=[self.base])
         row = self.win.home.rediscover.row
         self.wait(lambda: row.count() > 0, msg="Wiederentdecken")
         album = row.item(0).data(Qt.UserRole + 1)
-        row.play.emit(album)
-        self.wait(lambda: self.playing() is not None, msg="Abspielen")
-        self.assertEqual(os.path.dirname(self.playing()), album.path)
-        self.assertIs(self.win.pages.currentWidget(), self.win.library)
+        QTest.mouseClick(row.viewport(), Qt.LeftButton, pos=row.visualRect(row.model().index(0, 0)).center())
+        self.loaded()
+        self.assertIsNone(self.playing())  # öffnen heißt nicht abspielen
+        self.assertTrue(self.win.library.album.isVisible())
+        self.assertEqual((self.win._folder, self.win.model.rowCount()), (album.path, 2))
+        page = self.win.library
+        self.assertTrue(page.testAttribute(Qt.WA_TransparentForMouseEvents))  # zweiter Klick eines Doppelklicks
+        self.wait(lambda: not page.testAttribute(Qt.WA_TransparentForMouseEvents))
+
+
+class TestAlbumPage(QtCase):
+    def setUp(self):
+        super().setUp()
+        self.album = self.path("Music", "[1999] Töne")
+        for cd in ("CD1", "CD2", "CD10"):
+            shutil.copytree(self.path("Aaron"), os.path.join(self.album, cd))
+        gonic.save_config({"enabled": False, "music_dir": self.base})
+
+    def show(self, *parts):
+        self.win.show_album(self.path(*parts))
+        self.loaded()
+        self.settle()
+        return self.win.library.album
+
+    def test_head_order_and_artist_link(self):
+        self.open()
+        self.wait(lambda: self.win.collection.ready)
+        head = self.show("Music", "[1999] Töne")
+        self.assertEqual((head.name.text(), head.artist.text()), ("Töne", "Music"))
+        self.assertIn("1999  ·  6 Titel", head.info.text())
+        self.assertFalse(self.win.library.folders.isVisible())
+        order = [os.path.relpath(t["path"], self.album).split(os.sep) for t in self.win._visible_tracks()]
+        self.assertEqual([o[0] for o in order], ["CD1", "CD1", "CD2", "CD2", "CD10", "CD10"])
+        head.artist.click()
+        self.assertIs(self.win.pages.currentWidget(), self.win.artist)
+        self.win.go_back()
+        self.loaded()
+        self.assertTrue(head.isVisible())
+
+    def test_album_without_artist_folder_shows_artist_of_the_tags(self):
+        self.open()
+        head = self.show("Aaron")
+        self.assertEqual((head.artist.text(), head.artist.isEnabled()), ("Band", False))
+
+    def test_play_pause_shuffle_and_rest_of_album(self):
+        self.open()
+        head = self.show("Aaron")
+        head.play.click()
+        self.wait(self.playing)
+        self.assertEqual(self.playing(), self.path("Aaron", "01 - Alpha.wav"))
+        self.wait(lambda: head.play.name == "pause")
+        head.play.click()
+        self.wait(lambda: head.play.name == "play")
+        with mock.patch.object(window.random, "sample", side_effect=lambda tracks, n: tracks[::-1]):
+            head.shuffle.click()
+        self.wait(lambda: self.playing() == self.path("Aaron", "02 - Beta.wav"))
+        self.assertEqual(len(self.win.player.queue), 2)
+        self.win.play_row(1)
+        self.assertEqual(self.win.player.index, 1)
+        self.show("AK1200")
+        self.assertEqual(head.play.name, "play")  # hier läuft gerade ein anderes Album
+
+    def test_library_keeps_own_sorting(self):
+        self.open("Aaron")
+        self.table.sortByColumn(TITLE_COL, Qt.DescendingOrder)
+        head = self.show("Aaron")
+        self.assertEqual([t["title"] for t in self.win._visible_tracks()], ["Alpha", "Beta"])
+        head.folder.click()
+        self.assertTrue(self.win.library.folders.isVisible())
+        self.assertFalse(head.isVisible())
+        self.assertEqual(self.current(), "Aaron")
+        self.assertEqual([t["title"] for t in self.win._visible_tracks()], ["Beta", "Alpha"])
+        self.win.go_back()
+        self.loaded()
+        self.assertTrue(head.isVisible())
+        self.win.close()
+        self.open()
+        self.loaded()
+        self.win._show_library()
+        self.assertEqual([t["title"] for t in self.win._visible_tracks()], ["Beta", "Alpha"])
+
+    def test_backspace_leads_back_and_heart_marks(self):
+        self.open()
+        self.win.show_home()
+        head = self.show("Aaron")
+        self.assertTrue(self.table.hasFocus())
+        head.heart.click()
+        self.assertTrue(head.heart.active)
+        self.assertEqual(self.win.favorites, [self.path("Aaron")])
+        self.key(Qt.Key_Backspace, self.table)
+        self.assertIs(self.win.pages.currentWidget(), self.win.home)
+
+    def test_new_file_keeps_album_order(self):
+        with mock.patch.multiple(watch.FolderWatch, EVERY_MS=60, SOON_MS=30):
+            self.open()
+            self.show("Aaron")
+            self.settle(300)
+            new = self.path("Aaron", "00 - Zugabe.wav")
+            shutil.copy(self.path("AK1200", "01 - Alpha.wav"), new)
+            taglib.write_metadata(new, {"title": "Zugabe", "track": "3"})
+            self.wait(lambda: [t["title"] for t in self.win._visible_tracks()] == ["Alpha", "Beta", "Zugabe"])
 
 
 class TestSearch(QtCase):
@@ -890,9 +987,10 @@ class TestSearch(QtCase):
         self.open()
         self.find("größte")
         row = self.win.results.albums.row
-        row.play.emit(row.item(0).data(albums.ALBUM))
-        self.wait(self.playing)
+        row.opened.emit(row.item(0).data(albums.ALBUM))
         self.loaded()
+        self.win.library.album.play.click()
+        self.wait(self.playing)
         self.assertEqual(self.win.model.rowCount(), 4)
         self.assertEqual(row.playing_path, self.path("Music", "[1999] Größte Töne"))
 
@@ -1224,10 +1322,12 @@ class TestGonic(QtCase):
         self.win.albums.setCurrentRow(0)
         self.win.albums.take_focus()
         self.key(Qt.Key_Return, self.win.albums)
+        self.loaded()
+        self.key(Qt.Key_Return, self.table)  # Enter öffnet, noch einmal Enter spielt
         self.wait(self.playing)
         self.assertEqual(self.playing(), self.path("AK1200", "01 - Alpha.wav"))
         self.assertTrue(self.table.isVisible())
-        self.assertEqual(self.current(), "AK1200")
+        self.assertTrue(self.win.library.album.heart.active)
         self.win.btn_love.click()  # Herz in der Player-Leiste
         self.wait(lambda: len(self.server.stars) == 1)
         self.wait(lambda: not self.win.btn_love.active)

@@ -1,6 +1,7 @@
 """Titelliste als Qt-Modell: Spalten, Sortierung, Live-Filter, Laden im Hintergrund."""
 import contextlib
 import os
+import re
 from concurrent.futures import ThreadPoolExecutor
 
 from PySide6.QtCore import (QAbstractTableModel, QModelIndex, QObject, QRunnable,
@@ -70,8 +71,11 @@ def _sort_key(track, col):
 
 
 def album_order(tracks):
-    """Titel eines Albums so, wie sie auf der Platte sind: Disc, Nummer, Titel."""
-    return sorted(tracks, key=lambda t: (_sort_key(t, "disc")[:5], _sort_key(t, "nr")))
+    """Titel eines Albums so, wie sie auf der Platte sind: CD-Ordner, Disc, Nummer, Titel."""
+    def folder(track):  # „CD10“ nach „CD2“; ohne Disc-Tags trennt nur der Ordner die CDs
+        name = os.path.dirname(track.get("path") or "").casefold()
+        return [(0, int(x), "") if x.isdigit() else (1, 0, x) for x in re.split(r"(\d+)", name) if x]
+    return sorted(tracks, key=lambda t: (folder(t), _sort_key(t, "disc")[:5], _sort_key(t, "nr")))
 
 
 def _norm(path):

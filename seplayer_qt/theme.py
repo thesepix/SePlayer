@@ -62,6 +62,8 @@ ICONS = {
                     ' 2.5 2.5 5-5 1.5 1.5z"/>'),
     "playlist_add": (False, '<path d="M4 6.5h16M4 11.5h10M4 16.5h7M17.5 13v7M14 16.5h7"/>'),
     "playlist": (False, '<path d="M4 6.5h16M4 11.5h9M4 16.5h9"/><path d="M16.5 12v7l4.5-3.5z"/>'),
+    "shuffle": (False, '<path d="M4 7h3.5c5 0 5 10 10 10H20M4 17h3.5c1.6 0 2.7-1 3.5-2.3M13.6 9.2C14.500 7.900'
+                       ' 15.700 7 17.500 7H20M17.500 4.300L20.200 7l-2.700 2.700M17.500 14.300l2.700 2.700-2.700 2.700"/>'),
     "back": (False, '<path d="M19 12H6M11.5 6L5.5 12l6 6"/>'),
     "note": (False, '<circle cx="8" cy="17" r="2.5"/><circle cx="17" cy="15" r="2.5"/><path d="M10.5 17V6l9-2v11"/>'),
 }
@@ -132,6 +134,10 @@ QPushButton#tab {{ background: transparent; border: 0; border-radius: 13px; padd
     color: {c['dim']}; }}
 QPushButton#tab:hover {{ background: {c['hover']}; color: {c['fg']}; }}
 QPushButton#tab:checked {{ background: {c['sel_idle']}; color: {c['fg']}; }}
+QLabel#albumtitle {{ font-size: 26px; font-weight: 700; }}
+QPushButton#artistlink {{ background: transparent; border: 0; padding: 0; text-align: left; font-size: 15px;
+    font-weight: 600; color: {c['fg']}; }}
+QPushButton#artistlink:hover:enabled {{ text-decoration: underline; }}
 QLabel#pagetitle {{ font-size: 22px; font-weight: 700; }}
 #pagehead {{ background: {c['bg']}; }}
 QListWidget#titles {{ background: {c['bg']}; border: 0; border-radius: 0; padding: 0 12px; }}

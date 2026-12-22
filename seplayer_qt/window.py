@@ -5,6 +5,7 @@ import base64
 import ctypes
 import json
 import os
+import random
 import subprocess
 import sys
 from ctypes import wintypes
@@ -132,6 +133,7 @@ class MainWindow(QMainWindow):
         self._length = 0          # Gesamtdauer der angezeigten Titel
         self._cover_path = None
         self._mini_restore = None
+        self._album = False  # zeigt die Liste gerade die Albumseite?
         self._here, self._trail = None, []  # gezeigte Seite und der Weg dorthin (Zurück)
         self.favorites = []  # Ordner mit Herz, die nur SePlayer kennt
 
@@ -426,6 +428,12 @@ class MainWindow(QMainWindow):
         self.library.letters.jump.connect(self._jump_letter)
         self.library.heart.clicked.connect(self._love_shown)
         self.artist.heart.clicked.connect(self._love_shown)
+        head = self.library.album
+        head.heart.clicked.connect(self._love_shown)
+        head.play.clicked.connect(self._play_shown_album)
+        head.shuffle.clicked.connect(self._shuffle_shown_album)
+        head.artist.clicked.connect(self._open_album_artist)
+        head.folder.clicked.connect(self._show_library)
         self.artist.folder.clicked.connect(lambda: self.goto_folder(self.artist.path))
         self.btn_love.clicked.connect(self._love_playing)
         self.lists.folded.connect(lambda closed: self.state.update(playlists_closed=closed))
@@ -437,7 +445,7 @@ class MainWindow(QMainWindow):
         self.player.state_changed.connect(lambda _playing: self._mark_album())
         for view in self._tile_views():
             view.loved = self.is_loved
-            view.play.connect(self._play_album)
+            view.opened.connect(self._open_tile)
             view.play_here.connect(self._play_album_here)
             view.love.connect(self._love_tile)
             view.menu.connect(self._album_menu)
@@ -451,7 +459,7 @@ class MainWindow(QMainWindow):
         self.home.loved.link.clicked.connect(lambda: self.show_saved("albums"))
         self.table.play_row.connect(self.play_row)
         self.table.rate_clicked.connect(self._rate_row)
-        self.table.focus_tree.connect(lambda: self._last_nav.setFocus())
+        self.table.focus_tree.connect(self._leave_table)
         self.table.toggle_play.connect(self.toggle_play)
         self.table.customContextMenuRequested.connect(self._table_menu)
         self.table.horizontalHeader().customContextMenuRequested.connect(self._header_menu)
@@ -522,7 +530,7 @@ class MainWindow(QMainWindow):
         if not (isinstance(folder, str) and os.path.isdir(folder)):
             folder = os.path.dirname(track) if track else None
         if folder:
-            self.show_folder(folder, then=(lambda _t: self._resume(track)) if track else None)
+            self.show_folder(folder, bool(cd_folders(folder)), then=(lambda _t: self._resume(track)) if track else None)
             self.tree.select_path(folder)
         else:
             self._update_view()
@@ -560,12 +568,22 @@ class MainWindow(QMainWindow):
         self._folder, self._recursive = path, recursive
         self._load([path], recursive, then)
 
-    def _load(self, paths, recursive, then, playlist=None):
+    def show_album(self, path, then=None):
+        """Albumseite: Titel in der Reihenfolge des Albums, CD1/CD2 zusammen."""
+        self.search.clear()
+        self.lists.selectionModel().clearSelection()
+        if not (self._album and self._folder and same_path(self._folder, path)):
+            self.model.set_tracks([])  # sonst stünden kurz fremde Titel unter dem Album
+            self.library.album.show_album(path)
+        self._folder, self._recursive = path, bool(cd_folders(path))
+        self._load([path], self._recursive, then or (lambda _tracks: self.table.take_focus()), album=True)
+
+    def _load(self, paths, recursive, then, playlist=None, album=False):
         """Ordner laden oder, mit `playlist`, deren Dateien in ihrer Reihenfolge."""
         self._want += 1
-        self._playlist = playlist
+        self._playlist, self._album = playlist, album
         self.pages.setCurrentWidget(self.library)
-        self.library.folders.setVisible(playlist is None)
+        self.library.set_mode(album, playlist is None and not album)
         if self._loader:
             self._loader.cancelled = True
         self.tree.forget_pending()
@@ -583,8 +601,8 @@ class MainWindow(QMainWindow):
         if self._fresh:
             self._fresh = False
             self.model.playing_path = self.player.current["path"] if self.player.current else None
-            self._set_playlist_order(self._playlist is not None)
-            self.model.set_tracks(tracks)
+            self._set_playlist_order(self._playlist is not None or self._album)
+            self.model.set_tracks(album_order(tracks) if self._album else tracks)
             self.table.scrollToTop()
         else:
             self.model.append_tracks(tracks)
@@ -835,6 +853,7 @@ class MainWindow(QMainWindow):
         self.btn_love.set_loved(bool(track) and self.is_loved(album_folder(os.path.dirname(track["path"]))), "Album")
         self.library.heart.setVisible(bool(self._folder))
         self.library.heart.set_loved(self.is_loved(self._folder), "Ordner")
+        self.library.album.heart.set_loved(self.is_loved(self._folder), "Album")
         self.artist.heart.set_loved(self.is_loved(path), "Künstler")
         for view in [self.tree, *self._tile_views()]:
             view.viewport().update()
@@ -955,6 +974,8 @@ class MainWindow(QMainWindow):
             return "search", self.find.text()
         if self._playlist:
             return "playlist", self._playlist.id
+        if self._album:
+            return "album", self._folder
         return ("folder", self._folder, self._recursive) if self._folder else None
 
     def _note_place(self):
@@ -982,6 +1003,8 @@ class MainWindow(QMainWindow):
             self._show_results()
         elif kind == "playlist":
             self.show_playlist(rest[0])
+        elif kind == "album":
+            self.show_album(rest[0])
         elif self._folder and same_path(self._folder, rest[0]) and self._recursive == rest[1]:
             self._show_library()
         else:
@@ -1004,7 +1027,11 @@ class MainWindow(QMainWindow):
     def _show_library(self):
         """Zum offenen Ordner; aus einer Playlist zurück zum zuletzt offenen."""
         self.pages.setCurrentWidget(self.library)
-        self.library.folders.show()
+        self.library.set_mode(False, True)
+        if self._album:  # von der Albumseite: derselbe Ordner, jetzt mit Baum und gewohnter Sortierung
+            self._album = False
+            self._set_playlist_order(False)
+            self.tree.select_path(self._folder)
         if not self._folder:
             folder = self.state.get("last_folder")
             if self._playlist or not (isinstance(folder, str) and os.path.isdir(folder)):
@@ -1028,17 +1055,25 @@ class MainWindow(QMainWindow):
             self._loader.cancelled = True
             self._loader = None
         self._then = self._growing_queue = self._playlist = self._folder = None
-        self._recursive = False
+        self._recursive = self._album = False
         self.tree.forget_pending()
         self.lists.forget_pending()
         self.watch.pause()
         self._set_playlist_order(False)
         self.model.set_tracks([])
-        self.library.folders.show()
+        self.library.set_mode(False, True)
         self.pages.setCurrentWidget(self.library)
 
-    def _play_album(self, album):
-        """Kachel geöffnet: Künstler zeigen, Album öffnen und spielen."""
+    def _open_tile(self, album):
+        """Kachel angeklickt: Seite des Künstlers oder Albums zeigen."""
+        self._open_album(album)
+        # Der zweite Klick eines Doppelklicks träfe sonst, was auf der neuen Seite an dieser Stelle liegt
+        page = self.pages.currentWidget()
+        page.setAttribute(Qt.WA_TransparentForMouseEvents, True)
+        QTimer.singleShot(self.app.doubleClickInterval(), page,
+                          lambda: page.setAttribute(Qt.WA_TransparentForMouseEvents, False))
+
+    def _open_album(self, album):
         if not album.path:
             if isinstance(album, ArtistTile):  # kein eigener Ordner: vielleicht auf Samplern
                 self.find.setText(album.name)
@@ -1052,9 +1087,51 @@ class MainWindow(QMainWindow):
             else:
                 self.show_artist(album.path)
             return
-        self.search.clear()
-        self.show_folder(album.path, bool(cd_folders(album.path)), then=self._play_loaded)
-        self.tree.select_path(album.path)
+        self.show_album(album.path)
+
+    def _album_plays(self):
+        """Gehört der laufende Titel zum Album auf der Albumseite?"""
+        cur = self.player.current
+        return bool(cur and self._album and same_path(album_folder(os.path.dirname(cur["path"])), self._folder))
+
+    def _play_shown_album(self):
+        if self._album_plays():
+            self.player.toggle()
+        else:
+            self.play_row(0)
+
+    def _shuffle_shown_album(self):
+        tracks = self._visible_tracks()
+        if tracks:
+            self.player.play_queue(random.sample(tracks, len(tracks)), 0)
+            self.player.user_played.emit()
+
+    def _album_artist(self, path):
+        """(Name, Ordner) über dem Album: der Künstler, sonst der Ordner darüber. Ordner None: kein Ziel."""
+        inside = os.path.normcase(path)
+        for _name, artist in self.collection.index.artists:
+            if inside.startswith(os.path.normcase(artist.path) + os.sep):
+                return artist.name, artist.path
+        parent, root = os.path.dirname(path), gonic.load_config().get("music_dir")
+        if parent != path and not (root and same_path(parent, root)):
+            return display_name(parent), parent
+        names = {t.get("artist") for t in self.model.tracks}
+        return (names.pop() or "" if len(names) == 1 else ""), None
+
+    def _open_album_artist(self):
+        path = self._album_artist(self._folder)[1]
+        if path and any(same_path(path, a.path) for _n, a in self.collection.index.artists):
+            self.show_artist(path)
+        elif path:
+            self.goto_folder(path)
+
+    def _leave_table(self):
+        """← oder Rücktaste in der Liste: zum Baum, von der Albumseite zurück."""
+        if self._album:
+            self.go_back()
+            self._focus_main()
+        else:
+            self._last_nav.setFocus()
 
     def _play_album_here(self, album):
         """Album spielen oder anhalten, ohne die Cover-Ansicht zu verlassen."""
@@ -1082,6 +1159,9 @@ class MainWindow(QMainWindow):
         folder = album_folder(os.path.dirname(track["path"])) if track else None
         for view in self._tile_views():
             view.set_playing(folder, self.player.is_playing())
+        on = self._album_plays() and self.player.is_playing()
+        self.library.album.play.set_icon("pause" if on else "play")
+        self.library.album.play.set_tip("Pause" if on else "Album abspielen")
 
     def _album_menu(self, album, pos):
         m = QMenu(self)
@@ -1090,7 +1170,10 @@ class MainWindow(QMainWindow):
         loved = self.is_loved(album.path) if album.path else True
         entries = [("Nicht mehr merken" if loved else "Merken (Herz)", lambda: self._love_tile(album))]
         if album.path:
-            entries += [("Öffnen" if artist else "Abspielen", lambda: self._play_album(album)),
+            entries += [("Öffnen", lambda: self._open_album(album))]
+            if not artist:
+                entries.append(("Abspielen", lambda: self._play_album_here(album)))
+            entries += [
                         ("Im Dateimanager öffnen", lambda: reveal(album.path)),
                         ("In der Bibliothek zeigen", lambda: self.goto_folder(album.path))]
             if self.link.sync:
@@ -1255,13 +1338,16 @@ class MainWindow(QMainWindow):
                 changed.append(known[path])
             else:
                 known[path] = track
-        if [t["path"] for t in self.model.tracks] != files:
+        order = [known[f] for f in files if f in known]
+        if self._album:
+            order = album_order(order)
+        if [t["path"] for t in self.model.tracks] != [t["path"] for t in order]:
             table = self.table
             selected = [t["path"] for t in self.selected_tracks()]
             current, scroll = table.currentIndex(), table.verticalScrollBar().value()
             column = max(0, current.column())
             current = self._track_at(current.row())["path"] if current.isValid() else None
-            self.model.set_tracks([known[f] for f in files if f in known])
+            self.model.set_tracks(order)
             table.select_paths(selected, current, column)
             table.verticalScrollBar().setValue(scroll)
         for track in changed:
@@ -1285,17 +1371,14 @@ class MainWindow(QMainWindow):
         self.tree.select_path(path)
 
     def goto_track(self, path):
-        """Titel in seinem Ordner abspielen (Suchergebnis)."""
-        folder = os.path.dirname(path)
-        self.search.clear()
+        """Titel in seinem Album abspielen (Suchergebnis)."""
 
         def play(_tracks):
             row = self.proxy.row_of_path(path)
             if row >= 0:
                 self.table.select_only(row)
                 self.play_row(row)
-        self.show_folder(folder, then=play)
-        self.tree.select_path(folder)
+        self.show_album(album_folder(os.path.dirname(path)), then=play)
 
     def _play_folder(self, path, recursive):
         """Enter im Baum: abspielen und in die Liste wechseln; ohne eigene Titel eine Ebene hinein."""
@@ -1335,7 +1418,10 @@ class MainWindow(QMainWindow):
         self.link.refresh_lists(now=True)
 
     def _reload(self):
-        if self._folder:
+        if self._album:
+            self.library.album.load_cover()
+            self.show_album(self._folder)
+        elif self._folder:
             self.show_folder(self._folder, self._recursive)
         elif self._playlist:
             self.show_playlist(self._playlist.id)
@@ -1521,7 +1607,7 @@ class MainWindow(QMainWindow):
     def _focus_search(self):
         if self._mini_restore is not None:
             self._toggle_mini()
-        if self.pages.currentWidget() is not self.library:
+        if self.pages.currentWidget() is not self.library or self._album:
             self._open_search()
             return
         self.search.setFocus()
@@ -1559,12 +1645,17 @@ class MainWindow(QMainWindow):
         self.top.collect_btn.setVisible(self.link.sync is not None and self._mini_restore is None)
         page = self.pages.currentWidget()
         self.nav.set_page({self.home: "start", self.results: "search", self.saved: "saved"}.get(
-            page, None if self._playlist and page is self.library else "library" if page is self.library else None))
+            page, None if (self._playlist or self._album) and page is self.library else "library" if page is self.library else None))
         self.library.title.setText(self._playlist.name if self._playlist else
                                    display_name(self._folder) if self._folder else "")
         self._note_place()
         self._update_love()
         self._length = sum(t.get("duration") or 0 for t in self._visible_tracks()) if not self._loader else 0
+        if self._album:
+            name, target = self._album_artist(self._folder)
+            self.library.album.set_text(name, target is not None, self.model.rowCount(),
+                                        format_time(self._length) if self._length else "")
+            self._mark_album()
         self._update_foot()
 
     def _path_parts(self):
@@ -1585,7 +1676,7 @@ class MainWindow(QMainWindow):
             if parent == path:
                 break
             path = parent
-        return parts + [("Alle", self._folder)] if self._recursive else parts
+        return parts + [("Alle", self._folder)] if self._recursive and not self._album else parts
 
     def _update_foot(self):
         if self._foot_timer.isActive():
@@ -1594,7 +1685,7 @@ class MainWindow(QMainWindow):
             self.foot.setText(self._progress)
             return
         if self._home_shown():
-            self.foot.setText("Doppelklick auf ein Cover öffnet und spielt das Album, der Knopf darauf spielt es hier")
+            self.foot.setText("Klick auf ein Cover öffnet das Album, der Knopf darauf spielt es sofort")
             return
         page = self.pages.currentWidget()
         if page is not self.library:
@@ -1632,6 +1723,8 @@ class MainWindow(QMainWindow):
     def _cover_changed(self):
         self._cover_path = None
         self._update_cover()
+        if self._album:
+            self.library.album.load_cover()
 
     # ---------- Player ----------
     def _show_current(self, track):
@@ -1872,6 +1965,7 @@ class MainWindow(QMainWindow):
         self._save_timer.stop()
         self.watch.stop()
         self.home.stop()
+        self.library.album.stop()
         self.collection.stop()
         for view in self._tile_views():
             view.stop()
