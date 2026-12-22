@@ -1,14 +1,15 @@
 # SePlayer fürs Handy
 
 Kleine Android-App (Kotlin, Compose, Media3) für denselben Musikserver wie SePlayer am PC (gonic, Subsonic-API).
-Stand 0.1: Start, Suche, Bibliothek, Gemerkt, Albumseite, Player, Sterne, Herzen, Offline-Musik. DJ-Tags und Mix-Plan
-fehlen noch.
+Stand 0.2: Start, Suche, Bibliothek, DJ (Tags und Mix-Plan), Gemerkt, Albumseite, Künstler, Player, Sterne, Herzen,
+Offline-Musik.
 
 - `Server.kt` Aufrufe und Anmeldung (gespeichert werden nur Salt und Token)
 - `Lib.kt` der ganze Bestand: bekannte Alben, Sterne, Herzen und was der Server noch erfahren muss
 - `Offline.kt` lädt im WLAN gewählte Alben und Neues, das noch zu bewerten ist; räumt fertig Bewertetes weg
 - `Player.kt` Wiedergabe im Hintergrund, Gehörtes, Stelle für „Weiterhören“
-- `Parts.kt`, `MainActivity.kt` Oberfläche
+- `Lists.kt` Playlists: je DJ-Tag eine (Gegenstück am PC: `seplayer/djlists.py`), alle übrigen sind Mix-Pläne
+- `Parts.kt`, `MainActivity.kt`, `DjView.kt` Oberfläche
 
 Regeln: Ein Album spielt nur sich selbst und hört dann auf. Es gibt genau ein „Weiterhören“. Änderungen gelten sofort
 und werden nachgereicht, sobald der Server erreichbar ist. Titel werden unverändert übertragen (`format=raw`).

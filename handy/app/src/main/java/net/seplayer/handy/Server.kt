@@ -57,6 +57,19 @@ data class Album(
 
 data class Folder(val id: String, val name: String)
 
+data class Artist(val id: String, val name: String, val albums: Int)
+
+data class Found(val artists: List<Artist>, val albums: List<Album>, val songs: List<Song>)
+
+data class ListInfo(val id: String, val name: String, val owner: String, val state: String) {
+    fun mine(server: Server) = owner.isEmpty() || owner.equals(server.login.user, true)
+
+    companion object {
+        fun of(j: JSONObject) = ListInfo(j.getString("id"), j.optString("name"), j.optString("owner"),
+            "${j.optString("changed")} ${j.optInt("songCount")}")
+    }
+}
+
 /** Ein Ordner der Bibliothek: Unterordner und ob direkt darin Titel liegen. */
 data class Listing(val folders: List<Folder>, val hasSongs: Boolean)
 
@@ -135,10 +148,21 @@ class Server(val login: Login, private val timeout: Int = 15_000) {
     fun hearts() = (call("getStarred2").optJSONObject("starred2") ?: JSONObject()).objects("album")
         .sortedByDescending { it.optString("starred") }.map(Album::of)
 
-    fun search(text: String): Pair<List<Album>, List<Song>> {
-        val found = call("search3", "query" to text, "artistCount" to "0", "albumCount" to "40", "songCount" to "40")
+    fun search(text: String): Found {
+        val found = call("search3", "query" to text, "artistCount" to "20", "albumCount" to "40", "songCount" to "40")
             .optJSONObject("searchResult3") ?: JSONObject()
-        return found.objects("album").map(Album::of) to found.objects("song").map(Song::of)
+        return Found(found.objects("artist").map { Artist(it.getString("id"), it.optString("name"), it.optInt("albumCount")) },
+            found.objects("album").map(Album::of), found.objects("song").map(Song::of))
+    }
+
+    fun artist(id: String) = call("getArtist", "id" to id).getJSONObject("artist").objects("album").map(Album::of)
+
+    fun playlists() = (call("getPlaylists").optJSONObject("playlists") ?: JSONObject()).objects("playlist").map(ListInfo::of)
+
+    /** Zustand und Titel; was der Server nicht mehr findet, fehlt. */
+    fun playlist(id: String): Pair<String, List<Song>> {
+        val p = call("getPlaylist", "id" to id).getJSONObject("playlist")
+        return ListInfo.of(p).state to p.objects("entry").map(Song::of)
     }
 
     fun queue(): ServerQueue? {

@@ -41,7 +41,8 @@ object Offline {
 
     /** Was auf dem Handy liegen soll, das Wichtigste zuerst. */
     fun wanted(): List<Song> {
-        val chosen = Lib.pinned.mapNotNull { Lib.albums[it] }.flatMap { it.songs }
+        val chosen = Lib.pinned.mapNotNull { Lib.albums[it] }.flatMap { it.songs } +
+            Lists.all.filter { it.id in Lists.pinned }.flatMap { it.songs }
         if (!Lib.autoOffline) return chosen
         var room = Lib.limitGb * 1_000_000_000L
         val out = LinkedHashSet(chosen)
@@ -106,6 +107,7 @@ class OfflineWorker(context: Context, params: WorkerParameters) : CoroutineWorke
                 Lib.flush()
                 try {
                     Lib.loadNew()
+                    Lists.load()
                 } catch (e: Refused) {
                     return@withContext Result.retry()
                 }

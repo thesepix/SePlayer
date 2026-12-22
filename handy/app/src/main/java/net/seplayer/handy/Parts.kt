@@ -112,6 +112,17 @@ object Icons {
     val load = lines("M12 4v11M7.5 11l4.5 4.5 4.5-4.5M5 20h14")
     val settings = lines("M4 7h9M18 7h2M4 17h2M11 17h9", "M13 7a2.5 2.5 0 1 0 5 0a2.5 2.5 0 1 0 -5 0",
         "M6 17a2.5 2.5 0 1 0 5 0a2.5 2.5 0 1 0 -5 0")
+    val dj = icon {
+        addPath(addPathNodes("M5 4v16M12 4v16M19 4v16"), stroke = SolidColor(Color.Black), strokeLineWidth = 1.8f,
+            strokeLineCap = StrokeCap.Round)
+        addPath(addPathNodes("M3 9h4M10 15h4M17 8h4"), stroke = SolidColor(Color.Black), strokeLineWidth = 3.5f,
+            strokeLineCap = StrokeCap.Round)
+    }
+    val artist = lines("M8 8a4 4 0 1 0 8 0a4 4 0 1 0 -8 0", "M4.5 20c0-4 3.4-6 7.5-6s7.5 2 7.5 6")
+    val plus = lines("M12 5v14M5 12h14")
+    val check = lines("M5 12.5l4.5 4.5L19 7.5", width = 2.2f)
+    val remove = lines("M6.5 6.5l11 11M17.5 6.5l-11 11")
+    val grip = lines("M5 8h14M5 12h14M5 16h14")
     val star = solid("M12 3.2l2.7 5.6 6.1.8-4.5 4.2 1.1 6.1L12 17l-5.400 2.900 1.100-6.100L3.200 9.600l6.100-.8z")
 }
 
@@ -205,23 +216,24 @@ fun ListRow(onClick: () -> Unit, selected: Boolean = false, height: Dp = 60.dp, 
         .clickable(onClick = onClick).heightIn(min = height).padding(horizontal = 16.dp, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically, content = content)
 
-/** Ein Titel. Die Sterne rechts öffnen die Bewertung. */
+/** Ein Titel. Die Sterne rechts öffnen Bewertung und DJ-Tags. */
 @Composable
 fun SongRow(song: Song, number: String, onRate: (Song) -> Unit, second: String = time(song.duration.toLong()),
-            onClick: () -> Unit) {
+            dj: String = Lists.text(song.id), end: @Composable () -> Unit = {}, onClick: () -> Unit) {
     val current = Play.song?.id == song.id
     val there = Lib.online || song.id in Lib.files
     ListRow(onClick, current) {
         if (number.isNotEmpty()) Line(number, color = if (current) C.accent else C.dim, modifier = Modifier.width(32.dp))
         Column(Modifier.weight(1f)) {
             Line(song.title, 16.sp, if (current) C.accent else if (there) C.fg else C.off, current)
-            Line(second, 13.sp, C.dim)
+            Line(listOf(second, dj).filter { it.isNotEmpty() }.joinToString(" · "), 13.sp, C.dim)
         }
         Box(Modifier.clip(RoundedCornerShape(8.dp)).clickable(onClickLabel = "Bewerten") { onRate(song) }
             .padding(start = 12.dp, top = 14.dp, bottom = 14.dp)
             .semantics { contentDescription = "${Lib.starsOf(song)} von 5 Sternen, bewerten" }) {
             SmallStars(Lib.starsOf(song))
         }
+        end()
     }
 }
 

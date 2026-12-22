@@ -39,6 +39,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -92,6 +93,7 @@ class MainActivity : ComponentActivity() {
 sealed class Page {
     data class Tab(val n: Int) : Page()
     data class AlbumPage(val id: String) : Page()
+    data class ArtistPage(val artist: Artist) : Page()
     data class FolderPage(val folder: Folder) : Page()
     data object Settings : Page()
 }
@@ -100,6 +102,7 @@ object Nav {
     var stack by mutableStateOf<List<Page>>(listOf(Page.Tab(0)))
     var player by mutableStateOf(false)
     var rating by mutableStateOf<Song?>(null)
+    var naming by mutableStateOf<Naming?>(null)
     val tab get() = (stack.first() as Page.Tab).n
 
     fun tab(n: Int) { stack = listOf(Page.Tab(n)) }
@@ -121,10 +124,11 @@ private fun Root() {
     val holder = rememberSaveableStateHolder()
     Box(Modifier.fillMaxSize().background(C.bg)) {
         Column(Modifier.fillMaxSize().statusBarsPadding()) {
+            Box(Modifier.weight(1f)) { Current(holder) }
+            // unten, damit beim Tippen nichts wegrutscht
             if (!Lib.online) Box(Modifier.fillMaxWidth().background(C.selected).padding(16.dp, 8.dp)) {
                 Line("Keine Verbindung zum Server. Was auf dem Handy liegt, läuft.", 13.sp, lines = 2)
             }
-            Box(Modifier.weight(1f)) { Current(holder) }
             if (Play.song != null) MiniPlayer()
             Tabs()
         }
@@ -145,9 +149,11 @@ private fun Current(holder: SaveableStateHolder) {
                 0 -> Start()
                 1 -> Search()
                 2 -> Library()
+                3 -> DjTab()
                 else -> Hearts()
             }
             is Page.AlbumPage -> AlbumView(page.id)
+            is Page.ArtistPage -> ArtistView(page.artist)
             is Page.FolderPage -> FolderView(page.folder)
             Page.Settings -> SettingsView()
         }
@@ -156,8 +162,8 @@ private fun Current(holder: SaveableStateHolder) {
 
 @Composable
 private fun Tabs() = Row(Modifier.fillMaxWidth().background(C.side).navigationBarsPadding()) {
-    listOf("Start" to Icons.home, "Suche" to Icons.search, "Bibliothek" to Icons.folder, "Gemerkt" to Icons.heart)
-        .forEachIndexed { n, (name, icon) ->
+    listOf("Start" to Icons.home, "Suche" to Icons.search, "Bibliothek" to Icons.folder, "DJ" to Icons.dj,
+        "Gemerkt" to Icons.heart).forEachIndexed { n, (name, icon) ->
             val on = Nav.tab == n
             Column(Modifier.weight(1f).clickable(role = Role.Tab) { Nav.tab(n) }.semantics { selected = on }
                 .padding(vertical = 9.dp), horizontalAlignment = Alignment.CenterHorizontally) {
@@ -234,7 +240,7 @@ private fun Continue() {
 @Composable
 private fun Search() {
     var text by rememberSaveable { mutableStateOf("") }
-    var found by remember { mutableStateOf<Pair<List<Album>, List<Song>>?>(null) }
+    var found by remember { mutableStateOf<Found?>(null) }
     LaunchedEffect(text) {
         if (text.isBlank()) { found = null; return@LaunchedEffect }
         delay(300)
@@ -244,10 +250,26 @@ private fun Search() {
         item { Title("Suche") }
         item {
             OutlinedTextField(text, { text = it }, Modifier.fillMaxWidth().padding(horizontal = 16.dp), singleLine = true,
-                placeholder = { Text("Album, Künstler oder Titel") })
+                placeholder = { Text("Künstler, Album oder Titel") })
         }
-        val (albums, songs) = found ?: return@LazyColumn
-        if (albums.isEmpty() && songs.isEmpty()) item { Hint("Nichts gefunden.") }
+        val folders = Lib.foldersNamed(text)
+        if (folders.isNotEmpty()) item { Heading("Künstler") }
+        items(folders, { "f" + it.id }) { FolderRow(it) }
+        val (known, albums, songs) = found ?: return@LazyColumn
+        // der eigene Ordner genügt; der Server kennt dazu, wer nur auf anderen Alben steht
+        val artists = known.filter { a -> folders.none { it.name.equals(a.name, true) } }
+        if (folders.isEmpty() && artists.isEmpty() && albums.isEmpty() && songs.isEmpty()) item { Hint("Nichts gefunden.") }
+        if (folders.isEmpty() && artists.isNotEmpty()) item { Heading("Künstler") }
+        items(artists, { "k" + it.id }) { a ->
+            ListRow({ Nav.open(Page.ArtistPage(a)) }, height = 56.dp) {
+                Icon(Icons.artist, C.dim)
+                Column(Modifier.weight(1f).padding(horizontal = 12.dp)) {
+                    Line(a.name, 16.sp)
+                    if (a.albums > 0) Line(if (a.albums == 1) "1 Album" else "${a.albums} Alben", 13.sp, C.dim)
+                }
+                Icon(Icons.right, C.off, 18.dp)
+            }
+        }
         if (albums.isNotEmpty()) item { Heading("Alben") }
         items(albums, { "a" + it.id }) { a -> AlbumRow(Lib.albums[a.id] ?: a) { Nav.album(a.id) } }
         if (songs.isNotEmpty()) item { Heading("Titel") }
@@ -255,6 +277,24 @@ private fun Search() {
             // Titel spielen im Album weiter, nicht in der Trefferliste
             SongRow(s, "", { Nav.rating = it }, "${s.artist} · ${s.album}") { playInAlbum(s) }
         }
+    }
+}
+
+/** Alle Alben, auf denen der Künstler steht; die eigenen zuerst. */
+@Composable
+private fun ArtistView(artist: Artist) {
+    var albums by remember { mutableStateOf<List<Album>?>(null) }
+    LaunchedEffect(artist.id) {
+        val found = try { Lib.ask { it.artist(artist.id) } } catch (e: Refused) { null }
+        albums = (found ?: Lib.albums.values.filter { it.artist.equals(artist.name, true) })
+            .sortedBy { !it.artist.equals(artist.name, true) }
+    }
+    LazyColumn(Modifier.fillMaxSize()) {
+        item { BackTitle(artist.name) }
+        val list = albums
+        if (list == null) item { Hint("Wird geladen …") }
+        else if (list.isEmpty()) item { Hint("Keine Alben gefunden.") }
+        else items(list, { it.id }) { a -> AlbumRow(Lib.albums[a.id] ?: a) { Nav.album(a.id) } }
     }
 }
 
@@ -408,7 +448,7 @@ private fun FullPlayer() {
             Row(Modifier.fillMaxWidth().padding(4.dp), verticalAlignment = Alignment.CenterVertically) {
                 Press(Icons.down, "Schließen") { Nav.player = false }
                 Box(Modifier.weight(1f), Alignment.Center) { Line("Titel ${Play.index + 1} von ${Play.songs.size}", 14.sp) }
-                Spacer(Modifier.padding(24.dp))
+                Press(Icons.dj, "DJ-Tags und Mix") { Nav.rating = song }
             }
         }
         item {
@@ -454,15 +494,20 @@ private fun FullPlayer() {
 @Composable
 private fun Sheets() {
     Nav.rating?.let { song ->
-        ModalBottomSheet({ Nav.rating = null }, containerColor = C.side) {
-            Column(Modifier.padding(18.dp, 0.dp, 18.dp, 18.dp)) {
+        ModalBottomSheet({ Nav.rating = null }, sheetState = rememberModalBottomSheetState(true), containerColor = C.side) {
+            Column(Modifier.verticalScroll(rememberScrollState()).padding(18.dp, 0.dp, 18.dp, 18.dp)) {
                 Line(song.title, 19.sp, bold = true, lines = 2)
                 Line(song.artist, 14.sp, C.dim)
                 Spacer(Modifier.padding(6.dp))
                 BigStars(song)
-                Spacer(Modifier.padding(6.dp))
+                DjChoices(song)
                 Wide("Fertig") { Nav.rating = null }
             }
+        }
+    }
+    Nav.naming?.let { naming ->
+        ModalBottomSheet({ Nav.naming = null }, sheetState = rememberModalBottomSheetState(true), containerColor = C.side) {
+            NameMix(naming) { Nav.naming = null }
         }
     }
     val done = Lib.justDone
@@ -571,7 +616,7 @@ private fun SettingsView() {
             val open = Lib.ops.count { it.kind != "queue" }
             Hint(listOfNotNull("Angemeldet als ${Lib.login?.user}.",
                 if (Lib.online) "Verbunden." else "Gerade nicht zu erreichen.",
-                if (open > 0) "Sterne und Herzen, die noch übertragen werden: $open." else null,
+                if (open > 0) "Änderungen, die noch übertragen werden: $open." else null,
                 if (Lib.listens.isNotEmpty()) "Gehörte Titel, die noch gemeldet werden: ${Lib.listens.size}." else null,
             ).joinToString("\n"))
         }

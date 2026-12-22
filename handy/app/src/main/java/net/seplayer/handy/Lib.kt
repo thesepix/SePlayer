@@ -36,7 +36,7 @@ class App : Application() {
     }
 }
 
-/** Etwas, das der Server noch erfahren muss. `kind`: rate, heart, queue. */
+/** Etwas, das der Server noch erfahren muss. `kind`: rate, heart, queue und für Playlists make, member, order. */
 data class Op(val kind: String, val id: String, val value: String, val at: Long)
 
 data class Listen(val id: String, val at: Long, val tries: Int = 0, val next: Long = 0)
@@ -72,6 +72,7 @@ object Lib {
     var refreshing by mutableStateOf(false)
     val ops = mutableStateListOf<Op>()
     val listens = mutableStateListOf<Listen>()
+    val given = mutableStateMapOf<String, Int>()      // hier vergebene Sterne, bis der Server sie bestätigt
 
     /** Wird gerufen, sobald wieder ein Netz da ist (der Player macht dann weiter). */
     var onNetwork: () -> Unit = {}
@@ -131,10 +132,11 @@ object Lib {
                     }
                 }
             })
+        Lists.open()
         if (login != null) Offline.schedule(app)
     }
 
-    private fun readObject(name: String): JSONObject? = try {
+    fun readObject(name: String): JSONObject? = try {
         JSONObject(AtomicFile(File(context.filesDir, "$name.json")).readFully().decodeToString())
     } catch (e: IOException) {
         null
@@ -142,9 +144,12 @@ object Lib {
         null
     }
 
-    private fun write(name: String, data: JSONObject) {
-        val text = data.toString().toByteArray()
+    private fun write(name: String, data: JSONObject) = write(name) { data }
+
+    /** `make` läuft im Hintergrund und darf nur Unveränderliches lesen. */
+    fun write(name: String, make: () -> JSONObject) {
         disk.execute {
+            val text = make().toString().toByteArray()
             val file = AtomicFile(File(context.filesDir, "$name.json"))
             try {
                 val out = file.startWrite()
@@ -159,7 +164,7 @@ object Lib {
         }
     }
 
-    private fun strings(j: JSONObject, key: String) =
+    fun strings(j: JSONObject, key: String) =
         j.optJSONArray(key)?.let { a -> List(a.length()) { a.getString(it) } } ?: emptyList()
 
     private fun folders(j: JSONObject, key: String) =
@@ -207,6 +212,8 @@ object Lib {
             newFolder = null; resume = null
             withContext(Dispatchers.IO) { for (dir in listOf(music, covers)) dir.listFiles()?.forEach { it.delete() } }
             files.clear()
+            given.clear()
+            Lists.clear()
             write("resume", JSONObject())
             saveWaiting()
         }
@@ -218,7 +225,7 @@ object Lib {
 
     // --- Vom Server holen ---
     /** Null, wenn der Server nicht zu erreichen ist. `Refused` geht an den Aufrufer. */
-    private suspend fun <T> ask(work: (Server) -> T): T? {
+    suspend fun <T> ask(work: (Server) -> T): T? {
         val server = server ?: return null
         return try {
             withContext(Dispatchers.IO) { work(server) }.also { online = true; problem = "" }
@@ -241,6 +248,7 @@ object Lib {
             songs = fresh.songs.map { if (mine(it.id)) it.copy(stars = known[it.id] ?: it.stars) else it },
         )
         albums[album.id] = album
+        for (s in fresh.songs) if (!mine(s.id)) given.remove(s.id)
         return album
     }
 
@@ -280,6 +288,7 @@ object Lib {
                 loadResume()
                 loadNew()
                 loadHearts()
+                Lists.load()
                 Offline.start(context)
             } catch (e: Refused) {  // steht in `problem`, sonst bleibt der alte Stand
             } finally {
@@ -372,18 +381,28 @@ object Lib {
     }
 
     /** Ohne Netz: was die App schon kennt. */
-    fun searchHere(text: String): Pair<List<Album>, List<Song>> {
+    fun searchHere(text: String): Found {
         val want = text.lowercase().split(" ").filter { it.isNotEmpty() }
         fun hit(s: String) = s.lowercase().let { low -> want.all { it in low } }
-        return albums.values.filter { hit("${it.artist} ${it.title}") }.sortedBy { it.title }.take(40) to
-            albums.values.flatMap { it.songs }.filter { hit("${it.artist} ${it.title}") }.take(40)
+        return Found(emptyList(), albums.values.filter { hit("${it.artist} ${it.title}") }.sortedBy { it.title }.take(40),
+            albums.values.flatMap { it.songs }.filter { hit("${it.artist} ${it.title}") }.take(40))
+    }
+
+    /** Künstlerordner der Sammlung, die besten Treffer zuerst. */
+    fun foldersNamed(text: String): List<Folder> {
+        val want = text.trim().lowercase()
+        val words = want.split(" ").filter { it.isNotEmpty() }
+        if (words.isEmpty()) return emptyList()
+        return top.filter { f -> f.name.lowercase().let { low -> words.all { it in low } } }
+            .sortedBy { f -> f.name.lowercase().let { if (it == want) 0 else if (it.startsWith(want)) 1 else 2 } }.take(20)
     }
 
     // --- Ändern: gilt hier sofort, der Server erfährt es, sobald er erreichbar ist ---
-    fun starsOf(song: Song) = albums[song.albumId]?.songs?.find { it.id == song.id }?.stars ?: song.stars
+    fun starsOf(song: Song) = given[song.id] ?: albums[song.albumId]?.songs?.find { it.id == song.id }?.stars ?: song.stars
 
     fun rate(song: Song, stars: Int) {
         touched[song.id] = System.currentTimeMillis()
+        given[song.id] = stars
         put(Op("rate", song.id, "$stars", System.currentTimeMillis()))
         val old = albums[song.albumId]
         if (old == null) {
@@ -419,17 +438,17 @@ object Lib {
     fun played(songs: List<Song>, index: Int, position: Long, ended: Boolean, report: Boolean) {
         val now = System.currentTimeMillis()
         resume = if (ended) null else Resume(songs, index, position, now, "")
-        write("resume", resume?.let { r ->
-            JSONObject().put("songs", JSONArray(r.songs.map { it.json() })).put("index", index)
+        write("resume") {
+            if (ended) JSONObject() else JSONObject().put("songs", JSONArray(songs.map { it.json() })).put("index", index)
                 .put("position", position).put("at", now)
-        } ?: JSONObject())
+        }
         if (report) {
             put(Op("queue", songs.joinToString(" ") { it.id }, if (ended) "" else "${songs[index].id} $position", now))
         }
     }
 
     // --- Nachreichen ---
-    private fun put(op: Op) {
+    fun put(op: Op) {
         ops.removeAll { it.kind == op.kind && (it.id == op.id || op.kind == "queue") }
         ops.add(op)
         saveWaiting()
@@ -446,9 +465,11 @@ object Lib {
             while (ops.isNotEmpty()) {
                 val op = ops.first()
                 try {
-                    ask { send(it, op); true } ?: return
+                    val made = ask { send(it, op) } ?: return
+                    if (made.isNotEmpty()) Lists.created(op.id, made)
                 } catch (e: Refused) {
                     if (e.code == 40) return
+                    if (op.kind == "make") Lists.refused(op.id)
                 }  // sonst nimmt der Server genau das nicht an, etwa weil es den Titel nicht mehr gibt
                 ops.remove(op)  // inzwischen neu geändert? Dann steht dort schon der neue Auftrag
                 saveWaiting()
@@ -458,20 +479,23 @@ object Lib {
         }
     }
 
-    private fun send(server: Server, op: Op) {
+    /** Liefert die ID einer neu angelegten Playlist, sonst nichts. */
+    private fun send(server: Server, op: Op): String {
         when (op.kind) {
             "rate" -> server.call("setRating", "id" to op.id, "rating" to op.value)
             "heart" -> server.call(if (op.value.isEmpty()) "unstar" else "star", "albumId" to op.id)
             "queue" -> {
                 if (System.currentTimeMillis() - op.at > 60_000) {  // verspätet: nichts Neueres überschreiben
-                    server.queue()?.let { if (it.by != CLIENT && it.changed > op.at) return }
+                    server.queue()?.let { if (it.by != CLIENT && it.changed > op.at) return "" }
                 }
                 val ids = op.id.split(" ").map { "id" to it }
                 val at = op.value.split(" ")
                 server.call("savePlayQueue",
                     if (at.size == 2) ids + listOf("current" to at[0], "position" to at[1]) else ids)
             }
+            else -> return Lists.send(server, op)
         }
+        return ""
     }
 
     // --- Gehörtes. gonic antwortet erst, wenn ListenBrainz geantwortet hat, und zählt jeden Versuch als gehört:

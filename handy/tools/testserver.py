@@ -3,8 +3,8 @@
     python handy/tools/testserver.py [Port]
 
 Im nachgebauten Handy heißt die Adresse http://10.0.2.2:4747, Benutzer „tester“, Passwort „geheim“.
-Unter /log steht, was die App gemeldet hat; /set?queue=pc tut so, als hätte der PC weitergespielt, /set?slow=20 bremst
-„gehört“ und /set?rate=<Titel-ID>:<Sterne> bewertet am PC."""
+Unter /log steht, was die App gemeldet hat, unter /lists, was in den Playlists steht; /set?queue=pc tut so, als hätte der PC weitergespielt, /set?slow=20 bremst
+„gehört“, /set?drop=<Playlist>:<Titel-ID> nimmt am PC etwas aus einer Playlist und /set?rate=<Titel-ID>:<Sterne> bewertet am PC."""
 import hashlib
 import io
 import json
@@ -27,6 +27,7 @@ ALBUMS = [  # Ordner, Künstler, Titel, Sterne je Titel
     ("Lina Vektor/Kopfkino", "Lina Vektor", "Kopfkino", [3, 5, 0, 4]),
     ("Lina Vektor/Glas und Kupfer", "Lina Vektor", "Glas und Kupfer", [4, 4]),
     ("Einzelalbum", "Betonfieber", "Amen im Stiegenhaus", [5, 5]),
+    ("Plattenkiste/Große Kiste", "Verschiedene", "Große Kiste", [n % 6 for n in range(600)]),
 ]
 SECONDS = 24
 dirs, songs, albums, stars, hearts, log = {}, {}, {}, {}, {}, []
@@ -68,18 +69,30 @@ def picture(key):
             + chunk(b"IDAT", zlib.compress(rows)) + chunk(b"IEND", b""))
 
 
-tones = {k: tone(k) for k in songs}
+tones, SIZE = {}, 44 + 2 * 22050 * SECONDS
+playlists = {f"pl-{n}": {"name": name, "songs": ids, "changed": str(n)} for n, (name, ids) in enumerate([
+    ("DJ Breakcore", ["tr-1", "tr-2", "tr-3", *(k for k in songs if songs[k]["album"] == "Große Kiste")]),
+    ("DJ Breakcore New", ["tr-2"]), ("DJ Breakcore Classic", []), ("DJ Breakcore B-Sides", ["tr-3"]),
+    ("DJ Braindance", ["tr-16", "tr-17"]), ("DJ Braindance New", []),
+    ("Breakcore Rundown 24", [f"tr-{n}" for n in range(1, 16)]), ("Fremde Liste", ["tr-1"])], 1)}
 pictures = {k: picture(k) for k in albums}
 
 
 def song(key):
-    out = {**songs[key], "size": len(tones[key])}
+    out = {**songs[key], "size": SIZE}
     return {**out, "userRating": stars[key]} if stars[key] else out  # wie gonic: 0 fehlt
 
 
 def album(key, full=False):
     out = {**albums[key], **({"starred": hearts[key]} if key in hearts else {})}
     return {**out, "song": [song(s) for s, v in songs.items() if v["albumId"] == key]} if full else out
+
+
+def playlist(key, full=False):
+    p = playlists[key]
+    out = {"id": key, "name": p["name"], "owner": "jemand" if p["name"] == "Fremde Liste" else "tester",
+           "changed": p["changed"], "songCount": len(p["songs"])}
+    return {**out, "entry": [song(s) for s in p["songs"]]} if full and p["songs"] else out
 
 
 def error(code, text):
@@ -108,9 +121,19 @@ def answer(name, p):
         return {"starred2": {"album": [album(k) for k in hearts]}}
     if name == "search3":
         want = one("query").casefold()
+        names = {a["displayArtist"] for a in albums.values()}
         return {"searchResult3": {
-            "album": [album(k) for k, a in albums.items() if want in (a["name"] + a["displayArtist"]).casefold()],
+            "artist": [{"id": "ar-" + n, "name": n, "albumCount": 1} for n in sorted(names) if want in n.casefold()]
+            if one("artistCount", "20") != "0" else [],
+            "album": [album(k) for k, a in albums.items() if want in a["name"].casefold()],  # wie gonic: nur der Titel
             "song": [song(k) for k, s in songs.items() if want in s["title"].casefold()]}}
+    if name == "getArtist":
+        return {"artist": {"album": [album(k) for k, a in albums.items() if "ar-" + a["displayArtist"] == one("id")]}}
+    if name == "getPlaylists":
+        return {"playlists": {"playlist": [playlist(k) for k in playlists]}}
+    if name == "getPlaylist":
+        log.append([time.strftime("%H:%M:%S"), name, one("id")])
+        return {"playlist": playlist(one("id"), True)} if one("id") in playlists else error(70, "nicht da")
     if name == "getPlayQueue" and state["queue"]:
         q = state["queue"]
         return {"playQueue": {**q, "entry": [song(s) for s in q["entry"]]}}
@@ -126,6 +149,16 @@ def answer(name, p):
     elif name == "savePlayQueue":
         state["queue"] = {"entry": p["id"], "current": one("current"), "position": int(one("position", "0")),
                           "changedBy": one("c"), "changed": datetime.now(timezone.utc).isoformat()}
+    elif name == "createPlaylist":
+        key = one("playlistId") or f"pl-{len(playlists) + 1}"
+        old = playlists.get(key, {})
+        playlists[key] = {"name": one("name", old.get("name")), "songs": p.get("songId", []), "changed": str(time.time())}
+        return {"playlist": playlist(key, True)}
+    elif name == "updatePlaylist":
+        if one("playlistId") not in playlists:
+            return error(0, "find playlist")
+        playlists[one("playlistId")]["songs"] += p.get("songIdToAdd", [])
+        playlists[one("playlistId")]["changed"] = str(time.time())
     elif name == "scrobble":
         time.sleep(state["slow"])
     return {}
@@ -162,10 +195,16 @@ class Handler(BaseHTTPRequestHandler):
             if "rate" in p:
                 key, _, n = p["rate"][0].partition(":")
                 stars[key] = int(n)
+            if "drop" in p:
+                key, _, one = p["drop"][0].partition(":")
+                playlists[key]["songs"].remove(one)
+                playlists[key]["changed"] = str(time.time())
             return self.send(b"ok")
+        if name == "lists":
+            return self.send(json.dumps({v["name"]: v["songs"][:30] for v in playlists.values()}).encode())
         if name in ("stream", "getCoverArt") and "error" not in answer("ping", p):
             log.append([time.strftime("%H:%M:%S"), name, p["id"][0], self.headers.get("Range")])
-            return (self.send(tones[p["id"][0]], "audio/wav") if name == "stream"
+            return (self.send(tones.get(p["id"][0]) or tones.setdefault(p["id"][0], tone(p["id"][0])), "audio/wav") if name == "stream"
                     else self.send(pictures[p["id"][0]], "image/png"))
         out = {"subsonic-response": {"status": "ok", "version": "1.15.0", **answer(name, p)}}
         self.send(json.dumps(out).encode())
