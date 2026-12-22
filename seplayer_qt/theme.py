@@ -105,6 +105,7 @@ QToolTip {{ background: {c['bar']}; color: {c['fg']}; border: 1px solid {c['line
 #playbar {{ background: {c['bar']}; border-top: 1px solid {c['line']}; }}
 #side {{ background: {c['side']}; }}
 #offer {{ background: {c['hover']}; border-top: 1px solid {c['line']}; }}
+#continue {{ background: {c['hover']}; border: 1px solid {c['line']}; border-radius: 8px; }}
 #collect {{ background: {c['bar']}; border-bottom: 1px solid {c['line']}; }}
 #small::menu-indicator {{ subcontrol-position: right center; right: 6px; }}
 #small {{ padding: 3px 12px; }}

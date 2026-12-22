@@ -209,6 +209,43 @@ class OfferBar(QFrame):
         self._elide()
 
 
+class DoneBar(QFrame):
+    """Schmale Leiste: ein neues Album ist fertig bewertet und kam gut an."""
+    accepted = Signal(str)
+    show_folder = Signal(str)
+
+    def __init__(self):
+        super().__init__()
+        self.setObjectName("offer")
+        self.setFixedHeight(40)
+        self.path = ""
+        self.label = QLabel()
+        self.label.setTextFormat(Qt.PlainText)
+        self.label.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
+        self.love, self.folder = QPushButton("Herz geben"), QPushButton("Ordner zeigen")
+        self.close_btn = IconButton("win_close", "Nein", (28, 28))
+        self.love.clicked.connect(lambda: (self.hide(), self.accepted.emit(self.path)))
+        self.folder.clicked.connect(lambda: self.show_folder.emit(self.path))
+        self.folder.setToolTip("Im Dateimanager, etwa um das Album in die Sammlung zu verschieben")
+        self.close_btn.clicked.connect(self.hide)
+        lay = QHBoxLayout(self)
+        lay.setContentsMargins(14, 0, 8, 0)
+        lay.setSpacing(10)
+        lay.addWidget(self.label, 1)
+        for b in (self.love, self.folder):
+            b.setObjectName("small")
+            b.setFocusPolicy(Qt.NoFocus)
+            lay.addWidget(b)
+        lay.addWidget(self.close_btn)
+        self.hide()
+
+    def offer(self, path, name, average):
+        self.path = path
+        stars = f"{average:.1f}".replace(".", ",")
+        self.label.setText(f"Fertig bewertet, im Schnitt {stars} Sterne: „{name}“. Soll es ein Lieblingsalbum werden?")
+        self.show()
+
+
 class CheckMenu(QMenu):
     """Menü mit Häkchen, das beim Anklicken offen bleibt: mehrere Playlists hintereinander wählen."""
 

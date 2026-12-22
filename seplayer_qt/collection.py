@@ -61,7 +61,8 @@ def cd_folders(path):
 
 
 def scan(roots, cancelled=lambda: False, limit=FIND_MAX, depth=DEPTH):
-    """Ordner, die selbst Titel enthalten: [(Pfad, Zeit, [Dateinamen])]."""
+    """Ordner, die selbst Titel enthalten: [(Pfad, Zeit, [Dateinamen], angelegt)]. „Zeit“ ändert sich auch, wenn
+    ein Titel bewertet wird; „angelegt“ sagt, seit wann der Ordner hier liegt."""
     found, seen = [], set()
     todo = [(os.path.normpath(r), 0) for r in roots if r and os.path.isdir(r)]
     while todo and len(found) < limit:
@@ -73,12 +74,14 @@ def scan(roots, cancelled=lambda: False, limit=FIND_MAX, depth=DEPTH):
         seen.add(os.path.normcase(path))
         dirs, files = _entries(path)
         if files:
-            newest = max(t for _n, t in files)
+            newest, born = max(t for _n, t in files), 0.0
             try:
-                newest = max(newest, os.stat(path).st_ctime)  # Windows: Zeitpunkt, an dem der Ordner hierher kam
+                stat = os.stat(path)
+                newest = max(newest, stat.st_ctime)
+                born = getattr(stat, "st_birthtime", stat.st_mtime)
             except OSError:
                 pass
-            found.append((path, newest, sorted((n for n, _t in files), key=str.casefold)))
+            found.append((path, newest, sorted((n for n, _t in files), key=str.casefold), born))
         if level < depth:
             todo.extend((d, level + 1) for d in reversed(dirs))
     return found
@@ -103,8 +106,8 @@ class Index:
     def __init__(self, folders=(), roots=()):
         self.roots = [os.path.normpath(r) for r in roots]
         self.albums, self.artists, self._files = [], [], []
-        artists, albums = {}, {}
-        for path, _time, names in folders:
+        artists, albums, born = {}, {}, {}
+        for path, _time, names, when in folders:
             root = next((r for r in self.roots if os.path.normcase(path).startswith(
                 os.path.normcase(r).rstrip("\\/") + os.sep)), None)
             parts = os.path.relpath(path, root).split(os.sep) if root else []
@@ -114,6 +117,7 @@ class Index:
             album = album_folder(path)
             if os.path.normcase(album) not in albums:
                 albums[os.path.normcase(album)] = album
+            born[album] = max(born.get(album, 0.0), when)
             place = fold(" ".join(parts) or os.path.basename(path))
             self._files += [(fold(os.path.splitext(n)[0]), place, os.path.join(path, n)) for n in names]
         for path in albums.values():
@@ -124,6 +128,7 @@ class Index:
                 name = os.path.basename(path)
                 self.artists.append((fold(name), ArtistTile(path, name, "Künstler", 0, path)))
         self.artists.sort(key=lambda a: a[0])
+        self.newest = sorted(albums.values(), key=lambda p: -born.get(p, 0.0))
 
     def albums_of(self, artist_path):
         """Alben eines Künstlers nach Ordnername (also nach [Jahr]); lose Titel zuletzt."""

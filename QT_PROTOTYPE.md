@@ -11,6 +11,10 @@ Eigener Zustand in `state_qt.json`. Beim ersten Start werden Favoriten, Ordner u
 - Eine obere Zeile, die unter Windows/macOS zugleich Titelleiste ist; Mini-Player; Seitenleiste ausblendbar.
 - Umbau (test2): links nur Start/Suche/Bibliothek/Gemerkt und Playlists; ein Herz für Künstler und Alben (gonic `star`),
   alte Ordner-Favoriten wandern einmalig dorthin, übrige Ordner bleiben als gemerkte Ordner nur in SePlayer.
+- Startseite (test12): oben groß, was am Handy zuletzt lief (`ContinueCard`; auf anderen Seiten die schmale `OfferBar`),
+  dazu Lieblingskünstler und „Zuletzt hinzugefügt“ (nach Anlegezeit der Ordner, ohne den Ordner für Neues).
+- Ist ein Album im Ordner für Neues fertig bewertet und im Schnitt mindestens 4 Sterne gut, bietet eine Leiste (`DoneBar`)
+  das Herz an, je Album einmal pro Programmstart. Verschoben wird nichts, „Ordner zeigen“ öffnet nur den Dateimanager.
 - Pfadzeile mit anklickbaren Ebenen, Sterne des laufenden Titels in der Player-Leiste.
 - Wiedergabe über QtMultimedia statt pygame (auch M4A/WMA).
 - Große Ordner laden in Portionen, Konvertieren und Suchen laufen im Hintergrund.

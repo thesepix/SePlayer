@@ -891,6 +891,19 @@ class TestHome(QtCase):
                  for i in range(self.win.home.rediscover.row.count())}
         self.assertEqual(found, {self.path(n) for n in ("Aaron", "AK1200")} | {self.path("Music", n) for n in ("Album1", "Album2")})
 
+    def test_recently_added_leaves_out_the_new_folder(self):
+        self.open(favorites=[self.base], new_folder=self.path("Music"))
+        row = self.win.home.added.row
+        self.wait(lambda: row.count() > 0, msg="Zuletzt hinzugefügt")
+        self.assertEqual({row.item(i).data(Qt.UserRole + 1).path for i in range(row.count())},
+                         {self.path(n) for n in ("Aaron", "AK1200")})
+
+    def test_index_newest_by_creation_not_by_edit(self):
+        from seplayer_qt.collection import Index
+        index = Index([("R/A/Alt", 99, ["1.mp3"], 1), ("R/A/Doppel/CD1", 5, ["1.mp3"], 2),
+                       ("R/A/Doppel/CD2", 5, ["1.mp3"], 7), ("R/B/Neu", 5, ["1.mp3"], 5)], ["R"])
+        self.assertEqual([os.path.basename(p) for p in index.newest], ["Doppel", "Neu", "Alt"])
+
     def test_click_on_cover_opens_album_page(self):
         self.open(favorites=[self.base])
         row = self.win.home.rediscover.row
@@ -1643,7 +1656,11 @@ class TestGonic(QtCase):
         self.open(*folder, **state)
 
     def bar(self):
-        return not self.win.offer_bar.isHidden()
+        """Karte auf der Startseite oder Leiste unten; None, wenn nichts angeboten wird."""
+        home, card, bar = self.win._home_shown(), self.win.home.card, self.win.offer_bar
+        self.assertFalse(home and not bar.isHidden())
+        shown = card if home else bar
+        return None if shown.isHidden() else shown
 
     def current_is(self, path):
         return self.server.queue and self.server.queue["current"] == self.server.id(path)
@@ -1666,9 +1683,14 @@ class TestGonic(QtCase):
         self.server.phone_plays(self.BETA, ["AK1200/01 - Alpha.wav", self.BETA, self.ALPHA], 14)
         self.start()
         self.wait(self.bar)
+        self.assertEqual((self.win.home.card.head.text(), self.win.home.card.detail.text()),
+                         ("Weiterhören, 0:14, vom Handy", "Aaron"))
+        self.win.nav.buttons["library"].click()
+        self.assertIs(self.bar(), self.win.offer_bar)
         self.assertEqual(self.win.offer_bar.detail.text(), "0:14, vom Handy")
+        self.win.show_home()
         self.assertIsNone(self.playing())  # nie von selbst
-        QTest.mouseClick(self.win.offer_bar.play, Qt.LeftButton)
+        QTest.mouseClick(self.bar().play, Qt.LeftButton)
         self.wait(lambda: self.win.player.position() >= 14)
         self.assertEqual(os.path.normpath(self.playing()), os.path.normpath(self.path(*self.BETA.split("/"))))
         self.assertEqual((len(self.win.player.queue), self.win.player.index), (3, 1))
@@ -1676,6 +1698,36 @@ class TestGonic(QtCase):
         self.assertFalse(self.bar())
         self.wait(lambda: self.server.queue["by"] == gonic.client_name())
         self.assertGreaterEqual(self.server.queue["position"], 14000)
+
+    def test_finished_new_album_offers_heart_once(self):
+        folder = self.path("Music", "Album1")
+        self.start("Music", "Album1", new_folder=self.path("Music"))
+        bar, tracks = self.win.done_bar, list(self.win.model.tracks)
+        self.win.model.write_rating(tracks[0], 5)
+        self.settle(1000)
+        self.assertTrue(bar.isHidden())
+        for t in tracks[1:]:
+            self.win.model.write_rating(t, 4)
+        self.wait(lambda: not bar.isHidden(), msg="Angebot")
+        self.assertIn("4,5 Sterne: „Album1“", bar.label.text())
+        QTest.mouseClick(bar.love, Qt.LeftButton)
+        self.assertTrue(bar.isHidden())
+        self.wait(lambda: self.win.is_loved(folder), msg="Herz")
+        self.win.toggle_heart(folder)
+        self.wait(lambda: not self.win.is_loved(folder))
+        self.win.model.write_rating(tracks[0], 4)
+        self.settle(1000)
+        self.assertTrue(bar.isHidden())
+
+    def test_finished_but_not_liked_or_not_new_offers_nothing(self):
+        self.start("Music", "Album1", new_folder=self.path("Music"))
+        for t in list(self.win.model.tracks):
+            self.win.model.write_rating(t, 3)
+        self.go("Aaron")
+        for t in list(self.win.model.tracks):
+            self.win.model.write_rating(t, 5)
+        self.settle(1200)
+        self.assertTrue(self.win.done_bar.isHidden())
 
     def test_late_offer_does_not_come_back(self):
         self.server.phone_plays(self.BETA, [self.BETA], 14)
@@ -1707,7 +1759,7 @@ class TestGonic(QtCase):
         self.server.phone_plays(self.ALPHA, [self.ALPHA], 5)
         self.win.link.window_activated()
         self.wait(self.bar)
-        QTest.mouseClick(self.win.offer_bar.close_btn, Qt.LeftButton)
+        QTest.mouseClick(self.bar().close_btn, Qt.LeftButton)
         self.assertFalse(self.bar())
         self.win.close()
         self.assertEqual(self.server.queue["by"], "Tempus")

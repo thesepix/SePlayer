@@ -10,7 +10,7 @@ import subprocess
 import sys
 from ctypes import wintypes
 
-from PySide6.QtCore import QByteArray, QEvent, QPersistentModelIndex, QPoint, Qt, QTimer
+from PySide6.QtCore import QByteArray, QEvent, QPersistentModelIndex, QPoint, Qt, QThreadPool, QTimer
 from PySide6.QtGui import QAction, QActionGroup, QIcon, QKeySequence, QShortcut
 from PySide6.QtWidgets import (QApplication, QFileDialog, QFrame, QHBoxLayout, QInputDialog, QLabel, QLineEdit,
                                QMainWindow, QMenu, QMessageBox, QPushButton, QSplitter, QStackedWidget,
@@ -22,14 +22,14 @@ from seplayer import tags as taglib
 from seplayer.util import title_from_filename
 
 from . import TEST_EDITION, __version__, theme
-from .collection import ArtistTile, Collection, album_folder, cd_folders
+from .collection import ArtistTile, Collection, Job, album_folder, cd_folders
 from .dialogs import ConvertDialog, OrganizeDialog, PreferencesDialog, PropertiesDialog
 from .djindex import DjIndex
 from .djview import CommentsDialog
 from .djsync import DjSync, PhoneDialog
 from .gonic_link import GonicLink
 from .mixpanel import MixPanel, start_drag
-from .home import HomePage, NavBar, album_of, remember_folder
+from .home import HomePage, NavBar, album_of, finished, remember_folder
 from .library import KIND, LIST_ID, PATH, FolderTree, PlaylistList, display_name, has_subfolders, same_path, subfolders
 from .models import COLUMN_IDS, COLUMNS, TrackModel, TrackView, album_order, format_time, load_async, scan_folder
 from .pages import ArtistPage, LibraryPage, SavedPage, SearchPage, folder_tile
@@ -37,7 +37,7 @@ from .player import Player
 from .stars import StarBar
 from .tracklist import TrackTable
 from .watch import FolderWatch
-from .widgets import CheckMenu, CollectBar, CoverView, IconButton, NowLabel, OfferBar, Slider, TopBar
+from .widgets import CheckMenu, CollectBar, CoverView, DoneBar, IconButton, NowLabel, OfferBar, Slider, TopBar
 
 STATE_FILE = "state_qt.json"
 LAYOUT = 2  # erhöhen, wenn gespeicherte Spalten/Aufteilungen nicht mehr passen
@@ -230,14 +230,14 @@ class MainWindow(QMainWindow):
 
         self.model = TrackModel(self)
         self.model.write_guard = self.player.release_file
-        self.model.on_rated = lambda track: self.link.rate(track)
+        self.model.on_rated = self._on_rated
         self.proxy = TrackView(self.model, self)
         self.table = TrackTable(self.proxy)
         self.table.setContextMenuPolicy(Qt.CustomContextMenu)
         self.foot = QLabel()
         self.foot.setObjectName("foot")
         self.foot.setFixedHeight(25)
-        self.offer_bar = OfferBar()
+        self.offer_bar, self.done_bar = OfferBar(), DoneBar()
         right = QWidget()
         rl = QVBoxLayout(right)
         rl.setContentsMargins(0, 0, 0, 0)
@@ -258,6 +258,7 @@ class MainWindow(QMainWindow):
             self.pages.addWidget(page)
         rl.addWidget(self.pages, 1)
         rl.addWidget(self.foot)
+        rl.addWidget(self.done_bar)
         rl.addWidget(self.offer_bar)
 
         self.main = QSplitter(Qt.Horizontal)
@@ -491,6 +492,7 @@ class MainWindow(QMainWindow):
         self.saved.tab_changed.connect(self._on_saved_tab)
         self.home.choose_new_folder.connect(self._choose_new_folder)
         self.home.loved.link.clicked.connect(lambda: self.show_saved("albums"))
+        self.home.artists.link.clicked.connect(lambda: self.show_saved("artists"))
         self.table.play_row.connect(self.play_row)
         self.table.rate_clicked.connect(self._rate_row)
         self.table.focus_tree.connect(self._leave_table)
@@ -533,6 +535,14 @@ class MainWindow(QMainWindow):
         self.link.continued.connect(lambda path: self.goto_folder(os.path.dirname(path)))
         self.offer_bar.accepted.connect(self.link.accept)
         self.offer_bar.dismissed.connect(self.link.dismiss)
+        self.home.card.accepted.connect(self.link.accept)
+        self.home.card.dismissed.connect(self.link.dismiss)
+        self.pages.currentChanged.connect(lambda _n: self._show_offer(self.link.offer))
+        self.done_bar.accepted.connect(lambda path: self._love(path, True))
+        self.done_bar.show_folder.connect(lambda path: reveal(path))
+        self._rated, self._asked, self._rated_job = set(), set(), None
+        self._rated_timer = QTimer(self, singleShot=True, interval=700)
+        self._rated_timer.timeout.connect(self._check_finished)
 
         self.watch = FolderWatch(lambda: [t["path"] for t in self.model.tracks], self.tree.folders.known_dirs,
                                  self._may_update, self)
@@ -584,11 +594,38 @@ class MainWindow(QMainWindow):
             self.show_home()  # der letzte Ordner lädt dahinter, „Bibliothek“ führt zu ihm zurück
 
     def _show_offer(self, offer):
-        """Leiste „Weiterhören“ unter der Liste: ein anderes Gerät hat zuletzt gespielt."""
+        """Ein anderes Gerät hat zuletzt gespielt: große Karte auf der Startseite, sonst eine Leiste unten."""
         if offer:
             title = f"{offer.artist} – {offer.title}" if offer.artist else offer.title
-            self.offer_bar.set_offer(title, f"{format_time(offer.position)}, {offer.device}")
-        self.offer_bar.setVisible(offer is not None)
+            where = f"{format_time(offer.position)}, {offer.device}"
+            self.offer_bar.set_offer(title, where)
+            folder = album_folder(os.path.dirname(offer.paths[offer.index]))
+            self.home.card.set_offer(title, display_name(folder), where, folder)
+        self.home.card.setVisible(offer is not None)
+        self.offer_bar.setVisible(offer is not None and not self._home_shown())
+
+    # ---------- Neues fertig bewertet ----------
+    def _on_rated(self, track):
+        self.link.rate(track)
+        new, folder = self.state.get("new_folder"), album_folder(os.path.dirname(track["path"]))
+        if new and self.link.sync and os.path.normcase(folder).startswith(os.path.normcase(os.path.normpath(new)) + os.sep):
+            self._rated.add(folder)
+            self._rated_timer.start()
+
+    def _check_finished(self):
+        """War das der letzte unbewertete Titel eines neuen Albums? Gefragt wird je Album nur einmal."""
+        folders = [f for f in self._rated if f not in self._asked and not self.is_loved(f)]
+        self._rated.clear()
+        if folders:
+            self._rated_job = Job(lambda _cancelled: [(f, finished(f)) for f in folders])
+            self._rated_job.signals.done.connect(self._on_finished)
+            QThreadPool.globalInstance().start(self._rated_job)
+
+    def _on_finished(self, found):
+        for folder, average in found:
+            if average is not None and average >= 4:
+                self._asked.add(folder)
+                self.done_bar.offer(folder, display_name(folder), average)
 
     def _resume(self, path):
         """Nur wenn der Titel im zuletzt geöffneten Ordner liegt — der Ordner gewinnt (Nutzerwunsch)."""
@@ -1248,10 +1285,12 @@ class MainWindow(QMainWindow):
                 out.append(a)
         return out
 
+    def _loved_artists(self):
+        return [ArtistTile(a.id, a.name, "Künstler" if a.path else "kein eigener Ordner", 0, a.path)
+                for a in self.link.artists]
+
     def _fill_saved(self):
-        self.saved.set_items([ArtistTile(a.id, a.name, "Künstler" if a.path else "kein eigener Ordner", 0, a.path)
-                              for a in self.link.artists],
-                             self._loved_albums(), [folder_tile(f) for f in self.favorites])
+        self.saved.set_items(self._loved_artists(), self._loved_albums(), [folder_tile(f) for f in self.favorites])
 
     def show_saved(self, tab=None):
         if tab:
@@ -1282,7 +1321,7 @@ class MainWindow(QMainWindow):
             f for f in [self.state.get("last_folder")] if f], force)
 
     def _on_collection(self):
-        self.home.set_collection([a.path for _n, _p, a in self.collection.index.albums])
+        self.home.set_collection([a.path for _n, _p, a in self.collection.index.albums], self.collection.index.newest)
         if self.pages.currentWidget() is self.artist:
             self.show_artist(self.artist.path)
         elif self.pages.currentWidget() is self.results:
@@ -1388,7 +1427,8 @@ class MainWindow(QMainWindow):
 
     def _refresh_home(self):
         self._refresh_collection()
-        self.home.refresh(self.state.get("recent_folders") or [], self._loved_albums(), self.link.sync is not None,
+        self.home.refresh(self.state.get("recent_folders") or [], self._loved_albums(),
+                          [t for t in self._loved_artists() if t.path], self.link.sync is not None,
                           self.state.get("new_folder"))
 
     def _show_library(self):

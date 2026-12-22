@@ -2,23 +2,28 @@
 
 Reihen mit Covern wie in „Lieblingsalben“ (`AlbumView`, nur nebeneinander statt umbrochen):
 Zuletzt gehört (Ordner der zuletzt gespielten Titel), Neu (Ordner unter „Neue Musik“, die noch nicht fertig
-bewertet sind, neueste zuerst), Lieblingsalben (vom Server) und Wiederentdecken (zufällige Ordner der Sammlung;
-echte Vorschläge brauchen den Hörverlauf, den gibt es noch nicht lange)."""
+bewertet sind, neueste zuerst), Lieblingsalben und Lieblingskünstler (vom Server), Zuletzt hinzugefügt (neueste Ordner
+der übrigen Sammlung) und Wiederentdecken (zufällige Ordner; echte Vorschläge brauchen den Hörverlauf, den gibt es noch
+nicht lange). Ganz oben steht, was am Handy zuletzt lief."""
 import os
 import random
 
-from PySide6.QtCore import Qt, QThreadPool, Signal
+from PySide6.QtCore import QRectF, Qt, QThreadPool, Signal
+from PySide6.QtGui import QPainter, QPainterPath
 from PySide6.QtWidgets import (QFrame, QHBoxLayout, QLabel, QListView, QPushButton, QScrollArea, QSizePolicy,
                                QStyle, QVBoxLayout, QWidget)
 
 from seplayer import tags as taglib
 from seplayer.gonic import Album
 
-from .albums import COVER, PAD, TEXT_H, AlbumView
-from .collection import Job, album_folder, scan
+from . import theme
+from .albums import COVER, PAD, TEXT_H, AlbumView, _Covers
+from .collection import Job, album_folder, cd_folders, scan
+from .widgets import IconButton
 
 RECENT_MAX = 20     # gemerkte zuletzt gehörte Ordner
 NEW_SHOWN = 24      # so viele unfertige Ordner zeigt „Neu“ höchstens
+ADDED_SHOWN = 20    # „Zuletzt hinzugefügt“
 NEW_CHECKED = 80    # so viele der neuesten Ordner werden dafür angesehen
 
 
@@ -88,6 +93,12 @@ class Row(AlbumView):
             event.ignore()
 
 
+def finished(folder, read=taglib.read_rating):
+    """Schnitt der Sterne, wenn alle Titel des Albums (mit CD1, CD2 …) bewertet sind, sonst None."""
+    stars = [read(f) for part in cd_folders(folder) or [folder] for f in audio_files(part)]
+    return sum(stars) / len(stars) if stars and all(s > 0 for s in stars) else None
+
+
 class Section(QWidget):
     def __init__(self, title, name, link_text=None):
         super().__init__()
@@ -126,6 +137,89 @@ class Section(QWidget):
         self.hint.setVisible(not albums)
 
 
+class _Picture(QWidget):
+    SIZE = 84
+
+    def __init__(self):
+        super().__init__()
+        self.setFixedSize(self.SIZE, self.SIZE)
+        self.image = None
+
+    def show_image(self, image):
+        self.image = image if image is not None and not image.isNull() else None
+        self.update()
+
+    def paintEvent(self, _event):
+        p, box = QPainter(self), QRectF(self.rect())
+        p.setRenderHints(QPainter.Antialiasing | QPainter.SmoothPixmapTransform)
+        clip = QPainterPath()
+        clip.addRoundedRect(box, 5, 5)
+        p.setClipPath(clip)
+        p.fillRect(box, theme.color("line"))
+        if self.image:
+            size = self.image.size().scaled(self.size(), Qt.KeepAspectRatio)
+            p.drawImage(QRectF((self.SIZE - size.width()) / 2, (self.SIZE - size.height()) / 2, size.width(),
+                               size.height()), self.image)
+        else:
+            theme.draw_icon(p, "note", box.adjusted(26, 26, -26, -26), theme.colors["off"])
+
+
+class ContinueCard(QFrame):
+    """Was am Handy zuletzt lief, groß oben auf der Startseite."""
+    accepted = Signal()
+    dismissed = Signal()
+
+    def __init__(self):
+        super().__init__()
+        self.setObjectName("continue")
+        self._folder, self._job = None, None
+        self.picture = _Picture()
+        self.head, self.title, self.detail = QLabel(), QLabel(), QLabel()
+        for label, name in ((self.head, "dim"), (self.title, "homehead"), (self.detail, "dim")):
+            label.setObjectName(name)
+            label.setTextFormat(Qt.PlainText)  # Text kommt vom Server
+            label.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
+        self.play = QPushButton("Weiterhören")
+        self.play.setObjectName("small")
+        self.play.setFocusPolicy(Qt.NoFocus)
+        self.play.clicked.connect(self.accepted)
+        self.close_btn = IconButton("win_close", "Nicht jetzt", (28, 28))
+        self.close_btn.clicked.connect(self.dismissed)
+        text = QVBoxLayout()
+        text.setSpacing(3)
+        text.addStretch(1)
+        for label in (self.head, self.title, self.detail):
+            text.addWidget(label)
+        text.addStretch(1)
+        lay = QHBoxLayout(self)
+        lay.setContentsMargins(12, 12, 10, 12)
+        lay.setSpacing(14)
+        lay.addWidget(self.picture)
+        lay.addLayout(text, 1)
+        lay.addWidget(self.play)
+        lay.addWidget(self.close_btn, 0, Qt.AlignTop)
+        self.hide()
+
+    def set_offer(self, title, album, where, folder):
+        self.head.setText(f"Weiterhören, {where}")
+        self.title.setText(title)
+        self.title.setToolTip(title.replace("<", "&lt;"))
+        self.detail.setText(album)
+        if folder != self._folder:
+            self._folder = folder
+            self.picture.show_image(None)
+            self.stop()
+            self._job = _Covers([folder], round(_Picture.SIZE * self.devicePixelRatioF()))
+            self._job.signals.loaded.connect(
+                lambda path, image: self.picture.show_image(image) if path == self._folder else None)
+            QThreadPool.globalInstance().start(self._job)
+
+    def stop(self):
+        if self._job:
+            self._job.cancelled = True
+            self._job = None
+
+
 class HomePage(QScrollArea):
     """Sammelt selbst (im Hintergrund), was es zeigt; die Daten von außen kommen über `refresh`."""
     choose_new_folder = Signal()
@@ -144,15 +238,22 @@ class HomePage(QScrollArea):
         self.recent = Section("Zuletzt gehört", "Zuletzt gehört")
         self.new = Section("Neu", "Neu, noch nicht fertig bewertet", "Ordner „Neue Musik“ wählen …")
         self.loved = Section("Lieblingsalben", "Lieblingsalben", "Alle zeigen")
+        self.artists = Section("Lieblingskünstler", "Lieblingskünstler", "Alle zeigen")
+        self.added = Section("Zuletzt hinzugefügt", "Zuletzt hinzugefügt")
         self.rediscover = Section("Wiederentdecken", "Wiederentdecken", "Neu mischen")
-        self.sections = (self.recent, self.new, self.loved, self.rediscover)
+        self.sections = (self.recent, self.new, self.loved, self.artists, self.added, self.rediscover)
+        self.card = ContinueCard()
+        top = QHBoxLayout()
+        top.setContentsMargins(18, 0, 18, 0)
+        top.addWidget(self.card)
+        lay.addLayout(top)
         for s in self.sections:
             lay.addWidget(s)
         lay.addStretch(1)
         self.setWidget(body)
         self.new.link.clicked.connect(self.choose_new_folder)
         self.rediscover.link.clicked.connect(self.shuffle)
-        self._jobs, self._all = {}, None
+        self._jobs, self._all, self._newest, self._new_folder = {}, None, None, None
         self.new.note.setText("noch nicht fertig bewertet")
         self.rediscover.note.setText("zufällig aus deiner Sammlung")
         for s in self.sections:
@@ -167,11 +268,15 @@ class HomePage(QScrollArea):
         self.recent.show_albums([album_of(p) for p in recent],
                                 "Noch nichts gehört. Was du abspielst, erscheint hier.")
 
-    def refresh(self, recent, loved, server_on, new_folder):
+    def refresh(self, recent, loved, artists, server_on, new_folder):
         self.set_recent(recent)
         self.loved.show_albums(loved, "Noch keine Lieblingsalben. Öffne ein Album und klicke auf das Herz im Cover."
                                if server_on else "Noch keine Lieblingsalben. Klicke auf das Herz eines Albums.")
         self.loved.link.setVisible(bool(loved))
+        self.artists.show_albums(artists, "Noch keine Lieblingskünstler. Suche einen Künstler und klicke auf das Herz.")
+        self.artists.link.setVisible(bool(artists))
+        self._new_folder = new_folder
+        self._show_added()
         self._load_new(new_folder)
 
     def _load_new(self, folder):
@@ -181,7 +286,7 @@ class HomePage(QScrollArea):
                                      "die neuesten Alben daraus, die noch nicht fertig bewertet sind.")
             return
         self._run("new", lambda cancelled: unfinished(
-            [(p, t) for p, t, _names in scan([folder], cancelled, depth=3)], cancelled),
+            [(p, t) for p, t, _names, _born in scan([folder], cancelled, depth=3)], cancelled),
                   self._on_new)
 
     def _on_new(self, found):
@@ -191,9 +296,18 @@ class HomePage(QScrollArea):
     def take_focus(self):
         self.setFocus()
 
-    def set_collection(self, paths):
+    def _show_added(self):
+        """Was im Ordner für Neues liegt, steht schon unter „Neu“."""
+        if self._newest is None:
+            return
+        inside = os.path.normcase(os.path.normpath(self._new_folder)) + os.sep if self._new_folder else None
+        paths = [p for p in self._newest if not (inside and os.path.normcase(p).startswith(inside))]
+        self.added.show_albums([album_of(p) for p in paths[:ADDED_SHOWN]], "Keine Musik gefunden.")
+
+    def set_collection(self, paths, newest):
         """Alben der ganzen Sammlung. Neu gemischt wird nur, wenn noch nichts dasteht."""
-        self._all = paths
+        self._all, self._newest = paths, newest
+        self._show_added()
         if not self.rediscover.row.count():
             self.shuffle()
 
@@ -221,6 +335,7 @@ class HomePage(QScrollArea):
     def stop(self):
         for job in self._jobs.values():
             job.cancelled = True
+        self.card.stop()
         for row in self.rows():
             row.stop()
 
