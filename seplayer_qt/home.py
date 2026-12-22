@@ -188,6 +188,9 @@ class HomePage(QScrollArea):
         self.new.show_albums([album_of(p, f"{rated} von {total} bewertet") for p, rated, total in found],
                              "Alles bewertet, was neu ist.")
 
+    def take_focus(self):
+        self.setFocus()
+
     def set_collection(self, paths):
         """Alben der ganzen Sammlung. Neu gemischt wird nur, wenn noch nichts dasteht."""
         self._all = paths
@@ -228,6 +231,7 @@ class NavBar(QWidget):
     search = Signal()
     library = Signal()
     saved = Signal()
+    dj = Signal()
 
     def __init__(self):
         super().__init__()
@@ -237,7 +241,8 @@ class NavBar(QWidget):
         self.buttons = {}
         for key, text, tip in (("start", "Start", "Startseite"), ("search", "Suche", "In der ganzen Sammlung suchen"),
                                ("library", "Bibliothek", "Alle Ordner"),
-                               ("saved", "Gemerkt", "Künstler und Alben mit Herz")):
+                               ("saved", "Gemerkt", "Künstler und Alben mit Herz"),
+                               ("dj", "DJ", "Titel nach DJ-Tags")):
             b = QPushButton(text)
             b.setObjectName("nav")
             b.setToolTip(tip)

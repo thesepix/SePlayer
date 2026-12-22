@@ -21,7 +21,7 @@ try:
     from PySide6.QtCore import SIGNAL, QEvent, QPoint, Qt
     from PySide6.QtTest import QTest
     from PySide6.QtWidgets import QApplication, QMessageBox
-    from seplayer_qt import albums, dialogs, models, watch, window
+    from seplayer_qt import albums, dialogs, djview, models, watch, window
     from seplayer_qt.library import PATH
     from seplayer_qt.models import COLUMN_IDS, RATING_COL, TITLE_COL
     from seplayer_qt.stars import STAR_GAP, STAR_SIZE, stars_rect
@@ -935,6 +935,102 @@ class TestAlbumPage(QtCase):
             shutil.copy(self.path("AK1200", "01 - Alpha.wav"), new)
             taglib.write_metadata(new, {"title": "Zugabe", "track": "3"})
             self.wait(lambda: [t["title"] for t in self.win._visible_tracks()] == ["Alpha", "Beta", "Zugabe"])
+
+
+class TestDj(QtCase):
+    def setUp(self):
+        super().setUp()
+        gonic.save_config({"enabled": False, "music_dir": self.base})
+
+    def act(self, menu, text):
+        next(a for a in menu.actions() if a.text() == text).trigger()
+
+    def test_column_menu_marks_all_selected(self):
+        self.open("Aaron")
+        self.table.selectAll()
+        idx = self.win.proxy.index(1, models.DJ_COL)
+        self.table.scrollTo(idx)
+        QTest.mouseClick(self.table.viewport(), Qt.LeftButton, pos=self.table.visualRect(idx).center())
+        m = QApplication.activePopupWidget()
+        self.assertIsNotNone(m)
+        self.assertEqual(len(self.table.selected_rows()), 2)
+        braindance = next(a for a in m.actions() if a.text() == "Braindance")
+        self.act(m, "      New")  # der erste gehört zu Braindance
+        self.assertTrue(braindance.isChecked())
+        m.close()
+        for name in ("01 - Alpha.wav", "02 - Beta.wav"):
+            self.assertEqual(taglib.read_dj(self.path("Aaron", name))[0], "Braindance; Braindance/New")
+        self.assertEqual(idx.data(), "Braindance New")
+        self.assertIsNone(self.playing())
+
+    def test_playbar_button_and_page(self):
+        self.open("Aaron")
+        self.assertFalse(self.win.btn_dj.isEnabled())
+        self.win.play_row(0)
+        self.wait(self.win.btn_dj.isEnabled)
+        self.wait(self.win.player.is_playing)
+        self.win.player.mp.setPosition(12000)
+        self.wait(lambda: self.win.player.position() >= 12)
+        self.win.btn_dj.click()
+        m = QApplication.activePopupWidget()
+        self.assertFalse(self.win.btn_dj.isChecked())
+        self.act(m, "Breakcore")
+        self.assertTrue(self.win.btn_dj.isChecked())
+        m.close()
+        with mock.patch.object(window.QInputDialog, "getText", return_value=("breakcore Hardcore", True)):
+            self.win._new_dj_genre([self.win.player.current])
+        self.wait(self.win.player.is_playing)  # spielt trotz schnell aufeinander folgenden Schreibens weiter
+        self.wait(lambda: 12 <= self.win.player.position() < 20)
+        self.win.nav.buttons["dj"].click()
+        self.wait(lambda: self.win.dj.ready)
+        self.loaded()
+        head = self.win.library.dj
+        self.assertTrue(head.isVisible())
+        self.assertFalse(self.win.library.folders.isVisible())
+        self.assertTrue(self.win.nav.buttons["dj"].isChecked())
+        self.assertEqual([t["path"] for t in self.win.model.tracks], [self.path("Aaron", "01 - Alpha.wav")])
+        head.sub_chips["New"].click()
+        self.loaded()
+        self.assertEqual(self.win.model.rowCount(), 0)
+        self.assertEqual([a.text() for a in head.genre.menu().actions()], ["Hardcore"])
+        head.genre.menu().actions()[0].trigger()
+        self.loaded()
+        self.assertEqual(self.win.model.rowCount(), 1)
+        self.win.go_back()
+        self.assertEqual(self.win._dj, "Breakcore/New")
+        self.win.nav.buttons["library"].click()
+        self.loaded()
+        self.assertTrue(self.win.library.folders.isVisible())
+        self.assertEqual(self.win._folder, self.path("Aaron"))
+
+    def test_index_remembers_and_sees_changes_from_outside(self):
+        a, b = self.path("Aaron", "01 - Alpha.wav"), self.path("AK1200", "02 - Beta.wav")
+        taglib.write_dj(a, "Breakcore")
+        self.open()
+        self.win.show_dj("Breakcore")
+        self.wait(lambda: self.win.model.rowCount() == 1)
+        self.win.close()
+        taglib.write_dj(b, "Breakcore")
+        os.remove(a)
+        self.open()
+        with mock.patch.object(taglib, "read_dj", side_effect=taglib.read_dj) as read:
+            self.win.show_dj("Breakcore")
+            self.wait(lambda: self.win.dj.ready)
+        self.assertEqual([c.args[0] for c in read.call_args_list], [b])  # nur die geänderte Datei gelesen
+        self.assertEqual(self.win.dj.paths("Breakcore"), [b])
+
+    def test_preview_of_old_comments_changes_nothing(self):
+        path = self.path("Aaron", "01 - Alpha.wav")
+        taglib.write_metadata(path, {"comment": "Breakcore Rundown Five"})
+        before = open(path, "rb").read()
+        self.open()
+        self.win.show_dj()
+        self.wait(lambda: self.win.dj.ready)
+        d = djview.CommentsDialog(self.win, self.win.dj.comments())
+        self.addCleanup(d.deleteLater)
+        self.assertEqual([d.tables["sure"].item(0, c).text() for c in range(3)],
+                         ["Breakcore Rundown Five", "1", "Breakcore Rundown 5"])
+        self.assertEqual(open(path, "rb").read(), before)
 
 
 class TestSearch(QtCase):

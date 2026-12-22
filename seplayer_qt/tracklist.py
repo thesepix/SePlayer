@@ -8,7 +8,8 @@ from PySide6.QtWidgets import (QAbstractItemView, QApplication, QHeaderView, QLi
                                QStyledItemDelegate, QTableView)
 
 from . import theme
-from .models import COLUMN_IDS, COLUMNS, DEFAULT_VISIBLE, EDITABLE, RATING_COL, RIGHT_ALIGNED, TITLE_COL
+from .models import (COLUMN_IDS, COLUMNS, DEFAULT_VISIBLE, DJ_COL, EDITABLE, RATING_COL, RIGHT_ALIGNED,
+                     TITLE_COL)
 from .stars import paint_stars, stars_from_x, stars_rect
 
 ROW_H = 26
@@ -19,7 +20,7 @@ EDIT_DELAY_NEW = 900     # … und in einer, die der Klick erst markiert hat (Du
 EDIT_SLACK = 8           # so weit darf die Maus dabei zittern
 SCROLL_MS = 30           # Takt des Mitscrollens, wenn man beim Markieren über den Rand zieht
 FLEX_MIN = 70
-FLEX_COLS = [COLUMN_IDS.index(c) for c in ("title", "artist", "album", "comment", "filename", "path")]
+FLEX_COLS = [COLUMN_IDS.index(c) for c in ("title", "artist", "album", "comment", "filename", "path", "dj")]
 
 
 class RowDelegate(QStyledItemDelegate):
@@ -124,6 +125,7 @@ class Header(QHeaderView):
 class TrackTable(QTableView):
     play_row = Signal(int)           # Zeile in der angezeigten Reihenfolge
     rate_clicked = Signal(int, int)  # Zeile, Sterne
+    dj_clicked = Signal(object)      # Bildschirmposition unter der Zelle; gilt für die markierten Titel
     collect_clicked = Signal(int)    # Plus/Häkchen einer Zeile
     focus_tree = Signal()
     toggle_play = Signal()
@@ -214,7 +216,8 @@ class TrackTable(QTableView):
         free = self.viewport().width() - sum(self.columnWidth(i) for i in visible if i not in flex)
         total = sum(self._weights[i] for i in flex)
         self._fitting = True
-        for n, i in enumerate(flex):
+        # schmale zuerst: was sie wegen der Mindestbreite mehr bekommen, geben die breiten ab
+        for n, i in enumerate(sorted(flex, key=self._weights.get)):
             width = free if n == len(flex) - 1 else round(free * self._weights[i] / total)
             total -= self._weights[i]
             width = max(FLEX_MIN, width)
@@ -475,6 +478,14 @@ class TrackTable(QTableView):
             return
         pos, idx = event.position(), self.indexAt(event.position().toPoint())
         row = idx.row()
+        if (idx.isValid() and idx.column() == DJ_COL and event.button() == Qt.LeftButton
+                and event.modifiers() == Qt.NoModifier):
+            self.setFocus()
+            if row not in self.selected_rows():  # mehrere markiert: gilt für alle
+                self.select_only(row)
+            self._click_row = -1
+            self.dj_clicked.emit(self.viewport().mapToGlobal(self.visualRect(idx).bottomLeft()))
+            return
         plain = event.button() == Qt.LeftButton and event.modifiers() == Qt.NoModifier
         second = plain and self._is_second_click(row, pos)
         arm = (plain and not second and idx.isValid() and COLUMN_IDS[idx.column()] in EDITABLE
@@ -520,6 +531,8 @@ class TrackTable(QTableView):
 
     def mouseDoubleClickEvent(self, event):
         if event.button() != Qt.LeftButton or self._plus_at(event.position()) >= 0:
+            return
+        if self.indexAt(event.position().toPoint()).column() == DJ_COL:
             return
         self._clear_timer.stop()
         self._cancel_edit()

@@ -7,6 +7,7 @@ from concurrent.futures import ThreadPoolExecutor
 from PySide6.QtCore import (QAbstractTableModel, QModelIndex, QObject, QRunnable,
                             Qt, QThreadPool, Signal)
 
+from seplayer import djtags
 from seplayer import tags as taglib
 from seplayer.util import format_size
 
@@ -27,11 +28,13 @@ COLUMNS = [
     ("size", "Größe", 80),
     ("filename", "Datei", 220),
     ("path", "Pfad", 320),
+    ("dj", "DJ", 120),
 ]
 COLUMN_IDS = [c[0] for c in COLUMNS]
 RATING_COL = COLUMN_IDS.index("rating")
 TITLE_COL = COLUMN_IDS.index("title")
-DEFAULT_VISIBLE = ("nr", "title", "artist", "album", "rating", "duration", "comment")
+DJ_COL = COLUMN_IDS.index("dj")
+DEFAULT_VISIBLE = ("nr", "title", "artist", "album", "rating", "duration", "comment", "dj")
 RIGHT_ALIGNED = {"nr", "duration", "year", "disc", "bitrate", "size"}
 # direkt in der Liste änderbar: Spalte -> Tag-Feld
 EDITABLE = {"nr": "track", "disc": "disc", "title": "title", "artist": "artist",
@@ -55,6 +58,8 @@ def _display(track, col):
         return format_size(track.get("size") or 0)
     if col == "rating":
         return ""  # zeichnet der Delegate
+    if col == "dj":
+        return djtags.short(track.get("djtags"), compact=True)
     if col == "title":
         return str(track.get("title") or track.get("filename") or "")
     return str(track.get(EDITABLE.get(col, col)) or "")
@@ -94,6 +99,7 @@ class TrackModel(QAbstractTableModel):
         self._rows = None
         self.playing_path = None
         self.write_guard = None  # z. B. Player.release_file
+        self.on_dj = None        # nach geschriebenen DJ-Tags: on_dj(track)
         self.on_rated = None     # nach jeder geschriebenen Bewertung: on_rated(track)
 
     # --- Qt-API ---
@@ -122,6 +128,8 @@ class TrackModel(QAbstractTableModel):
         if role == Qt.EditRole:
             return int(track.get("rating") or 0) if col == "rating" else str(track.get(EDITABLE.get(col, col)) or "")
         if role == Qt.ToolTipRole:
+            if col == "dj":
+                return djtags.short(track.get("djtags")) or "Klicken, um DJ-Tags zu setzen"
             return track.get("path") if col in ("path", "filename") else _display(track, col) or None
         return None
 
@@ -155,6 +163,20 @@ class TrackModel(QAbstractTableModel):
             self.refresh_track(track)
             if self.on_rated:
                 self.on_rated(track)
+        else:
+            self.write_failed.emit(track["path"], str(taglib.last_error or "unbekannter Fehler"))
+        return ok
+
+    def write_dj(self, track, text):
+        if text == (track.get("djtags") or ""):
+            return True
+        with self._guard(track):
+            ok = taglib.write_dj(track["path"], text)
+        if ok:
+            track["djtags"] = text
+            self.refresh_track(track)
+            if self.on_dj:
+                self.on_dj(track)
         else:
             self.write_failed.emit(track["path"], str(taglib.last_error or "unbekannter Fehler"))
         return ok

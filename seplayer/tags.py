@@ -17,7 +17,7 @@ import time
 
 from mutagen import File as MutagenFile
 from mutagen.id3 import (APIC, COMM, ID3, POPM, TALB, TCOM, TCON, TDRC, TIT2,
-                         TPE1, TPE2, TPOS, TRCK)
+                         TPE1, TPE2, TPOS, TRCK, TXXX)
 
 AUDIO_EXTENSIONS = {
     ".mp3", ".flac", ".ogg", ".oga", ".wav", ".opus",
@@ -307,6 +307,82 @@ def _read_text(tags, field):
     return str(values[0]) if values else ""
 
 
+DJ_FIELD = "DJTAGS"
+_DJ_MP4 = "----:com.apple.iTunes:" + DJ_FIELD
+
+
+def _read_dj(tags):
+    """Eigenes Feld mit den DJ-Tags (siehe djtags.py)."""
+    if hasattr(tags, "getall"):
+        return next((_frame_text(f) for f in tags.getall("TXXX") if f.desc.upper() == DJ_FIELD), "")
+    for key in (DJ_FIELD, _DJ_MP4):
+        try:
+            values = tags.get(key)
+        except (KeyError, ValueError):
+            continue
+        if values:
+            value = values[0]
+            return value.decode("utf-8", "replace") if isinstance(value, bytes) else str(value)
+    return ""
+
+
+def read_dj(path):
+    """Nur (DJ-Tags, Kommentar), schnell genug für die ganze Sammlung. Vom Kommentar die längste Fassung: das
+    alte ID3v1-Feld ist nach 30 Zeichen abgeschnitten."""
+    try:
+        if path.lower().endswith(".mp3"):
+            tags, _had = _load_mp3_id3(path)
+        else:
+            tags = getattr(MutagenFile(_open_path(path)), "tags", None)
+        if tags is None:
+            return "", ""
+        if hasattr(tags, "getall"):
+            found = [_frame_text(f) for f in tags.getall("COMM") if f.desc in ("", "ID3v1 Comment")]
+        else:
+            found = []
+            for key in ("comment", "\xa9cmt"):
+                try:
+                    found += [str(v) for v in tags.get(key) or []]
+                except (KeyError, ValueError):
+                    continue
+        return _read_dj(tags), max(found, key=len, default="").strip("\0 ")
+    except Exception:
+        return "", ""
+
+
+def write_dj(path, text):
+    """DJ-Tags schreiben, sonst nichts; leer löscht das Feld. True bei Erfolg."""
+    global last_error
+    last_error = None
+
+    def put(tags):
+        for frame in [f for f in tags.getall("TXXX") if f.desc.upper() == DJ_FIELD]:
+            tags.delall(frame.HashKey)
+        if text:
+            tags.add(TXXX(encoding=3, desc=DJ_FIELD, text=[text]))
+    try:
+        if path.lower().endswith(".mp3"):
+            tag, had_tag = _load_mp3_id3(path)
+            put(tag)
+            return _save_tag(tag, path, **_id3_save_kwargs(tag, had_tag))
+        audio = MutagenFile(_open_path(path))
+        if audio is None:
+            return _err(RuntimeError("Datei nicht lesbar"))
+        had_tag = audio.tags is not None
+        tags = _ensure_tags(audio)
+        if hasattr(tags, "getall"):
+            put(tags)
+            return _save_audio(audio, path, **_id3_save_kwargs(tags, had_tag))
+        key = _DJ_MP4 if _is_mp4(audio) else DJ_FIELD
+        if text:
+            tags[key] = [text.encode("utf-8") if _is_mp4(audio) else text]
+        elif key in tags:
+            del tags[key]
+        return _save_audio(audio, path)
+    except Exception as exc:
+        return _err(exc)
+
+
 def read_rating_fields(path):
     """Alle erkannten Rating-Felder in Lese-Priorität als {Anzeigename (Rohwert): Sterne 0-5}
     (für den Reiter „Bewertungsfelder“)."""
@@ -444,7 +520,7 @@ def read_metadata(path):
     meta = {key: "" for key in TEXT_FIELDS}
     meta.update({
         "duration": 0.0, "bitrate": 0, "sample_rate": 0, "channels": 0,
-        "size": 0, "rating": 0,
+        "size": 0, "rating": 0, "djtags": "",
         "filename": os.path.basename(path),
         "ext": os.path.splitext(path)[1].lstrip(".").lower(),
         "path": path,
@@ -469,6 +545,7 @@ def read_metadata(path):
         if tags is not None:
             for field in TEXT_FIELDS:
                 meta[field] = _read_text(tags, field)
+            meta["djtags"] = _read_dj(tags)
             meta["year"] = meta["year"][:4]
             meta["track"] = meta["track"].split("/")[0]
             meta["disc"] = meta["disc"].split("/")[0]

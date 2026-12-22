@@ -10,12 +10,13 @@ from seplayer import tags as taglib
 
 from .albums import AlbumView, cover_files
 from .collection import ArtistTile, Job
+from .djview import DjHead
 from .home import Section
 from .library import LetterBar
 from .widgets import CoverView, IconButton
 
 
-LIST_MIN = 570  # so breit braucht die Titelliste ihre üblichen Spalten
+LIST_MIN = 604  # so breit braucht die Titelliste ihre üblichen Spalten
 
 
 class HeartButton(IconButton):
@@ -142,6 +143,8 @@ class LibraryPage(QWidget):
 
         self.album = AlbumHead()
         self.album.hide()
+        self.dj = DjHead()
+        self.dj.hide()
         head = self.head = QFrame()
         head.setObjectName("pagehead")
         head.setFixedHeight(38)
@@ -166,6 +169,7 @@ class LibraryPage(QWidget):
         rl.setContentsMargins(0, 0, 0, 0)
         rl.setSpacing(0)
         rl.addWidget(self.album)
+        rl.addWidget(self.dj)
         rl.addWidget(head)
         rl.addWidget(table, 1)
 
@@ -182,7 +186,8 @@ class LibraryPage(QWidget):
         lay.setContentsMargins(0, 0, 0, 0)
         lay.addWidget(self.split)
 
-    def set_mode(self, album, tree):
+    def set_mode(self, album, tree, dj=False):
+        self.dj.setVisible(dj)
         self.album.setVisible(album)
         self.head.setVisible(not album)
         self.folders.setVisible(tree)

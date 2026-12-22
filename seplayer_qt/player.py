@@ -175,7 +175,9 @@ class Player(QObject):
         if not active:
             yield
             return
-        pos, was_playing = self.position(), self.is_playing()
+        pos, was_playing = self.resume_position(), self.is_playing()
+        if self.mp.mediaStatus() == QMediaPlayer.LoadingMedia:  # zweites Schreiben kurz nach dem ersten
+            was_playing = not self._pending_pause
         self.mp.setSource(QUrl())  # Handle freigeben
         try:
             yield

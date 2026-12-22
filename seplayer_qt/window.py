@@ -13,9 +13,10 @@ from ctypes import wintypes
 from PySide6.QtCore import QByteArray, QEvent, QPersistentModelIndex, QPoint, Qt, QTimer
 from PySide6.QtGui import QAction, QActionGroup, QIcon, QKeySequence, QShortcut
 from PySide6.QtWidgets import (QApplication, QFileDialog, QFrame, QHBoxLayout, QInputDialog, QLabel, QLineEdit,
-                               QMainWindow, QMenu, QMessageBox, QSplitter, QStackedWidget, QSystemTrayIcon, QVBoxLayout, QWidget)
+                               QMainWindow, QMenu, QMessageBox, QPushButton, QSplitter, QStackedWidget,
+                               QSystemTrayIcon, QVBoxLayout, QWidget)
 
-from seplayer import gonic
+from seplayer import djtags, gonic
 from seplayer import state as statelib
 from seplayer import tags as taglib
 from seplayer.util import title_from_filename
@@ -23,6 +24,8 @@ from seplayer.util import title_from_filename
 from . import TEST_EDITION, __version__, theme
 from .collection import ArtistTile, Collection, album_folder, cd_folders
 from .dialogs import ConvertDialog, OrganizeDialog, PreferencesDialog, PropertiesDialog
+from .djindex import DjIndex
+from .djview import CommentsDialog
 from .gonic_link import GonicLink
 from .home import HomePage, NavBar, album_of, remember_folder
 from .library import KIND, LIST_ID, PATH, FolderTree, PlaylistList, display_name, has_subfolders, same_path, subfolders
@@ -133,6 +136,7 @@ class MainWindow(QMainWindow):
         self._length = 0          # Gesamtdauer der angezeigten Titel
         self._cover_path = None
         self._mini_restore = None
+        self._dj = None      # gezeigter DJ-Tag, z. B. „Breakcore/New“
         self._album = False  # zeigt die Liste gerade die Albumseite?
         self._here, self._trail = None, []  # gezeigte Seite und der Weg dorthin (Zurück)
         self.favorites = []  # Ordner mit Herz, die nur SePlayer kennt
@@ -239,6 +243,7 @@ class MainWindow(QMainWindow):
         self.collect = CollectBar()
         rl.addWidget(self.collect)
         self.collection = Collection(self)
+        self.dj = DjIndex(self)
         self.library = LibraryPage(self.tree, self.table)
         self.search = self.library.filter
         self.saved, self.artist, self.results, self.home = SavedPage(), ArtistPage(), SearchPage(), HomePage()
@@ -313,6 +318,13 @@ class MainWindow(QMainWindow):
         self.now_stars = StarBar()
         self.now_stars.setEnabled(False)
         lay.addWidget(self.now_stars)
+        self.btn_dj = QPushButton("DJ")
+        self.btn_dj.setObjectName("djbtn")
+        self.btn_dj.setCheckable(True)
+        self.btn_dj.setEnabled(False)
+        self.btn_dj.setFocusPolicy(Qt.NoFocus)
+        self.btn_dj.setFixedSize(32, 24)
+        lay.addWidget(self.btn_dj)
         self.btn_add = IconButton("plus", "Laufenden Titel zu Playlists hinzufügen")
         self.btn_add.icon_size = 22
         self.btn_add.hide()
@@ -442,6 +454,14 @@ class MainWindow(QMainWindow):
         self.collect.menu.aboutToShow.connect(self._fill_collect_menu)
         self.table.collect_clicked.connect(self._collect_row)
         self.btn_add.clicked.connect(self._show_add_menu)
+        self.btn_dj.clicked.connect(self._show_dj_menu)
+        self.table.dj_clicked.connect(lambda pos: self._dj_menu(self.selected_tracks()).popup(pos))
+        self.model.on_dj = lambda track: self.dj.set(track["path"], track.get("djtags") or "")
+        self.nav.dj.connect(lambda: self.show_dj())
+        self.library.dj.chosen.connect(self.show_dj)
+        self.library.dj.comments.clicked.connect(self._show_old_comments)
+        self.dj.progress.connect(lambda *_: self._update_dj_head())
+        self.dj.changed.connect(self._on_dj_index)
         self.player.state_changed.connect(lambda _playing: self._mark_album())
         for view in self._tile_views():
             view.loved = self.is_loved
@@ -578,12 +598,121 @@ class MainWindow(QMainWindow):
         self._folder, self._recursive = path, bool(cd_folders(path))
         self._load([path], self._recursive, then or (lambda _tracks: self.table.take_focus()), album=True)
 
-    def _load(self, paths, recursive, then, playlist=None, album=False):
+    # ---------- DJ-Tags ----------
+    def show_dj(self, want=None):
+        """DJ-Seite: alle Titel der Sammlung mit diesem Tag."""
+        want = want or self.state.get("dj_want") or djtags.GROUPS[1]
+        self.state["dj_want"] = want
+        if self._folder:
+            self.state["last_folder"] = self._folder
+        self.search.clear()
+        self.lists.selectionModel().clearSelection()
+        self.dj.refresh(gonic.load_config().get("music_dir"))
+        self._folder, self._recursive = None, False
+        self.model.set_tracks([])
+        self._load(self.dj.paths(want), False, None, dj=want)
+        self._update_dj_head()
+
+    def _update_dj_head(self):
+        if not self._dj:
+            return
+        head = self.library.dj
+        head.show_tags(self._dj, self.dj.known(), self.dj.mixes(self._dj.split("/")[0]))
+        done, total = self.dj.state
+        head.status.setText("" if not self.dj.scanning else
+                            f"Lese Tags der Sammlung … {done} von {total}" if total else "Lese Tags der Sammlung …")
+        head.comments.setEnabled(self.dj.ready)
+        head.comments.setToolTip("" if self.dj.ready else "Geht, sobald die Sammlung einmal gelesen ist")
+
+    def _on_dj_index(self, scanned):
+        self._update_dj_head()
+        if scanned and self._dj and self.pages.currentWidget() is self.library and not self.table.selected_rows() \
+                and {t["path"] for t in self.model.tracks} != set(self.dj.paths(self._dj)):
+            self.show_dj(self._dj)
+
+    def _show_old_comments(self):
+        CommentsDialog(self, self.dj.comments()).exec()
+
+    def _dj_menu(self, tracks):
+        """Häkchen für die Titel; bleibt offen, damit mehrere Tags hintereinander gehen."""
+        m = CheckMenu(self)
+        m.setAttribute(Qt.WA_DeleteOnClose)
+        boxes = {}
+
+        def sync():
+            for tag, box in boxes.items():
+                box.setChecked(all(djtags.has(djtags.split(t.get("djtags")), tag) for t in tracks))
+
+        def switch(tag, on):
+            self._change_dj(tracks, lambda tags: djtags.add(tags, tag) if on else djtags.remove(tags, tag))
+            sync()
+
+        def box(tag, text, menu=m):
+            a = boxes[tag] = menu.addAction(text.replace("&", "&&"))
+            a.setCheckable(True)
+            a.triggered.connect(lambda on, tag=tag: switch(tag, on))
+        known = self.dj.known()
+        for group in djtags.GROUPS:
+            box(group, group)
+            for sub in djtags.SUBS:
+                box(f"{group}/{sub}", "      " + sub)
+            genres = [t for t in known if t.startswith(group + "/") and t.split("/")[1] not in djtags.SUBS]
+            if genres:
+                menu = CheckMenu("      Genre", m)
+                m.addMenu(menu)
+                for tag in genres:
+                    box(tag, tag.split("/")[1], menu)
+            m.addSeparator()
+        others = [t for t in known if t.split("/")[0] not in (*djtags.GROUPS, djtags.DOUBLE)]
+        if others:
+            menu = CheckMenu("Weitere", m)
+            m.addMenu(menu)
+            for tag in others:
+                box(tag, tag.replace("/", " "), menu)
+        box(djtags.DOUBLE, djtags.DOUBLE)
+        m.addSeparator()
+        m.addAction("Neues Genre …", lambda: self._new_dj_genre(tracks))
+        sync()
+        return m
+
+    def _change_dj(self, tracks, change):
+        self.model.blockSignals(True)  # bei vielen Dateien EINE Meldung statt eines Dialogs je Datei
+        failed = [t["filename"] for t in tracks
+                  if not self.model.write_dj(t, djtags.join(change(djtags.split(t.get("djtags")))))]
+        self.model.blockSignals(False)
+        for t in tracks:
+            self.model.refresh_track(t)
+        if failed:
+            QMessageBox.warning(self, "DJ-Tags", "Konnte nicht geschrieben werden bei:\n" + "\n".join(failed[:10])
+                                + f"\n\n{taglib.last_error or ''}")
+
+    def _new_dj_genre(self, tracks):
+        text, ok = QInputDialog.getText(self, "Neues Genre", "Name, zum Beispiel „Braindance Techno“:")
+        tag = djtags.parse_genre(text) if ok else ""
+        if tag:
+            self._change_dj(tracks, lambda tags: djtags.add(tags, tag))
+
+    def _show_dj_menu(self):
+        self._update_dj_button()  # der Klick selbst schaltet nichts um
+        track = self.player.current
+        if track:
+            m = self._dj_menu([track])
+            top, size = self.btn_dj.mapToGlobal(self.btn_dj.rect().topRight()), m.sizeHint()
+            m.popup(QPoint(top.x() - size.width(), top.y() - size.height() - 4))
+
+    def _update_dj_button(self):
+        track = self.player.current
+        text = djtags.short(track.get("djtags")) if track else ""
+        self.btn_dj.setEnabled(track is not None)
+        self.btn_dj.setChecked(bool(text))
+        self.btn_dj.setToolTip(f"DJ-Tags: {text}" if text else "DJ-Tags setzen")
+
+    def _load(self, paths, recursive, then, playlist=None, album=False, dj=None):
         """Ordner laden oder, mit `playlist`, deren Dateien in ihrer Reihenfolge."""
         self._want += 1
-        self._playlist, self._album = playlist, album
+        self._playlist, self._album, self._dj = playlist, album, dj
         self.pages.setCurrentWidget(self.library)
-        self.library.set_mode(album, playlist is None and not album)
+        self.library.set_mode(album, not (playlist or album or dj), bool(dj))
         if self._loader:
             self._loader.cancelled = True
         self.tree.forget_pending()
@@ -592,7 +721,7 @@ class MainWindow(QMainWindow):
         self._then = then
         self._fresh = True  # die alte Liste bleibt stehen, bis die ersten neuen Titel da sind
         self._progress = "Lade …"
-        self._loader = load_async(paths, recursive, self._on_batch, self._on_loaded, files=playlist is not None)
+        self._loader = load_async(paths, recursive, self._on_batch, self._on_loaded, files=playlist is not None or dj is not None)
         self._update_view()
 
     def _on_batch(self, loader, tracks, total):
@@ -601,7 +730,7 @@ class MainWindow(QMainWindow):
         if self._fresh:
             self._fresh = False
             self.model.playing_path = self.player.current["path"] if self.player.current else None
-            self._set_playlist_order(self._playlist is not None or self._album)
+            self._set_playlist_order(bool(self._playlist or self._album or self._dj))
             self.model.set_tracks(album_order(tracks) if self._album else tracks)
             self.table.scrollToTop()
         else:
@@ -626,7 +755,7 @@ class MainWindow(QMainWindow):
         if growing is not None and growing is self.player.queue:
             self.player.extend_queue(self._visible_tracks())
         self._update_view()
-        self.watch.watch([] if self._playlist else loader.paths, loader.recursive, loader.dirs)
+        self.watch.watch([] if self._playlist or self._dj else loader.paths, loader.recursive, loader.dirs)
         then, self._then = self._then, None
         if then:  # leerer Ordner
             then([])
@@ -976,6 +1105,8 @@ class MainWindow(QMainWindow):
             return "playlist", self._playlist.id
         if self._album:
             return "album", self._folder
+        if self._dj:
+            return "dj", self._dj
         return ("folder", self._folder, self._recursive) if self._folder else None
 
     def _note_place(self):
@@ -1003,6 +1134,8 @@ class MainWindow(QMainWindow):
             self._show_results()
         elif kind == "playlist":
             self.show_playlist(rest[0])
+        elif kind == "dj":
+            self.show_dj(rest[0])
         elif kind == "album":
             self.show_album(rest[0])
         elif self._folder and same_path(self._folder, rest[0]) and self._recursive == rest[1]:
@@ -1034,7 +1167,7 @@ class MainWindow(QMainWindow):
             self.tree.select_path(self._folder)
         if not self._folder:
             folder = self.state.get("last_folder")
-            if self._playlist or not (isinstance(folder, str) and os.path.isdir(folder)):
+            if self._playlist or self._dj or not (isinstance(folder, str) and os.path.isdir(folder)):
                 self._clear_list()
             if isinstance(folder, str) and os.path.isdir(folder):
                 self.goto_folder(folder)
@@ -1056,6 +1189,7 @@ class MainWindow(QMainWindow):
             self._loader = None
         self._then = self._growing_queue = self._playlist = self._folder = None
         self._recursive = self._album = False
+        self._dj = None
         self.tree.forget_pending()
         self.lists.forget_pending()
         self.watch.pause()
@@ -1127,7 +1261,7 @@ class MainWindow(QMainWindow):
 
     def _leave_table(self):
         """← oder Rücktaste in der Liste: zum Baum, von der Albumseite zurück."""
-        if self._album:
+        if self._album or self._dj:
             self.go_back()
             self._focus_main()
         else:
@@ -1425,6 +1559,9 @@ class MainWindow(QMainWindow):
             self.show_folder(self._folder, self._recursive)
         elif self._playlist:
             self.show_playlist(self._playlist.id)
+        elif self._dj:
+            self.dj.refresh(gonic.load_config().get("music_dir"), force=True)
+            self.show_dj(self._dj)
         self.link.refresh_lists(now=True)
 
     def _open_folder_dialog(self):
@@ -1539,6 +1676,11 @@ class MainWindow(QMainWindow):
             a = QAction(text, m)
             a.triggered.connect(lambda _=False, slot=slot: slot())
             actions.append(a)
+        dj = self._dj_menu(tracks)
+        dj.setAttribute(Qt.WA_DeleteOnClose, False)
+        dj.setParent(m, dj.windowFlags())
+        dj.setTitle("DJ-Tags" + n)
+        actions.append(dj.menuAction())
         if self.link.sync:
             paths = [t["path"] for t in tracks]
             sub = self._add_playlist_menu(m, lambda: paths)
@@ -1639,14 +1781,16 @@ class MainWindow(QMainWindow):
         elif self._playlist:
             hint = "Kein Titel dieser Playlist liegt auf diesem Rechner" if self._playlist.entries \
                 else "Diese Playlist ist leer"
+        elif self._dj:
+            hint = "Noch kein Titel mit diesem DJ-Tag. Setze ihn mit dem DJ-Knopf unten oder in der Spalte „DJ“."
         else:
             hint = "Links einen Ordner auswählen"
         self.table.set_hint(hint)
         self.top.collect_btn.setVisible(self.link.sync is not None and self._mini_restore is None)
         page = self.pages.currentWidget()
         self.nav.set_page({self.home: "start", self.results: "search", self.saved: "saved"}.get(
-            page, None if (self._playlist or self._album) and page is self.library else "library" if page is self.library else None))
-        self.library.title.setText(self._playlist.name if self._playlist else
+            page, "dj" if self._dj and page is self.library else None if (self._playlist or self._album) and page is self.library else "library" if page is self.library else None))
+        self.library.title.setText(self._playlist.name if self._playlist else self._dj.replace("/", " ") if self._dj else
                                    display_name(self._folder) if self._folder else "")
         self._note_place()
         self._update_love()
@@ -1667,6 +1811,8 @@ class MainWindow(QMainWindow):
                      {self.home: "Start", self.saved: "Gemerkt", self.results: "Suche"}[page], "")]
         if self._playlist:
             return [(f"Playlist: {self._playlist.name}", "")]
+        if self._dj:
+            return [("DJ", "")]
         if not self._folder:
             return [("SePlayer", "")]
         parts, path = [], os.path.normpath(self._folder)
@@ -1733,6 +1879,7 @@ class MainWindow(QMainWindow):
         self.now.set_text(title, rest)
         self.now_stars.setEnabled(True)
         self.now_stars.set_rating(track.get("rating"))
+        self._update_dj_button()
         artist = f"{track['artist']} – " if track.get("artist") else ""
         self.setWindowTitle(f"{artist}{title} — SePlayer")
         if self.tray:
@@ -1967,6 +2114,7 @@ class MainWindow(QMainWindow):
         self.home.stop()
         self.library.album.stop()
         self.collection.stop()
+        self.dj.stop()
         for view in self._tile_views():
             view.stop()
         self._album_want = None
