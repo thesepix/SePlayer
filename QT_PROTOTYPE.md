@@ -9,7 +9,9 @@ Eigener Zustand in `state_qt.json`. Beim ersten Start werden Favoriten, Ordner u
 
 ## Anders als in der tkinter-Version
 - Eine obere Zeile, die unter Windows/macOS zugleich Titelleiste ist; Mini-Player; Seitenleiste ausblendbar.
-- Favoriten über dem Ordnerbaum, Pfadzeile mit anklickbaren Ebenen, Sterne des laufenden Titels in der Player-Leiste.
+- Umbau (test2): links nur Start/Suche/Bibliothek/Gemerkt und Playlists; ein Herz für Künstler und Alben (gonic `star`),
+  alte Ordner-Favoriten wandern einmalig dorthin, übrige Ordner bleiben als gemerkte Ordner nur in SePlayer.
+- Pfadzeile mit anklickbaren Ebenen, Sterne des laufenden Titels in der Player-Leiste.
 - Wiedergabe über QtMultimedia statt pygame (auch M4A/WMA).
 - Große Ordner laden in Portionen, Konvertieren und Suchen laufen im Hintergrund.
 - Systemordner und versteckte Ordner (`$…`, `.…`) erscheinen nicht im Baum.

@@ -312,43 +312,28 @@ class TestTree(QtCase):
 
 
 class TestFavorites(QtCase):
-    def test_pin_use_and_unpin(self):
+    """Herzen ohne Musikserver: gemerkte Ordner, nur in SePlayer."""
+
+    def test_heart_of_open_folder(self):
         self.open("Aaron")
-        self.assertTrue(self.win.favs.isHidden())
-        self.win._toggle_pin()
+        heart = self.win.library.heart
+        self.assertFalse(heart.active)
+        heart.click()
+        self.assertTrue(heart.active)
         self.go("AK1200")
-        self.win._toggle_pin()
-        favs = self.win.favs
-        self.assertEqual([favs.folders.index(r, 0).data() for r in range(4)],
-                         ["Favoriten", "Aaron", "AK1200", "Alle Favoriten"])
-        QTest.mouseClick(favs.viewport(), Qt.LeftButton, pos=favs.visualRect(favs.folders.index(1, 0)).center())
-        self.settle()
+        self.assertFalse(heart.active)
+        self.win._love_shown()
+        self.assertEqual(self.win.favorites, [self.path("Aaron"), self.path("AK1200")])
+        self.assertTrue(self.tree.loved(self.path("Aaron")))
+        self.win.nav.buttons["saved"].click()
+        self.win.saved.buttons["folders"].click()
+        view = self.win.saved.views["folders"]
+        self.assertEqual([view.item(i).data(albums.ALBUM).name for i in range(view.count())], ["Aaron", "AK1200"])
+        QTest.mouseClick(view.viewport(), Qt.LeftButton, pos=view.visualRect(view.model().index(0, 0)).center())
         self.loaded()
         self.assertEqual(self.win._folder, self.path("Aaron"))
-        self.assertFalse(self.tree.selectionModel().hasSelection())
-        self.key(Qt.Key_Backspace, favs)
-        self.loaded()
-        self.assertEqual(self.win._folder, self.base)
-        self.assertTrue(self.tree.hasFocus())
-        self.go("AK1200")
-        self.win._toggle_pin()
-        self.assertEqual(favs.favorites, [self.path("Aaron")])
-
-    def test_arrow_moves_between_favorites_and_tree(self):
-        self.open(favorites=[self.path("Aaron")])
-        self.tree.enter_from(1)
-        self.key(Qt.Key_Up)
-        self.assertTrue(self.win.favs.hasFocus())
-        self.assertEqual(self.current(self.win.favs), "Aaron")
-        self.key(Qt.Key_Down, self.win.favs)
-        self.assertTrue(self.tree.hasFocus())
-
-    def test_all_favorites_plays_without_duplicates(self):
-        self.open(favorites=[self.path("Music"), self.path("Music", "Album1")])
-        self.win.show_all_favorites(True)
-        self.loaded()
-        self.assertEqual(self.win.model.rowCount(), 4)
-        self.assertIsNotNone(self.playing())
+        heart.click()
+        self.assertEqual(self.win.favorites, [self.path("AK1200")])
 
     def test_offline_favorite_is_kept(self):
         gone = self.path("USB-Stick")
@@ -429,13 +414,13 @@ class TestList(QtCase):
         self.click(self.cell(1))
         self.assertIsNone(self.playing())
 
-    def test_selecting_does_not_read_cover_before_second_click(self):
+    def test_selecting_does_not_read_cover(self):
         self.open("Aaron")
         self.settle(700)
         with mock.patch.object(taglib, "read_cover", return_value=None) as read:
             self.click(self.cell(1))
+            self.settle(100)
             self.assertFalse(read.called)
-            self.wait(lambda: read.called)
 
     def test_tree_arrow_opens_and_closes_by_mouse(self):
         self.open("Aaron")
@@ -627,10 +612,12 @@ class TestList(QtCase):
 
         def total():
             return sum(self.table.columnWidth(i) for i in range(len(COLUMN_IDS)) if not self.table.isColumnHidden(i))
-        for width in (1500, 900, 1200):
+        for width in (1500, 960, 1200):
             self.win.resize(width, 600)
             self.settle()
             self.assertEqual(total(), self.table.viewport().width())
+        self.win.resize(1500, 600)
+        self.settle()
         self.table.set_column_visible(COLUMN_IDS.index("genre"), True)
         self.assertEqual(total(), self.table.viewport().width())
         album = COLUMN_IDS.index("album")
@@ -726,7 +713,7 @@ class TestWindow(QtCase):
         before = open(statelib.state_path(), "rb").read()
         self.open()
         self.loaded()
-        self.assertEqual(self.win.favs.favorites, [self.path("Aaron")])
+        self.assertEqual(self.win.favorites, [self.path("Aaron")])
         self.assertEqual((self.win._folder, self.win.volume.value()), (self.path("AK1200"), 33))
         self.win.close()
         self.assertEqual(open(statelib.state_path(), "rb").read(), before)
@@ -790,7 +777,7 @@ class TestHome(QtCase):
         self.assertTrue(self.win.nav.buttons["start"].isChecked())
         self.win.nav.buttons["library"].click()
         self.loaded()
-        self.assertIs(self.win.pages.currentWidget(), self.table)
+        self.assertIs(self.win.pages.currentWidget(), self.win.library)
         self.assertEqual(self.win.model.rowCount(), 2)
         self.assertTrue(self.win.nav.buttons["library"].isChecked())
         self.win.nav.buttons["start"].click()
@@ -798,7 +785,7 @@ class TestHome(QtCase):
 
     def test_start_page_can_be_switched_off(self):
         self.open("Aaron", start_home=False)
-        self.assertIs(self.win.pages.currentWidget(), self.table)
+        self.assertIs(self.win.pages.currentWidget(), self.win.library)
 
     def test_played_folders_appear_under_recent(self):
         self.open("Aaron")
@@ -850,7 +837,85 @@ class TestHome(QtCase):
         row.play.emit(album)
         self.wait(lambda: self.playing() is not None, msg="Abspielen")
         self.assertEqual(os.path.dirname(self.playing()), album.path)
-        self.assertIs(self.win.pages.currentWidget(), self.table)
+        self.assertIs(self.win.pages.currentWidget(), self.win.library)
+
+
+class TestSearch(QtCase):
+    """Suche beim Tippen über die ganze Sammlung."""
+
+    def setUp(self):
+        super().setUp()
+        for cd in ("CD1", "CD2"):
+            shutil.copytree(self.path("Aaron"), self.path("Music", "[1999] Größte Töne", cd))
+        os.rename(self.path("zebra"), self.path("#Mix"))
+        shutil.copy(self.path("Aaron", "01 - Alpha.wav"), self.path("#Mix", "Sonderbar.wav"))
+        shutil.copytree(self.path("Aaron"), self.path("µ-Ziq", "Lunatic"))
+        gonic.save_config({"enabled": False, "music_dir": self.base})
+
+    def names(self, view):
+        return [view.item(i).data(albums.ALBUM).name for i in range(view.count())]
+
+    def find(self, text):
+        self.win.find.setText(text)
+        self.wait(lambda: self.win.collection.ready and not self.win._find_timer.isActive())
+        res = self.win.results
+        return self.names(res.artists.row), self.names(res.albums.row), res.titles.count()
+
+    def test_groups_accents_and_cds(self):
+        self.open()
+        self.assertEqual(self.find("u-ziq")[:2], (["µ-Ziq"], ["Lunatic"]))
+        for text in ("grosste tone", "GRÖßTE  töne"):
+            self.assertEqual(self.find(text)[1], ["[1999] Größte Töne"])  # CD1 + CD2 = ein Album
+        self.assertEqual(self.find("mix")[0], [])  # „#Mix“ ist kein Künstler
+        self.assertEqual(self.find("sonderbar")[2], 1)
+        self.find("gibtsnicht")
+        self.assertIn("Nichts gefunden", self.win.results.hint.text())
+
+    def test_title_plays_and_back_leads_to_hits(self):
+        self.open()
+        self.find("lunatic beta")
+        self.win.find.setFocus()
+        self.key(Qt.Key_Return, self.win.find)
+        self.assertTrue(self.win.results.titles.hasFocus())
+        self.key(Qt.Key_Return, self.win.results.titles)
+        self.loaded()
+        self.wait(self.playing)
+        self.assertEqual(self.playing(), self.path("µ-Ziq", "Lunatic", "02 - Beta.wav"))
+        self.win.go_back()
+        self.assertIs(self.win.pages.currentWidget(), self.win.results)
+        self.win.go_back()
+        self.assertIs(self.win.pages.currentWidget(), self.win.home)
+
+    def test_album_of_two_cds_plays_as_one(self):
+        self.open()
+        self.find("größte")
+        row = self.win.results.albums.row
+        row.play.emit(row.item(0).data(albums.ALBUM))
+        self.wait(self.playing)
+        self.loaded()
+        self.assertEqual(self.win.model.rowCount(), 4)
+        self.assertEqual(row.playing_path, self.path("Music", "[1999] Größte Töne"))
+
+    def test_escape_and_empty_field(self):
+        self.open("Aaron")
+        self.win._open_search()
+        self.assertTrue(self.win.nav.buttons["search"].isChecked())
+        self.find("music")
+        self.key(Qt.Key_Escape, self.win.find)
+        self.assertEqual(self.win.find.text(), "")
+        self.key(Qt.Key_Escape, self.win.find)
+        self.assertIs(self.win.pages.currentWidget(), self.win.library)
+        self.assertEqual(self.win._folder, self.path("Aaron"))
+
+    def test_letters_jump_without_loading(self):
+        self.open("Aaron")
+        self.win.library.letters.jump.emit("M")
+        self.settle(300)
+        self.assertEqual((self.current(), self.win._folder), ("Music", self.path("Aaron")))
+        self.win.library.letters.jump.emit("#")
+        self.assertEqual(self.current(), "#Mix")
+        self.win.library.letters.jump.emit("C")  # keiner mit C: der nächste
+        self.assertEqual(self.current(), "Music")
 
 
 class TestHomeHelpers(unittest.TestCase):
@@ -996,19 +1061,6 @@ class TestDialogs(QtCase):
                 self.win._titles_from_filenames()
             self.assertEqual(taglib.read_metadata(self.path("Aaron", "01 - Alpha.wav"))["title"], title)
 
-    def test_search_everywhere_plays_hit(self):
-        self.open("Aaron")
-        d = dialogs.SearchDialog(self.win, self.base)
-        self.addCleanup(d.close)
-        d.open_track.connect(self.win.goto_track)
-        d.query.setText("band beta")
-        d._toggle()
-        self.wait(lambda: d.job is None)
-        self.assertEqual(d.results.count(), 4)
-        d.results.itemActivated.emit(d.results.item(1))
-        self.loaded()
-        self.assertEqual(self.playing(), self.path("AK1200", "02 - Beta.wav"))
-
     def test_convert(self):
         if not fileops.find_ffmpeg():
             self.skipTest("ffmpeg fehlt")
@@ -1027,7 +1079,8 @@ class TestGonic(QtCase):
 
     def setUp(self):
         super().setUp()
-        self.server = FakeGonic([f"{d}/{n}.wav" for d in ("Aaron", "AK1200") for n in ("01 - Alpha", "02 - Beta")])
+        self.server = FakeGonic([f"{d}/{n}.wav" for d in ("Aaron", "AK1200", "Music/Album1", "Music/Album2")
+                                 for n in ("01 - Alpha", "02 - Beta")])
         self.addCleanup(self.server.close)
         salt, token = gonic.make_token(PASSWORD)
         self.cfg = {"enabled": True, "url": self.server.url, "user": USER, "salt": salt, "token": token,
@@ -1152,42 +1205,108 @@ class TestGonic(QtCase):
         return self.menu(self.table, self.table.visualRect(self.win.proxy.index(row, TITLE_COL)).center(), self.win._table_menu)
 
     def side(self):
-        m = self.win.favs.folders
+        m = self.win.lists.folders
         return [m.index(r, 0).data() for r in range(m.rowCount())]
 
     def test_love_album_and_play_it_from_the_view(self):
         self.start("Aaron")
-        cover = self.win.cover
-        self.wait(lambda: cover.love is False)
-        self.assertEqual(self.side(), ["Lieblingsalben"])
-        cover.love_clicked.emit()
+        heart = self.win.library.heart
+        heart.click()
         self.wait(lambda: self.server.stars)
-        self.wait(lambda: cover.love)
-        self.assertTrue(self.tree.loved(self.path("Aaron")))
+        self.wait(lambda: heart.active)
+        self.assertEqual(self.win.favorites, [])
         self.server.stars.append(self.server.dirs["AK1200"])  # inzwischen am Handy
-        self.win.favs.setCurrentIndex(self.win.favs.folders.index(0, 0))
+        self.win.nav.buttons["saved"].click()
         self.wait(lambda: self.win.albums.count() == 2)
         self.assertTrue(self.win.albums.isVisible())
-        self.assertIn("2 Lieblingsalben", self.win.foot.text())
+        self.assertIn("2 Alben", self.win.foot.text())
         self.assertEqual(self.win.albums.item(0).data(albums.ALBUM).path, self.path("AK1200"))
-        self.win.search.setText("aaron")
-        self.assertEqual(self.win.albums.visible_count(), 1)
-        self.win.search.clear()
+        self.win.albums.setCurrentRow(0)
         self.win.albums.take_focus()
         self.key(Qt.Key_Return, self.win.albums)
         self.wait(self.playing)
         self.assertEqual(self.playing(), self.path("AK1200", "01 - Alpha.wav"))
         self.assertTrue(self.table.isVisible())
         self.assertEqual(self.current(), "AK1200")
-        self.win._unlove(self.win.link.loved(self.path("AK1200")))
+        self.win.btn_love.click()  # Herz in der Player-Leiste
         self.wait(lambda: len(self.server.stars) == 1)
+        self.wait(lambda: not self.win.btn_love.active)
+
+    def tile_heart(self, view, row=0):
+        rect = view.visualRect(view.model().index(row, 0))
+        QTest.mouseClick(view.viewport(), Qt.LeftButton, pos=albums.heart_rect(rect).center().toPoint())
+
+    def test_artist_page_and_hearts(self):
+        self.server.artists = {"ar-1": "Someone", "ar-2": "music"}
+        self.start()
+        self.wait(lambda: self.win.collection.ready and self.win.link._lists_ok)
+        self.win.find.setText("musi")
+        self.wait(lambda: self.win.results.artists.row.count() == 1)
+        self.assertIs(self.win.pages.currentWidget(), self.win.results)
+        row = self.win.results.artists.row
+        QTest.mouseClick(row.viewport(), Qt.LeftButton, pos=row.visualRect(row.model().index(0, 0)).center())
+        page = self.win.artist
+        self.assertIs(self.win.pages.currentWidget(), page)
+        self.assertEqual([page.view.item(i).data(albums.ALBUM).name for i in range(page.view.count())], ["Album1", "Album2"])
+        page.heart.click()
+        self.wait(lambda: self.server.artist_stars == ["ar-2"])
+        self.wait(lambda: page.heart.active)
+        self.tile_heart(page.view, 1)
+        self.wait(lambda: self.server.stars == [self.server.dirs["Music/Album2"]])
+        self.wait(lambda: self.win.is_loved(self.path("Music", "Album2")))
+        self.assertIs(self.win.pages.currentWidget(), page)
+        self.win.show_saved("artists")
+        view = self.win.saved.views["artists"]
+        self.wait(lambda: view.count() == 1)
+        self.assertEqual(view.item(0).data(albums.ALBUM).path, self.path("Music"))
+        self.tile_heart(view)
+        self.wait(lambda: self.server.artist_stars == [])
+        self.wait(lambda: view.count() == 0)
+        self.win.top.back_btn.click()
+        self.assertIs(self.win.pages.currentWidget(), page)
+        self.win.top.back_btn.click()
+        self.assertIs(self.win.pages.currentWidget(), self.win.results)
+        self.assertEqual(self.win.find.text(), "musi")
+
+    def test_artist_named_differently_in_tags(self):
+        self.server.artists = {"ar-1": "Band"}  # so heißt er in den Tags, der Ordner heißt „Music“
+        self.start()
+        self.win.toggle_heart(self.path("Music"))
+        self.wait(lambda: self.win.is_loved(self.path("Music")))
+        self.assertEqual(self.server.artist_stars, ["ar-1"])
+        self.win.close()
+        self.open()
+        self.wait(lambda: self.win.is_loved(self.path("Music")))
+
+    def test_unknown_artist_is_told(self):
+        self.start()
+        self.win.toggle_heart(self.path("Music"))
+        self.wait(lambda: self.warnings)
+        self.assertIn("keinen Künstler", self.warnings[0])
+
+    def test_old_favorites_become_hearts_once(self):
+        self.server.artists = {"ar-1": "Music"}
+        gonic.save_config(self.cfg)
+        gone = self.path("USB-Stick")
+        self.open(favorites=[self.path("Aaron"), self.path("Music"), self.path("zebra"), gone])
+        self.wait(lambda: len(self.win.favorites) == 2)
+        self.assertEqual(self.server.stars, [self.server.dirs["Aaron"]])
+        self.assertEqual(self.server.artist_stars, ["ar-1"])
+        self.assertEqual(self.win.favorites, [self.path("zebra"), gone])
+        self.assertEqual(self.warnings, [])
+        self.win.toggle_heart(self.path("Aaron"))
+        self.wait(lambda: not self.server.stars)
+        self.win.close()
+        self.open()
+        self.settle(300)
+        self.assertEqual(self.server.stars, [])
 
     def test_play_button_on_cover_keeps_the_view(self):
         self.server.stars = [self.server.dirs["Aaron"], self.server.dirs["AK1200"]]
         self.start("Aaron")
         view = self.win.albums
         self.wait(lambda: view.count() == 2)
-        self.win.favs.setCurrentIndex(self.win.favs.folders.index(0, 0))
+        self.win.show_saved("albums")
         self.wait(view.isVisible)
         row = {view.item(i).data(albums.ALBUM).path: i for i in (0, 1)}
 
@@ -1229,9 +1348,9 @@ class TestGonic(QtCase):
         self.list_menu(1)["Zu Playlist hinzufügen/Mix"].trigger()
         self.wait(lambda: len(self.server.lists["pl-1"][1]) == 3)
         self.settle(50)
-        favs = self.win.favs
-        self.assertEqual(self.side(), ["Lieblingsalben", "Playlists", "Mix"])
-        favs.setCurrentIndex(favs.folders.index(2, 0))
+        favs = self.win.lists
+        self.assertEqual(self.side(), ["Playlists  ▾", "Mix"])
+        favs.setCurrentIndex(favs.folders.index(1, 0))
         self.wait(lambda: self.win._playlist and not self.win._loader)
         expected = [self.BETA, self.ALPHA, "AK1200/01 - Alpha.wav"]  # eigene Reihenfolge, nicht sortiert
         self.assertEqual([os.path.relpath(t["path"], self.base).replace(os.sep, "/") for t in self.win._visible_tracks()],
@@ -1248,7 +1367,7 @@ class TestGonic(QtCase):
         self.assertEqual([t["title"] for t in self.win._visible_tracks()], ["Beta", "Alpha"])
         with mock.patch.object(QMessageBox, "question", return_value=QMessageBox.Yes):
             self.win._delete_playlist(self.win.link.playlists[0])
-            self.wait(lambda: self.side() == ["Lieblingsalben"])
+            self.wait(lambda: self.side() == [])
 
     def plus(self, row):
         self.click_list(self.table.plus_rect(self.win.proxy.index(row, TITLE_COL)).center())
@@ -1317,19 +1436,16 @@ class TestGonic(QtCase):
         self.wait(lambda: self.songs("pl-1") == self.songs("pl-2") == [self.ALPHA])
         self.assertEqual(self.win.btn_add.name, "check")
 
-    def test_love_on_cover(self):
+    def test_playlists_fold(self):
+        self.server.lists["pl-1"] = ["Mix", [], USER]
         self.start("Aaron")
-        cover = self.win.cover
-        self.wait(lambda: cover.love is False)
-        QTest.mouseClick(cover, Qt.LeftButton, pos=cover._badge().center().toPoint())
-        self.wait(lambda: cover.love)
-        self.assertEqual(self.server.stars, [self.server.dirs["Aaron"]])
-        QTest.mouseClick(cover, Qt.LeftButton, pos=cover.rect().center())
-        self.settle(100)
-        self.assertTrue(cover.love)  # ein einfacher Klick aufs Bild tut nichts
-        QTest.mouseDClick(cover, Qt.LeftButton, pos=cover.rect().center())
-        self.wait(lambda: not cover.love)
-        self.assertEqual(self.server.stars, [])
+        self.wait(lambda: self.side() == ["Playlists  ▾", "Mix"])
+        lists = self.win.lists
+        QTest.mouseClick(lists.viewport(), Qt.LeftButton, pos=lists.visualRect(lists.folders.index(0, 0)).center())
+        self.assertEqual(self.side(), ["Playlists (1)  ▸"])
+        self.win.close()
+        self.open()
+        self.wait(lambda: self.side() == ["Playlists (1)  ▸"])
 
     def test_whole_folder_to_playlist_and_failures_are_told(self):
         self.server.lists["pl-1"] = ["Mix", [], USER]
@@ -1356,7 +1472,6 @@ class TestGonic(QtCase):
 
     def test_without_server_nothing_is_shown(self):
         self.open("Aaron")
-        self.assertIsNone(self.win.cover.love)
         self.assertEqual(self.side(), [])
         self.assertFalse(any("Playlist" in t or "Lieblings" in t for t in self.list_menu()))
 
@@ -1421,7 +1536,7 @@ class TestGonic(QtCase):
         self.wait(lambda: "Passwort stimmen nicht" in g.result.text())
         g.password.setText(PASSWORD)
         g.test.click()
-        self.wait(lambda: "2 von 2" in g.result.text())
+        self.wait(lambda: "3 von 3" in g.result.text())
         self.assertIn("Speichern", g.result.text())
         cfg = g.config({"own_bookmarks": ["tr-1"]})
         self.assertNotIn("own_bookmarks", cfg)  # galt für einen anderen Server

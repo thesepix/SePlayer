@@ -1,0 +1,277 @@
+"""Seiten im Hauptbereich: Bibliothek (Ordnerbaum + Titelliste), Gemerkt, Künstler und Suche."""
+import os
+
+from PySide6.QtCore import Qt, Signal
+from PySide6.QtWidgets import (QButtonGroup, QFrame, QHBoxLayout, QLabel, QLineEdit, QListWidget, QListWidgetItem,
+                               QPushButton, QScrollArea, QSplitter, QStackedWidget, QVBoxLayout, QWidget)
+
+from .albums import AlbumView
+from .collection import ArtistTile
+from .home import Section
+from .library import LetterBar
+from .widgets import IconButton
+
+
+LIST_MIN = 570  # so breit braucht die Titelliste ihre üblichen Spalten
+
+
+class HeartButton(IconButton):
+    def __init__(self, size=(34, 28), icon=19):
+        super().__init__("heart", "Merken", size)
+        self.icon_size, self.color = icon, "heart"
+
+    def set_loved(self, loved, what=""):
+        self.set_icon("heart_on" if loved else "heart", active=loved)
+        self.set_tip(f"{what} nicht mehr merken" if loved else f"{what} merken")
+
+
+class LibraryPage(QWidget):
+    """Links der Baum mit A–Z, rechts die Titel; darüber Herz des Ordners und das Filterfeld."""
+
+    def __init__(self, tree, table):
+        super().__init__()
+        self.table = table
+        self.letters = LetterBar()
+        self.folders = QWidget()
+        self.folders.setObjectName("side")
+        fl = QHBoxLayout(self.folders)
+        fl.setContentsMargins(0, 6, 2, 6)
+        fl.setSpacing(0)
+        fl.addWidget(tree, 1)
+        fl.addWidget(self.letters)
+        self.folders.setMinimumWidth(170)
+
+        head = QFrame()
+        head.setObjectName("pagehead")
+        head.setFixedHeight(38)
+        hl = QHBoxLayout(head)
+        hl.setContentsMargins(8, 0, 10, 0)
+        self.heart = HeartButton()
+        self.title = QLabel()
+        self.title.setObjectName("homehead")
+        self.title.setMinimumWidth(10)
+        self.filter = QLineEdit(placeholderText="Diese Liste filtern")
+        self.filter.setClearButtonEnabled(True)
+        self.filter.setToolTip("Zeigt nur passende Titel dieser Liste (Strg+F)")
+        self.filter.setAccessibleName("Diese Liste filtern")
+        self.filter.setFixedHeight(26)
+        self.filter.setMinimumWidth(90)
+        self.filter.setMaximumWidth(230)
+        hl.addWidget(self.heart)
+        hl.addWidget(self.title, 3)
+        hl.addWidget(self.filter, 2)
+        right = QWidget()
+        rl = QVBoxLayout(right)
+        rl.setContentsMargins(0, 0, 0, 0)
+        rl.setSpacing(0)
+        rl.addWidget(head)
+        rl.addWidget(table, 1)
+
+        self.split = QSplitter(Qt.Horizontal)
+        self.split.setHandleWidth(1)
+        self.split.setChildrenCollapsible(False)
+        self.split.addWidget(self.folders)
+        self.split.addWidget(right)
+        self.split.setStretchFactor(1, 1)
+        self.wanted = 300  # Breite des Baums, wenn genug Platz ist
+        self.split.setSizes([self.wanted, 650])
+        self.split.splitterMoved.connect(lambda *_: setattr(self, "wanted", self.split.sizes()[0]))
+        lay = QHBoxLayout(self)
+        lay.setContentsMargins(0, 0, 0, 0)
+        lay.addWidget(self.split)
+
+    def restore(self, width):
+        self.wanted = width if isinstance(width, int) and 100 < width < 2000 else self.wanted
+        self._share()
+
+    def _share(self):
+        """In schmalen Fenstern gibt zuerst der Baum Platz ab, nicht die Titelliste."""
+        if not self.folders.isHidden():
+            total = self.width() - self.split.handleWidth()
+            tree = max(self.folders.minimumWidth(), min(self.wanted, total - LIST_MIN))
+            self.split.setSizes([tree, total - tree])
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        self._share()
+
+    def take_focus(self):
+        self.table.take_focus()
+
+
+class SavedPage(QWidget):
+    """„Gemerkt“: alles mit Herz. Ordner, die weder Album noch Künstler sind, haben nur dann einen Reiter,
+    wenn es welche gibt."""
+
+    TABS = (("artists", "Künstler"), ("albums", "Alben"), ("folders", "Ordner"))
+    tab_changed = Signal(str)
+
+    def __init__(self):
+        super().__init__()
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(0, 0, 0, 0)
+        lay.setSpacing(0)
+        head = QFrame()
+        head.setObjectName("pagehead")
+        hl = QHBoxLayout(head)
+        hl.setContentsMargins(18, 14, 18, 6)
+        title = QLabel("Gemerkt")
+        title.setObjectName("pagetitle")
+        hl.addWidget(title)
+        hl.addSpacing(14)
+        self.views, self.buttons, self.stack, group = {}, {}, QStackedWidget(), QButtonGroup(self)
+        for key, text in self.TABS:
+            b = QPushButton(text)
+            b.setObjectName("tab")
+            b.setCheckable(True)
+            b.setFocusPolicy(Qt.NoFocus)
+            b.clicked.connect(lambda _=False, key=key: self.show_tab(key))
+            group.addButton(b)
+            hl.addWidget(b)
+            view = AlbumView()
+            view.setAccessibleName(f"Gemerkt: {text}")
+            self.stack.addWidget(view)
+            self.views[key], self.buttons[key] = view, b
+        hl.addStretch(1)
+        lay.addWidget(head)
+        lay.addWidget(self.stack, 1)
+        self.views["artists"].set_hint("Noch keine Künstler gemerkt. Suche einen Künstler und klicke auf das Herz.")
+        self.views["albums"].set_hint("Noch keine Alben gemerkt. Klicke auf das Herz eines Covers.")
+        self.tab = "albums"
+        self.show_tab("albums")
+
+    def show_tab(self, key):
+        key = key if key in self.views else "albums"
+        changed, self.tab = key != self.tab, key
+        self.buttons[key].setChecked(True)
+        self.stack.setCurrentWidget(self.views[key])
+        if changed:
+            self.tab_changed.emit(key)
+
+    def set_items(self, artists, albums, folders):
+        for key, items in (("artists", artists), ("albums", albums), ("folders", folders)):
+            self.views[key].set_albums(items)
+            text = dict(self.TABS)[key]
+            self.buttons[key].setText(f"{text} ({len(items)})" if items else text)
+        self.buttons["folders"].setVisible(bool(folders))
+        if self.tab == "folders" and not folders:
+            self.show_tab("albums")
+
+    def take_focus(self):
+        self.views[self.tab].take_focus()
+
+
+class ArtistPage(QWidget):
+    def __init__(self):
+        super().__init__()
+        self.path = None
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(0, 0, 0, 0)
+        lay.setSpacing(0)
+        head = QFrame()
+        head.setObjectName("pagehead")
+        hl = QHBoxLayout(head)
+        hl.setContentsMargins(18, 14, 18, 6)
+        self.name, self.count = QLabel(), QLabel()
+        self.name.setObjectName("pagetitle")
+        self.name.setTextFormat(Qt.PlainText)
+        self.count.setObjectName("hint")
+        self.heart = HeartButton((40, 36), 25)
+        self.folder = QPushButton("In der Bibliothek zeigen")
+        self.folder.setObjectName("homelink")
+        self.folder.setCursor(Qt.PointingHandCursor)
+        for w in (self.name, self.heart, self.count):
+            hl.addWidget(w)
+        hl.addStretch(1)
+        hl.addWidget(self.folder)
+        self.view = AlbumView()
+        self.view.setAccessibleName("Alben des Künstlers")
+        lay.addWidget(head)
+        lay.addWidget(self.view, 1)
+
+    def show_artist(self, path, albums, ready):
+        self.path = path
+        self.name.setText(os.path.basename(path))
+        self.count.setText(f"{len(albums)} Alben" if len(albums) != 1 else "1 Album")
+        self.count.setVisible(bool(albums))
+        self.view.set_albums(albums)
+        self.view.set_hint("Hier liegen keine Alben." if ready else "Die Sammlung wird noch eingelesen …")
+
+    def take_focus(self):
+        self.view.take_focus()
+
+
+class SearchPage(QScrollArea):
+    """Treffer beim Tippen, getrennt nach Künstlern, Alben und Titeln."""
+
+    open_track = Signal(str)
+
+    def __init__(self):
+        super().__init__()
+        self.setObjectName("home")
+        self.setWidgetResizable(True)
+        self.setFrameShape(QFrame.NoFrame)
+        self.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        body = QWidget()
+        body.setObjectName("home")
+        lay = QVBoxLayout(body)
+        lay.setContentsMargins(0, 16, 0, 16)
+        lay.setSpacing(12)
+        self.hint = QLabel()
+        self.hint.setObjectName("hint")
+        self.hint.setAlignment(Qt.AlignCenter)
+        self.hint.setMinimumHeight(120)
+        self.artists, self.albums = Section("Künstler", "Gefundene Künstler"), Section("Alben", "Gefundene Alben")
+        self.titles_head = QLabel("Titel")
+        self.titles_head.setObjectName("homehead")
+        self.titles_head.setContentsMargins(18, 0, 0, 0)
+        self.titles = QListWidget()
+        self.titles.setObjectName("titles")
+        self.titles.setAccessibleName("Gefundene Titel")
+        self.titles.setVerticalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        self.titles.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        self.titles.setTextElideMode(Qt.ElideRight)
+        self.titles.itemActivated.connect(lambda item: self.open_track.emit(item.data(Qt.UserRole)))
+        for w in (self.hint, self.artists, self.albums, self.titles_head, self.titles):
+            lay.addWidget(w)
+        lay.addStretch(1)
+        self.setWidget(body)
+        self.show_results("", ([], [], []), True)
+
+    def show_results(self, text, found, ready):
+        artists, albums, files = found
+        for section, items in ((self.artists, artists), (self.albums, albums)):
+            section.show_albums(items, "")
+            section.setVisible(bool(items))
+        self.titles.clear()
+        for path in files:
+            folder = os.path.dirname(path)
+            where = " / ".join((os.path.basename(os.path.dirname(folder)), os.path.basename(folder)))
+            item = QListWidgetItem(f"{os.path.splitext(os.path.basename(path))[0]}      ·  {where}")
+            item.setData(Qt.UserRole, path)
+            item.setToolTip(f"{path}\nDoppelklick spielt den Titel in seinem Album")
+            self.titles.addItem(item)
+        if files:
+            self.titles.setFixedHeight(self.titles.sizeHintForRow(0) * len(files) + 8)
+        self.titles_head.setVisible(bool(files))
+        self.titles.setVisible(bool(files))
+        self.hint.setText("Die Sammlung wird noch eingelesen …" if not ready else
+                          "Tippe oben einen Künstler, ein Album oder einen Titel." if not text.strip() else
+                          f"Nichts gefunden zu „{text.strip()}“")
+        self.hint.setVisible(not (artists or albums or files))
+        self.verticalScrollBar().setValue(0)
+
+    def rows(self):
+        return [self.artists.row, self.albums.row]
+
+    def take_focus(self):
+        for w in (*self.rows(), self.titles):
+            if w.count():
+                w.setFocus()
+                w.setCurrentItem(w.item(0))
+                return
+
+
+def folder_tile(path):
+    """Gemerkter Ordner, der weder Album noch Künstler ist."""
+    return ArtistTile(path, os.path.basename(path.rstrip("\\/")) or path, "Ordner", 0, path)

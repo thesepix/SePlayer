@@ -10,6 +10,8 @@ from PySide6.QtCore import QObject, QTimer, Signal
 from seplayer import gonic
 from seplayer import tags as taglib
 
+from .collection import album_folder
+
 LISTS_EVERY = 20  # Sekunden: öfter fragt das Zurückkehren ins Fenster nicht nach
 
 
@@ -19,6 +21,7 @@ class GonicLink(QObject):
     lists_changed = Signal()                # Lieblingsalben oder Playlists neu (auch leer: ausgeschaltet)
     upload_changed = Signal(str, bool)      # Sterne übertragen: Stand als Satz, läuft noch?
     _uploaded = Signal(object, str, bool)   # aus dem Hintergrund: Upload, Stand, läuft noch?
+    refreshed = Signal()                    # der Server hat Herzen und Playlists geliefert
     failed = Signal(str)                    # etwas, das der Nutzer wollte, ging nicht
     _answer = Signal(object, object, object, object, bool)  # Sync, was dann, Ergebnis, Fehler, leise?
     _found = Signal(object, object)         # aus dem Hintergrund: Sync, Angebot
@@ -29,9 +32,11 @@ class GonicLink(QObject):
         self.player, self.sync, self.offer = player, None, None
         self._ended = False      # Queue zu Ende: das Stoppen danach ist keine Pause
         self._accepting = None
-        self.albums, self.playlists = [], []
+        self.albums, self.playlists, self.artists = [], [], []
+        self.artist_folders = {}  # Künstler-ID -> Ordner, wenn er in den Tags anders heißt (merkt das Fenster)
         self._changing = 0       # Änderungen unterwegs: bis dahin gilt, was der Nutzer angeklickt hat
-        self._by_path = {}       # Ordner -> Album
+        self._by_path = {}       # Ordner -> Album; bei CD1/CD2 auch der Ordner darüber
+        self._artist_by_path = {}
         self._lists_at, self._lists_ok = None, False  # zuletzt gefragt / schon einmal geklappt
         self._upload = None
         self._uploaded.connect(self._on_uploaded)
@@ -72,7 +77,7 @@ class GonicLink(QObject):
             self._report(sync)
             sync.stop(timeout)
             self._changing = 0
-            self._set_lists([], [])
+            self._set_lists([], [], [])
             self._lists_at, self._lists_ok = None, False
         self._set_offer(None)
 
@@ -222,12 +227,15 @@ class GonicLink(QObject):
         """Im Hintergrund nachsehen, was am Handy geändert wurde."""
         if self.sync and (now or self._lists_at is None or time.monotonic() - self._lists_at > LISTS_EVERY):
             self._lists_at = time.monotonic()
-            self.run(lambda shelf: (shelf.albums(), shelf.playlists()), self._on_refreshed, quiet=True)
+            folders = dict(self.artist_folders)
+            self.run(lambda shelf: (*shelf.hearts(folders), shelf.playlists()), self._on_refreshed, quiet=True)
 
     def _on_refreshed(self, lists):
         self._lists_ok = True
         if not self._changing:
-            self._set_lists(*lists)
+            albums, artists, playlists = lists
+            self._set_lists(albums, playlists, artists)
+        self.refreshed.emit()
 
     def mark(self, playlist, paths, on):
         """Häkchen sofort zeigen; was der Server daraus macht, kommt mit der Antwort."""
@@ -239,28 +247,71 @@ class GonicLink(QObject):
                 lists[i] = replace(p, paths=new, count=p.count + len(new) - len(p.paths))
                 self._set_lists(self.albums, lists)
 
-    def _set_lists(self, albums, playlists):
+    def _set_lists(self, albums, playlists, artists=None):
         self._lists_ok = True
-        if (albums, playlists) != (self.albums, self.playlists):
-            self.albums, self.playlists = albums, playlists
-            self._by_path = {os.path.normcase(a.path): a for a in albums if a.path}
+        self.albums, self.playlists = albums, playlists
+        self._by_path = {os.path.normcase(p): a for a in reversed(albums) if a.path
+                         for p in (album_folder(a.path), a.path)}
+        if artists is not None:
+            self.artists = artists
+            self._artist_by_path = {os.path.normcase(a.path): a for a in artists if a.path}
         self.lists_changed.emit()
 
     def loved(self, path):
         """Das Lieblingsalbum zu diesem Ordner oder None."""
         return self._by_path.get(os.path.normcase(os.path.normpath(path))) if path else None
 
-    def love(self, path, on, then):
+    def artist_loved(self, path):
+        return self._artist_by_path.get(os.path.normcase(os.path.normpath(path))) if path else None
+
+    def love(self, paths, on, then, quiet=False):
+        """Herz für ein Album: ein Ordner oder die Liste seiner CD-Ordner."""
+        paths = [paths] if isinstance(paths, str) else paths
+
         def done(albums):
             self._set_lists(albums, self.playlists)
             then()
-        self.run(lambda shelf: shelf.star(path, on), done, changes=True)
+        self.run(lambda shelf: shelf.star_folders(paths, on), done, changes=True, quiet=quiet)
+
+    def love_artist(self, path, names, on, then, quiet=False):
+        """Herz für einen Künstler; `names()` liefert die möglichen Namen (läuft im Hintergrund)."""
+        folders = dict(self.artist_folders)
+        known = self.artist_loved(path)
+
+        def work(shelf):
+            if known and not on:
+                shelf.client.star_artist(known.id, False)
+                found = known.id
+            else:
+                found = shelf.star_artist(names(), on)
+            folders[found] = path
+            return found, shelf.hearts(folders)
+
+        def done(answer):
+            found, (albums, artists) = answer
+            self.artist_folders[found] = path
+            self._set_lists(albums, self.playlists, artists)
+            then()
+        self.run(work, done, changes=True, quiet=quiet)
 
     def unlove(self, album, then):
         def done(albums):
             self._set_lists(albums, self.playlists)
             then()
         self.run(lambda shelf: shelf.unstar_id(album.id), done, changes=True)
+
+    def unlove_artist(self, artist_id, then):
+        """Künstler ohne Ordner auf diesem Rechner."""
+        folders = dict(self.artist_folders)
+
+        def work(shelf):
+            shelf.client.star_artist(artist_id, False)
+            return shelf.hearts(folders)
+
+        def done(answer):
+            self._set_lists(answer[0], self.playlists, answer[1])
+            then()
+        self.run(work, done, changes=True)
 
     def change_playlist(self, work, then):
         """`work(shelf)` ändert eine Playlist; die Liste der Playlists wird danach neu gelesen."""

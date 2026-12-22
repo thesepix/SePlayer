@@ -1,4 +1,4 @@
-"""Startseite (Umbau, Etappe 1) und die Leiste Start/Suche/Bibliothek links oben.
+"""Startseite und die Leiste Start/Suche/Bibliothek/Gemerkt links oben.
 
 Reihen mit Covern wie in „Lieblingsalben“ (`AlbumView`, nur nebeneinander statt umbrochen):
 Zuletzt gehört (Ordner der zuletzt gespielten Titel), Neu (Ordner unter „Neue Musik“, die noch nicht fertig
@@ -7,7 +7,7 @@ echte Vorschläge brauchen den Hörverlauf, den gibt es noch nicht lange)."""
 import os
 import random
 
-from PySide6.QtCore import QObject, QRunnable, Qt, QThreadPool, Signal
+from PySide6.QtCore import Qt, QThreadPool, Signal
 from PySide6.QtWidgets import (QFrame, QHBoxLayout, QLabel, QListView, QPushButton, QScrollArea, QSizePolicy,
                                QStyle, QVBoxLayout, QWidget)
 
@@ -15,12 +15,11 @@ from seplayer import tags as taglib
 from seplayer.gonic import Album
 
 from .albums import COVER, PAD, TEXT_H, AlbumView
+from .collection import Job, album_folder, scan
 
 RECENT_MAX = 20     # gemerkte zuletzt gehörte Ordner
 NEW_SHOWN = 24      # so viele unfertige Ordner zeigt „Neu“ höchstens
 NEW_CHECKED = 80    # so viele der neuesten Ordner werden dafür angesehen
-FIND_MAX = 30000    # Wiederentdecken: höchstens so viele Ordner sammeln
-DEPTH = 5           # … und so tief unter dem Musikordner
 
 
 def album_of(path, detail=None):
@@ -45,71 +44,25 @@ def audio_files(path):
         return []
 
 
-def album_folders(roots, cancelled=lambda: False, limit=FIND_MAX, depth=DEPTH):
-    """Ordner, die selbst Titel enthalten, mit ihrer Änderungszeit: [(Pfad, mtime)]."""
-    found, todo = [], [(os.path.normpath(r), 0) for r in roots if r and os.path.isdir(r)]
-    while todo and len(found) < limit:
-        if cancelled():
-            return []
-        path, level = todo.pop()
-        has_audio, newest, subdirs = False, 0.0, []
-        try:
-            with os.scandir(path) as it:
-                for e in it:
-                    try:
-                        if e.is_dir(follow_symlinks=False):
-                            if not e.name.startswith((".", "$")):
-                                subdirs.append(e.path)
-                        elif taglib.is_audio_file(e.name):
-                            has_audio = True
-                            newest = max(newest, e.stat().st_mtime)
-                    except OSError:
-                        continue
-        except OSError:
-            continue
-        if has_audio:
-            try:
-                newest = max(newest, os.stat(path).st_ctime)  # Windows: Zeitpunkt, an dem der Ordner hierher kam
-            except OSError:
-                pass
-            found.append((path, newest))
-        if level < depth:
-            todo.extend((d, level + 1) for d in sorted(subdirs, reverse=True))
-    return found
-
-
 def unfinished(folders, cancelled=lambda: False, shown=NEW_SHOWN, checked=NEW_CHECKED, read=taglib.read_rating):
-    """Die neuesten Ordner, in denen noch Titel ohne Sterne liegen: [(Pfad, bewertet, alle)]."""
+    """Die neuesten Alben, in denen noch Titel ohne Sterne liegen: [(Pfad, bewertet, alle)]. `folders`:
+    [(Ordner, Zeit)]; CD1/CD2 zählen zusammen."""
+    albums = {}
+    for path, when in folders:
+        entry = albums.setdefault(album_folder(path), [0.0, []])
+        entry[0] = max(entry[0], when)
+        entry[1].append(path)
     out = []
-    for path, _t in sorted(folders, key=lambda f: f[1], reverse=True)[:checked]:
+    for path, (_when, parts) in sorted(albums.items(), key=lambda a: a[1][0], reverse=True)[:checked]:
         if cancelled():
             return []
-        files = audio_files(path)
+        files = [f for part in parts for f in audio_files(part)]
         rated = sum(1 for f in files if read(f) > 0)
         if files and rated < len(files):
             out.append((path, rated, len(files)))
             if len(out) >= shown:
                 break
     return out
-
-
-class _Signals(QObject):
-    done = Signal(object)
-
-
-class Job(QRunnable):
-    """Führt `work(cancelled)` im Hintergrund aus und meldet das Ergebnis über `signals.done`."""
-
-    def __init__(self, work):
-        super().__init__()
-        self.setAutoDelete(False)
-        self.work, self.cancelled = work, False
-        self.signals = _Signals()
-
-    def run(self):
-        result = self.work(lambda: self.cancelled)
-        if not self.cancelled:
-            self.signals.done.emit(result)
 
 
 class Row(AlbumView):
@@ -199,7 +152,7 @@ class HomePage(QScrollArea):
         self.setWidget(body)
         self.new.link.clicked.connect(self.choose_new_folder)
         self.rediscover.link.clicked.connect(self.shuffle)
-        self._jobs, self._all, self._roots = {}, None, ()
+        self._jobs, self._all = {}, None
         self.new.note.setText("noch nicht fertig bewertet")
         self.rediscover.note.setText("zufällig aus deiner Sammlung")
         for s in self.sections:
@@ -210,20 +163,16 @@ class HomePage(QScrollArea):
 
     # ---------- Daten ----------
     def set_recent(self, recent):
-        recent = [p for p in recent if isinstance(p, str) and os.path.isdir(p)]
+        recent = list(dict.fromkeys(album_folder(p) for p in recent if isinstance(p, str) and os.path.isdir(p)))
         self.recent.show_albums([album_of(p) for p in recent],
                                 "Noch nichts gehört. Was du abspielst, erscheint hier.")
 
-    def refresh(self, recent, loved, server_on, new_folder, roots):
+    def refresh(self, recent, loved, server_on, new_folder):
         self.set_recent(recent)
         self.loved.show_albums(loved, "Noch keine Lieblingsalben. Öffne ein Album und klicke auf das Herz im Cover."
-                               if server_on else "Lieblingsalben gibt es mit dem Musikserver gonic (Einstellungen).")
-        self.loved.link.setVisible(server_on and bool(loved))
+                               if server_on else "Noch keine Lieblingsalben. Klicke auf das Herz eines Albums.")
+        self.loved.link.setVisible(bool(loved))
         self._load_new(new_folder)
-        roots = tuple(r for r in roots if r)
-        if roots != self._roots or self._all is None:
-            self._roots, self._all = roots, None
-            self._run("all", lambda cancelled: album_folders(roots, cancelled), self._on_all)
 
     def _load_new(self, folder):
         self.new.link.setText("Ordner ändern …" if folder else "Ordner „Neue Musik“ wählen …")
@@ -231,16 +180,19 @@ class HomePage(QScrollArea):
             self.new.show_albums([], "Wähle den Ordner, in den neue Musik kommt (oben rechts). Hier erscheinen dann "
                                      "die neuesten Alben daraus, die noch nicht fertig bewertet sind.")
             return
-        self._run("new", lambda cancelled: unfinished(album_folders([folder], cancelled, depth=3), cancelled),
+        self._run("new", lambda cancelled: unfinished(
+            [(p, t) for p, t, _names in scan([folder], cancelled, depth=3)], cancelled),
                   self._on_new)
 
     def _on_new(self, found):
         self.new.show_albums([album_of(p, f"{rated} von {total} bewertet") for p, rated, total in found],
                              "Alles bewertet, was neu ist.")
 
-    def _on_all(self, found):
-        self._all = [p for p, _t in found]
-        self.shuffle()
+    def set_collection(self, paths):
+        """Alben der ganzen Sammlung. Neu gemischt wird nur, wenn noch nichts dasteht."""
+        self._all = paths
+        if not self.rediscover.row.count():
+            self.shuffle()
 
     def shuffle(self):
         if self._all is None:
@@ -259,8 +211,7 @@ class HomePage(QScrollArea):
         QThreadPool.globalInstance().start(job)
 
     def forget(self):
-        """F5: Sammlung neu durchsuchen, Cover neu lesen."""
-        self._all = None
+        """F5: Cover neu lesen."""
         for row in self.rows():
             row.forget_covers()
 
@@ -276,6 +227,7 @@ class NavBar(QWidget):
     start = Signal()
     search = Signal()
     library = Signal()
+    saved = Signal()
 
     def __init__(self):
         super().__init__()
@@ -284,13 +236,14 @@ class NavBar(QWidget):
         lay.setSpacing(1)
         self.buttons = {}
         for key, text, tip in (("start", "Start", "Startseite"), ("search", "Suche", "In der ganzen Sammlung suchen"),
-                               ("library", "Bibliothek", "Ordner, Favoriten und Playlists")):
+                               ("library", "Bibliothek", "Alle Ordner"),
+                               ("saved", "Gemerkt", "Künstler und Alben mit Herz")):
             b = QPushButton(text)
             b.setObjectName("nav")
             b.setToolTip(tip)
-            b.setCheckable(key != "search")
+            b.setCheckable(True)
             b.setFocusPolicy(Qt.NoFocus)
-            b.clicked.connect(getattr(self, key))
+            b.clicked.connect(lambda _=False, key=key: getattr(self, key).emit())
             lay.addWidget(b)
             self.buttons[key] = b
         line = QFrame()
@@ -299,6 +252,6 @@ class NavBar(QWidget):
         lay.addSpacing(5)
         lay.addWidget(line)
 
-    def set_home(self, on):
-        self.buttons["start"].setChecked(on)
-        self.buttons["library"].setChecked(not on)
+    def set_page(self, page):
+        for key, b in self.buttons.items():
+            b.setChecked(key == page)

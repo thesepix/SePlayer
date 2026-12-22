@@ -7,7 +7,7 @@ import threading
 
 from PySide6.QtCore import QObject, QRunnable, Qt, QThreadPool, Signal
 from PySide6.QtWidgets import (QButtonGroup, QCheckBox, QDialog, QDialogButtonBox, QFileDialog, QFormLayout,
-                               QGroupBox, QHBoxLayout, QLabel, QLineEdit, QListWidget, QListWidgetItem, QMessageBox,
+                               QGroupBox, QHBoxLayout, QLabel, QLineEdit, QListWidget, QMessageBox,
                                QPushButton, QRadioButton, QTabWidget, QVBoxLayout, QWidget)
 
 from seplayer import fileops, gonic
@@ -367,122 +367,6 @@ class ConvertDialog(QDialog):
             self.info.setText("Wird nach der aktuellen Datei beendet …")
             return
         super().reject()
-
-
-# ---------- Überall suchen ----------
-
-def search_files(base, query, recursive, use_tags, job):
-    """Meldet Treffer (Pfad, Beschriftung) über job.signals.step; Rückgabe = Anzahl."""
-    words, count = query.casefold().split(), 0
-    for dirpath, dirnames, filenames in os.walk(base):
-        dirnames[:] = sorted((d for d in dirnames if not d.startswith((".", "$"))), key=str.casefold) \
-            if recursive else []
-        for name in sorted(filenames, key=str.casefold):
-            if job.cancelled or count >= MAX_RESULTS:
-                return count
-            if not taglib.is_audio_file(name):
-                continue
-            full, label, hay = os.path.join(dirpath, name), name, name.casefold()
-            if use_tags and not all(w in hay for w in words):
-                meta = taglib.read_metadata(full)
-                hay += " " + " ".join(str(meta.get(k) or "") for k in ("title", "artist", "album", "genre")).casefold()
-                label = " – ".join(x for x in (meta.get("artist"), meta.get("title")) if x) or name
-            if all(w in hay for w in words):
-                count += 1
-                job.signals.step.emit((full, label))
-    return count
-
-
-class SearchDialog(QDialog):
-    """Sucht in Ordnern nach Dateinamen und Tags; Doppelklick/Enter spielt den Treffer in seinem Ordner."""
-
-    open_track = Signal(str)
-
-    def __init__(self, parent, base):
-        super().__init__(parent)
-        self.job = None
-        self.setWindowTitle("Überall suchen")
-        self.resize(640, 500)
-        self.query = QLineEdit(placeholderText="Dateiname, Titel, Interpret, Album …")
-        self.base = QLineEdit(base)
-        pick = QPushButton("Wählen …")
-        pick.setAutoDefault(False)
-        pick.clicked.connect(self._pick)
-        self.recursive = QCheckBox("auch in Unterordnern")
-        self.recursive.setChecked(True)
-        self.use_tags = QCheckBox("auch in Tags (langsamer)")
-        self.use_tags.setChecked(True)
-        self.start_btn = QPushButton("Suchen")
-        self.start_btn.setDefault(True)
-        self.start_btn.clicked.connect(self._toggle)
-        self.results = QListWidget()
-        self.results.itemActivated.connect(lambda it: self.open_track.emit(it.data(Qt.UserRole)))
-        self.status = _wrapped("")
-        form = QFormLayout()
-        form.addRow("Suche", self.query)
-        row = QHBoxLayout()
-        row.addWidget(self.base, 1)
-        row.addWidget(pick)
-        form.addRow("Ordner", row)
-        row = QHBoxLayout()
-        row.addWidget(self.recursive)
-        row.addWidget(self.use_tags)
-        row.addStretch(1)
-        row.addWidget(self.start_btn)
-        form.addRow("", row)
-        lay = QVBoxLayout(self)
-        lay.addLayout(form)
-        lay.addWidget(self.results, 1)
-        lay.addWidget(self.status)
-        self.query.setFocus()
-
-    def _pick(self):
-        path = QFileDialog.getExistingDirectory(self, "Ordner wählen", self.base.text())
-        if path:
-            self.base.setText(os.path.normpath(path))
-
-    def keyPressEvent(self, event):
-        # Enter in der Trefferliste spielt ab, statt die Suche neu zu starten
-        if event.key() in (Qt.Key_Return, Qt.Key_Enter) and self.results.hasFocus() and self.results.currentItem():
-            self.open_track.emit(self.results.currentItem().data(Qt.UserRole))
-            return
-        super().keyPressEvent(event)
-
-    def _toggle(self):
-        if self.job:
-            self.job.cancelled = True
-            return
-        base, query = self.base.text().strip(), self.query.text().strip()
-        if not query or not os.path.isdir(base):
-            self.status.setText("Bitte einen Suchbegriff eingeben." if not query else "Diesen Ordner gibt es nicht.")
-            return
-        self.results.clear()
-        self.status.setText("Suche läuft …")
-        self.start_btn.setText("Stopp")
-        recursive, use_tags = self.recursive.isChecked(), self.use_tags.isChecked()
-        self.job = _Job(lambda job: search_files(base, query, recursive, use_tags, job))
-        self.job.signals.step.connect(self._add)
-        self.job.signals.done.connect(self._finished)
-        QThreadPool.globalInstance().start(self.job)
-
-    def _add(self, hit):
-        item = QListWidgetItem(hit[1])
-        item.setData(Qt.UserRole, hit[0])
-        item.setToolTip(hit[0])
-        self.results.addItem(item)
-        self.status.setText(f"Suche läuft … {self.results.count()} Treffer")
-
-    def _finished(self, count):
-        stopped = self.job is not None and self.job.cancelled
-        self.job = None
-        self.start_btn.setText("Suchen")
-        extra = " (abgebrochen)" if stopped else " (mehr werden nicht angezeigt)" if count >= MAX_RESULTS else ""
-        self.status.setText(f"{count} Treffer{extra}" + (" — Doppelklick oder Enter spielt ab" if count else ""))
-
-    def done(self, result):
-        if self.job:
-            self.job.cancelled = True
-        super().done(result)
 
 
 # ---------- Einstellungen ----------

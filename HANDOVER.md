@@ -56,7 +56,7 @@ Player-Leiste, Mini-Player) hat der Nutzer als Entwurf gesehen und freigegeben. 
 
 - Start: `python se_player_qt.py` (`requirements-qt.txt`), exe: `se_player_qt.spec`, Tests: `tests/test_qt.py`
   (laufen per `.github/workflows/qt-tests.yml` auf allen drei Systemen).
-- `theme.py` Farben/Icons/Stylesheet · `widgets.py` obere Zeile, Regler, Cover · `library.py` Favoriten + Baum ·
+- `theme.py` Farben/Icons/Stylesheet · `widgets.py` obere Zeile, Regler, Cover · `library.py` Baum, A–Z, Playlists · `pages.py` Bibliothek/Gemerkt/Künstler/Suche · `collection.py` Verzeichnis der Sammlung (Suche, CD1/CD2) ·
   `models.py` Daten, Filter/Sortierung, Laden · `tracklist.py` Liste + Sterne · `dialogs.py` · `window.py` Hauptfenster.
 - `seplayer/fileops.py` (Umbenennen, Konvertieren, Speicherplan) teilen sich beide Oberflächen.
 - `TrackView` ist bewusst kein QSortFilterProxyModel: das brauchte bei 60.000 Titeln rund 30 s pro Sortierung.

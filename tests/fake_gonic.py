@@ -15,6 +15,7 @@ class FakeGonic:
         """files: Pfade relativ zum Musikordner, wie der Server sie kennt."""
         self.songs = {f"tr-{i}": f for i, f in enumerate(files, 1)}
         self.dirs, self.bookmarks, self.queue = {}, {}, None
+        self.artists, self.artist_stars = {}, []  # ID -> Name (aus den Tags); IDs mit Herz
         self.stars, self.lists = [], {}  # Album-IDs; Playlist-ID -> [Name, Titel-IDs, Besitzer]
         for path in files:
             parts = path.split("/")[:-1]
@@ -96,7 +97,11 @@ class FakeGonic:
         if name == "getStarred2":
             names = {i: d for d, i in self.dirs.items()}
             return {"starred2": {"album": [{"id": i, "name": "Album " + names[i].rsplit("/", 1)[-1], "displayArtist": "Band"}
-                                           for i in reversed(self.stars)]}}
+                                           for i in reversed(self.stars)],
+                                 "artist": [{"id": i, "name": self.artists[i]} for i in reversed(self.artist_stars)]}}
+        if name == "getArtists":
+            return {"artists": {"index": [{"name": "#", "artist": [{"id": i, "name": n}
+                                                                   for i, n in self.artists.items()]}]}}
         if name in ("getPlaylists", "getPlaylist"):
             def shown(key, entries):
                 title, songs, owner = self.lists[key]
@@ -113,6 +118,10 @@ class FakeGonic:
             if one("id") not in self.songs:
                 return error(0, "fetch track: record not found")
             self.ratings[one("id")] = int(one("rating"))
+        elif name == "star" and "artistId" in params:
+            self.artist_stars.append(one("artistId"))
+        elif name == "unstar" and "artistId" in params:
+            self.artist_stars.remove(one("artistId"))
         elif name == "star":
             self.stars.append(one("albumId"))
         elif name == "unstar":

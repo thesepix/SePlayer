@@ -20,12 +20,13 @@ from seplayer import tags as taglib
 from seplayer.util import title_from_filename
 
 from . import TEST_EDITION, __version__, theme
-from .albums import AlbumView
-from .dialogs import ConvertDialog, OrganizeDialog, PreferencesDialog, PropertiesDialog, SearchDialog
+from .collection import ArtistTile, Collection, album_folder, cd_folders
+from .dialogs import ConvertDialog, OrganizeDialog, PreferencesDialog, PropertiesDialog
 from .gonic_link import GonicLink
-from .home import HomePage, NavBar, remember_folder
-from .library import KIND, LIST_ID, PATH, FavoriteList, FolderTree, display_name, same_path
+from .home import HomePage, NavBar, album_of, remember_folder
+from .library import KIND, LIST_ID, PATH, FolderTree, PlaylistList, display_name, has_subfolders, same_path, subfolders
 from .models import COLUMN_IDS, COLUMNS, TrackModel, TrackView, album_order, format_time, load_async, scan_folder
+from .pages import ArtistPage, HeartButton, LibraryPage, SavedPage, SearchPage, folder_tile
 from .player import Player
 from .stars import StarBar
 from .tracklist import TrackTable
@@ -131,7 +132,8 @@ class MainWindow(QMainWindow):
         self._length = 0          # Gesamtdauer der angezeigten Titel
         self._cover_path = None
         self._mini_restore = None
-        self._search_dialog = None
+        self._here, self._trail = None, []  # gezeigte Seite und der Weg dorthin (Zurück)
+        self.favorites = []  # Ordner mit Herz, die nur SePlayer kennt
 
         self.player = Player(self, volume=_number(self.state.get("volume"), 70) / 100.0)
         if self.state.get("loop_mode") in ("off", "all", "one"):
@@ -202,27 +204,21 @@ class MainWindow(QMainWindow):
     # ---------- Aufbau ----------
     def _build_ui(self):
         self.top = TopBar()
-        self.search = self.top.search
+        self.find = self.top.search  # ganze Sammlung; self.search filtert nur die Liste
 
-        self.favs, self.tree = FavoriteList(), FolderTree()
+        self.lists, self.tree = PlaylistList(), FolderTree()
         self._last_nav = self.tree  # wohin ← aus der Liste zurückführt
-        folders = QWidget()
-        fl = QVBoxLayout(folders)
-        fl.setContentsMargins(0, 4, 0, 0)
+        self.left = QWidget()
+        self.left.setObjectName("side")
+        self.left.setAttribute(Qt.WA_StyledBackground)
+        self.left.setMinimumWidth(130)
+        fl = QVBoxLayout(self.left)
+        fl.setContentsMargins(0, 4, 0, 4)
         fl.setSpacing(5)
         self.nav = NavBar()
         fl.addWidget(self.nav)
-        fl.addWidget(self.favs)
-        fl.addWidget(self.tree, 1)
-        self.cover = CoverView()
-        self.left = QSplitter(Qt.Vertical)
-        self.left.setObjectName("side")
-        self.left.setHandleWidth(1)
-        self.left.addWidget(folders)
-        self.left.addWidget(self.cover)
-        self.left.setStretchFactor(0, 1)
-        self.left.setCollapsible(0, False)
-        self.left.setMinimumWidth(150)
+        fl.addWidget(self.lists, 1)
+        fl.addStretch(0)
 
         self.model = TrackModel(self)
         self.model.write_guard = self.player.release_file
@@ -240,12 +236,14 @@ class MainWindow(QMainWindow):
         rl.setSpacing(0)
         self.collect = CollectBar()
         rl.addWidget(self.collect)
-        self.albums = AlbumView()
+        self.collection = Collection(self)
+        self.library = LibraryPage(self.tree, self.table)
+        self.search = self.library.filter
+        self.saved, self.artist, self.results, self.home = SavedPage(), ArtistPage(), SearchPage(), HomePage()
+        self.albums = self.saved.views["albums"]
         self.pages = QStackedWidget()
-        self.pages.addWidget(self.table)
-        self.pages.addWidget(self.albums)
-        self.home = HomePage()
-        self.pages.addWidget(self.home)
+        for page in (self.library, self.saved, self.artist, self.results, self.home):
+            self.pages.addWidget(page)
         rl.addWidget(self.pages, 1)
         rl.addWidget(self.foot)
         rl.addWidget(self.offer_bar)
@@ -279,7 +277,11 @@ class MainWindow(QMainWindow):
         self.btn_next = IconButton("next", "Nächster Titel (Strg+→)")
         for b in (self.btn_prev, self.btn_play, self.btn_next):
             lay.addWidget(b)
-        lay.addSpacing(8)
+        lay.addSpacing(6)
+        self.cover = CoverView(margin=0)
+        self.cover.setFixedSize(46, 46)
+        lay.addWidget(self.cover)
+        lay.addSpacing(2)
 
         self.now = NowLabel()
         self.time_cur, self.time_total = QLabel("0:00"), QLabel("0:00")
@@ -303,6 +305,9 @@ class MainWindow(QMainWindow):
         lay.addLayout(mid, 1)
         lay.addSpacing(8)
 
+        self.btn_love = HeartButton()
+        self.btn_love.setEnabled(False)
+        lay.addWidget(self.btn_love)
         self.now_stars = StarBar()
         self.now_stars.setEnabled(False)
         lay.addWidget(self.now_stars)
@@ -333,8 +338,8 @@ class MainWindow(QMainWindow):
                 self.addAction(a)
             return a
         add("Ordner öffnen …", self._open_folder_dialog, "Ctrl+O")
-        add("Überall suchen …", self._open_search, "Ctrl+Shift+F")
-        self.act_pin = add("", self._toggle_pin, "Ctrl+D")
+        add("Suchen …", self._open_search, "Ctrl+Shift+F")
+        self.act_pin = add("", self._love_shown, "Ctrl+D")
         add("Neu einlesen", self._refresh, "F5")
         m.addSeparator()
         view = m.addMenu("Ansicht")
@@ -363,9 +368,10 @@ class MainWindow(QMainWindow):
         self._update_menu()
 
     def _update_menu(self):
-        pinned = bool(self._folder) and any(same_path(self._folder, f) for f in self.favs.favorites)
-        self.act_pin.setText("Ordner aus Favoriten entfernen" if pinned else "Ordner zu Favoriten")
-        self.act_pin.setEnabled(bool(self._folder))
+        path = self._shown_path()
+        name = display_name(path).replace("&", "&&") if path else "Ordner"
+        self.act_pin.setText(f"„{name}“ nicht mehr merken" if path and self.is_loved(path) else f"„{name}“ merken")
+        self.act_pin.setEnabled(bool(path))
         self.act_side.setChecked(not self.left.isHidden())
         self.act_mini.setChecked(self._mini_restore is not None)
         self.act_dark.setChecked(self.dark)
@@ -399,45 +405,50 @@ class MainWindow(QMainWindow):
         self.top.where.navigate.connect(self.goto_folder)
         self.search.textChanged.connect(self._on_search)
         self.search.returnPressed.connect(self._focus_main)
+        self._find_timer = QTimer(self, singleShot=True, interval=120)
+        self._find_timer.timeout.connect(self._show_results)
+        self.find.textChanged.connect(self._on_find)
+        self.find.returnPressed.connect(self._enter_results)
+        self.results.open_track.connect(self.goto_track)
+        self.collection.changed.connect(self._on_collection)
+        self.top.back_btn.clicked.connect(self.go_back)
 
-        for view, other in ((self.favs, self.tree), (self.tree, self.favs)):
+        for view, other in ((self.lists, self.tree), (self.tree, self.lists)):
             view.setContextMenuPolicy(Qt.CustomContextMenu)
             view.chosen.connect(lambda path, rec: self.show_folder(path, rec))
             view.play_requested.connect(self._play_folder)
-            view.favorites_chosen.connect(self.show_all_favorites)
-            view.albums_chosen.connect(self.show_albums)
             view.playlist_chosen.connect(self.show_playlist)
             view.focus_list.connect(self._focus_main)
             view.toggle_play.connect(self.toggle_play)
             view.customContextMenuRequested.connect(lambda pos, v=view: self._tree_menu(v, pos))
             view.selectionModel().selectionChanged.connect(
                 lambda _new, _old, v=view, o=other: self._on_nav_selection(v, o))
-        self.favs.leave.connect(lambda d: self.tree.enter_from(d) if d > 0 else None)
-        self.tree.leave.connect(lambda d: self.favs.enter_from(d) if d < 0 and not self.favs.isHidden() else None)
-        self.favs.up_requested.connect(self._up_from_favorite)
-
-        self.cover.love_clicked.connect(self._love_cover)
+        self.library.letters.jump.connect(self._jump_letter)
+        self.library.heart.clicked.connect(self._love_shown)
+        self.artist.heart.clicked.connect(self._love_shown)
+        self.artist.folder.clicked.connect(lambda: self.goto_folder(self.artist.path))
+        self.btn_love.clicked.connect(self._love_playing)
+        self.lists.folded.connect(lambda closed: self.state.update(playlists_closed=closed))
         self.top.collect_btn.clicked.connect(lambda: self._set_collect(self.collect.isHidden()))
         self.collect.closed.connect(lambda: self._set_collect(False))
         self.collect.menu.aboutToShow.connect(self._fill_collect_menu)
         self.table.collect_clicked.connect(self._collect_row)
         self.btn_add.clicked.connect(self._show_add_menu)
-        self.albums.play.connect(self._play_album)
-        self.albums.play_here.connect(self._play_album_here)
         self.player.state_changed.connect(lambda _playing: self._mark_album())
-        self.albums.focus_tree.connect(lambda: self._last_nav.setFocus())
-        self.albums.toggle_play.connect(self.toggle_play)
-        self.albums.customContextMenuRequested.connect(self._album_menu)
+        for view in self._tile_views():
+            view.loved = self.is_loved
+            view.play.connect(self._play_album)
+            view.play_here.connect(self._play_album_here)
+            view.love.connect(self._love_tile)
+            view.menu.connect(self._album_menu)
+            view.toggle_play.connect(self.toggle_play)
         self.nav.start.connect(self.show_home)
         self.nav.search.connect(self._open_search)
         self.nav.library.connect(self._show_library)
-        for row in self.home.rows():
-            row.play.connect(self._play_album)
-            row.play_here.connect(self._play_album_here)
-            row.focus_tree.connect(lambda: self._last_nav.setFocus())
-            row.toggle_play.connect(self.toggle_play)
+        self.nav.saved.connect(self.show_saved)
+        self.saved.tab_changed.connect(self._on_saved_tab)
         self.home.choose_new_folder.connect(self._choose_new_folder)
-        self.home.loved.link.clicked.connect(lambda: self.show_albums(enter=True))
+        self.home.loved.link.clicked.connect(lambda: self.show_saved("albums"))
         self.table.play_row.connect(self.play_row)
         self.table.rate_clicked.connect(self._rate_row)
         self.table.focus_tree.connect(lambda: self._last_nav.setFocus())
@@ -466,7 +477,8 @@ class MainWindow(QMainWindow):
         self.link.lists_changed.connect(self._on_lists)
         self.link.failed.connect(self._on_server_failed)
         self.link.upload_changed.connect(lambda text, running: self.message(text, 4000 if running else 20000))
-        self.tree.loved = self.favs.loved = self.link.loved
+        self.link.refreshed.connect(self._move_favorites)
+        self.tree.loved = self.is_loved
         self.link.offer_changed.connect(self._show_offer)
         self.link.continued.connect(lambda path: self.goto_folder(os.path.dirname(path)))
         self.offer_bar.accepted.connect(self.link.accept)
@@ -486,6 +498,11 @@ class MainWindow(QMainWindow):
         shortcut("Ctrl+Left", self.player.previous)
         for n in range(6):
             shortcut(f"Ctrl+{n}", lambda n=n: self.rate_selection(n))
+        shortcut("Alt+Left", self.go_back)
+        leave = QShortcut(QKeySequence(Qt.Key_Escape), self.find, self._leave_find)
+        leave.setContext(Qt.WidgetShortcut)
+        enter = QShortcut(QKeySequence(Qt.Key_Down), self.find, self._enter_results)
+        enter.setContext(Qt.WidgetShortcut)
         esc = QShortcut(QKeySequence(Qt.Key_Escape), self.search, self._leave_search)
         esc.setContext(Qt.WidgetShortcut)
         down = QShortcut(QKeySequence(Qt.Key_Down), self.search, self._focus_main)
@@ -493,8 +510,6 @@ class MainWindow(QMainWindow):
 
         self._foot_timer = QTimer(self, singleShot=True)
         self._foot_timer.timeout.connect(self._update_foot)
-        self._cover_timer = QTimer(self, singleShot=True)
-        self._cover_timer.timeout.connect(self._update_cover)
         self._save_timer = QTimer(self, interval=15000)  # Absturz/Stromausfall: Stelle nicht verlieren
         self._save_timer.timeout.connect(self._persist)
         self._save_timer.start()
@@ -513,6 +528,7 @@ class MainWindow(QMainWindow):
             self._update_view()
         self.tree.setFocus()
         self.link.configure(gonic.load_config())
+        self._refresh_collection()
         if self.state.get("start_home", True):
             self.show_home()  # der letzte Ordner lädt dahinter, „Bibliothek“ führt zu ihm zurück
 
@@ -544,19 +560,16 @@ class MainWindow(QMainWindow):
         self._folder, self._recursive = path, recursive
         self._load([path], recursive, then)
 
-    def show_all_favorites(self, play=False):
-        self._folder, self._recursive = None, True
-        self._load(list(self.favs.favorites), True, self._play_loaded if play else None)
-
     def _load(self, paths, recursive, then, playlist=None):
         """Ordner laden oder, mit `playlist`, deren Dateien in ihrer Reihenfolge."""
         self._want += 1
         self._playlist = playlist
-        self.pages.setCurrentWidget(self.table)
+        self.pages.setCurrentWidget(self.library)
+        self.library.folders.setVisible(playlist is None)
         if self._loader:
             self._loader.cancelled = True
         self.tree.forget_pending()
-        self.favs.forget_pending()
+        self.lists.forget_pending()
         self.watch.pause()
         self._then = then
         self._fresh = True  # die alte Liste bleibt stehen, bis die ersten neuen Titel da sind
@@ -577,7 +590,6 @@ class MainWindow(QMainWindow):
             self.model.append_tracks(tracks)
         self._progress = f"Lade … {self.model.rowCount()} von {total} Titeln"
         self._update_view()
-        self._update_cover()
         then = self._then
         if then and tracks:
             self._then = None
@@ -606,15 +618,14 @@ class MainWindow(QMainWindow):
         self.pages.currentWidget().take_focus()
 
     def _on_lists(self):
-        self.favs.set_server(self.link.sync is not None, self.link.playlists)
-        self.albums.set_albums(self.link.albums)
+        self.lists.set_playlists(self.link.playlists)
+        self._fill_saved()
         if self._home_shown():
             self._refresh_home()
         self._mark_album()
-        if self.link.sync is None and (self._playlist or self._albums_shown()):  # gerade ausgeschaltet
+        if self.link.sync is None and self._playlist:  # gerade ausgeschaltet
             self._clear_list()
-        self.tree.viewport().update()
-        self.favs.viewport().update()
+        self._refresh_collection()  # der Musikordner kann ein anderer sein
         self._update_collect()
         self._update_love()
         self._update_view()
@@ -626,8 +637,8 @@ class MainWindow(QMainWindow):
 
     def _set_collect(self, on):
         self.collect.setVisible(on and self.link.sync is not None)
-        if on and self._albums_shown():
-            self.message("Zum Sammeln links einen Ordner öffnen")
+        if on and self.pages.currentWidget() is not self.library:
+            self.message("Zum Sammeln ein Album öffnen")
         self._update_collect()
 
     def _update_collect(self):
@@ -681,7 +692,7 @@ class MainWindow(QMainWindow):
 
     def _collect_selected(self):
         """Strg+P: Sammeln einschalten, danach die markierten Titel hinzufügen oder herausnehmen."""
-        rows = self.table.selected_rows() if self.pages.currentWidget() is self.table else []
+        rows = self.table.selected_rows() if self.pages.currentWidget() is self.library else []
         if self.collect.isHidden():
             self._set_collect(True)
         elif rows:
@@ -727,20 +738,255 @@ class MainWindow(QMainWindow):
         size = m.sizeHint()
         m.popup(QPoint(top.x() - size.width(), top.y() - size.height() - 4))
 
-    def _love_cover(self):
-        folder = os.path.dirname(self._cover_path) if self._cover_path else None
-        if folder:
-            self._love(folder, not self.link.loved(folder))
+    # ---------- Herzen: Künstler und Alben am Server, andere Ordner nur hier ----------
+    def _tile_views(self):
+        return [*self.saved.views.values(), self.artist.view, *self.results.rows(), *self.home.rows()]
+
+    def _pinned(self, path):
+        return any(same_path(path, f) for f in self.favorites)
+
+    def is_loved(self, path):
+        """Wird beim Zeichnen gefragt: greift nicht auf die Platte zu."""
+        return bool(path) and bool(self.link.loved(path) or self.link.artist_loved(path) or self._pinned(path))
+
+    def _heart_kind(self, path):
+        """„artist“: Ordner direkt im Musikordner mit Alben darunter; „album“: enthält Titel oder CD-Ordner."""
+        root = gonic.load_config().get("music_dir") or ""
+        parts = gonic.relative_parts(path, root) if root else None
+        if self.link.sync is None or not parts or parts[0].startswith("#") and len(parts) == 1:
+            return "folder"
+        cds = cd_folders(path)
+        if len(parts) == 1 and not cds and has_subfolders(path):
+            return "artist"
+        return "album" if cds or scan_folder(path) else "folder"
+
+    def toggle_heart(self, path):
+        name = display_name(path)
+        if self._pinned(path):
+            self._pin(path, False)
+            self.message(f"„{name}“ ist nicht mehr gemerkt")
+            return
+        on, kind = not self.is_loved(path), self._heart_kind(path)
+        if kind == "folder" and on:
+            self._pin(path, True)
+            self.message(f"„{name}“ ist gemerkt")
+        elif kind == "artist" or self.link.artist_loved(path):
+            self._love_artist(path, on)
+        else:
+            self._love(path, on)
+
+    def _love(self, path, on, done=None, quiet=False):
+        name = display_name(path)
+
+        def then():
+            if done:
+                done()
+            self.message(f"„{name}“ ist jetzt ein Lieblingsalbum" if on else f"„{name}“ ist kein Lieblingsalbum mehr")
+        self.link.love(cd_folders(path) or [path], on, then, quiet)
+
+    def _love_artist(self, path, on, done=None, quiet=False):
+        name = display_name(path)
+
+        def names():
+            """Wie der Künstler heißen kann: der Ordner, sonst was in den Tags eines Titels steht."""
+            out = [name]
+            for folder in subfolders(path)[:3]:
+                for file in scan_folder(folder)[:1]:
+                    tags = taglib.read_metadata(file)
+                    out += [tags.get("albumartist"), tags.get("artist")]
+            return out
+
+        def then():
+            self.state["artist_folders"] = dict(self.link.artist_folders)
+            if done:
+                done()
+            self.message(f"„{name}“ ist jetzt ein Lieblingskünstler" if on else f"„{name}“ ist kein Lieblingskünstler mehr")
+        self.link.love_artist(path, names, on, then, quiet)
+
+    def _pin(self, path, on):
+        self.favorites = [f for f in self.favorites if not same_path(f, path)] + ([path] if on else [])
+        self._persist()
+        self._on_lists()
+
+    def _love_tile(self, album):
+        if album.path:
+            self.toggle_heart(album.path)
+        elif isinstance(album, ArtistTile):
+            self.link.unlove_artist(album.id, lambda: self.message(f"„{album.name}“ ist kein Lieblingskünstler mehr"))
+        else:
+            self._unlove(album)
+
+    def _shown_path(self):
+        """Wovon das Herz (und Strg+D) gerade handelt: Künstlerseite oder offener Ordner."""
+        return self.artist.path if self.pages.currentWidget() is self.artist else self._folder
+
+    def _love_shown(self):
+        if self._shown_path():
+            self.toggle_heart(self._shown_path())
+
+    def _love_playing(self):
+        if self.player.current:
+            self.toggle_heart(album_folder(os.path.dirname(self.player.current["path"])))
 
     def _update_love(self):
-        shown = self.link.sync is not None and self._cover_path
-        self.cover.set_love(bool(self.link.loved(os.path.dirname(self._cover_path))) if shown else None)
+        """Alle Herz-Knöpfe und Kacheln auf den Stand bringen."""
+        track, path = self.player.current, self._shown_path()
+        self.btn_love.setEnabled(track is not None)
+        self.btn_love.set_loved(bool(track) and self.is_loved(album_folder(os.path.dirname(track["path"]))), "Album")
+        self.library.heart.setVisible(bool(self._folder))
+        self.library.heart.set_loved(self.is_loved(self._folder), "Ordner")
+        self.artist.heart.set_loved(self.is_loved(path), "Künstler")
+        for view in [self.tree, *self._tile_views()]:
+            view.viewport().update()
 
-    def _albums_shown(self):
-        return self.pages.currentWidget() is self.albums
+    def _move_favorites(self):
+        """Einmalig: Favoriten der alten Oberfläche, die Künstler oder Alben sind, bekommen am Server ein Herz.
+        Was nicht geht, bleibt als gemerkter Ordner stehen."""
+        if self.state.get("favorites_moved"):
+            return
+        self.state["favorites_moved"] = True
+        for path in list(self.favorites):
+            kind = self._heart_kind(path) if os.path.isdir(path) else "folder"
+            if kind != "folder":
+                def done(path=path):
+                    self._pin(path, False)
+                (self._love_artist if kind == "artist" else self._love)(path, True, done, quiet=True)
+
+    # ---------- Gemerkt, Künstler ----------
+    def _loved_albums(self):
+        """Lieblingsalben, CD1/CD2 zu einem zusammengefasst."""
+        out, seen = [], set()
+        for a in self.link.albums:
+            whole = album_folder(a.path) if a.path else None
+            if whole and whole != a.path:
+                a = album_of(whole, a.artist)
+            key = os.path.normcase(a.path) if a.path else a.id
+            if key not in seen:
+                seen.add(key)
+                out.append(a)
+        return out
+
+    def _fill_saved(self):
+        self.saved.set_items([ArtistTile(a.id, a.name, "Künstler" if a.path else "kein eigener Ordner", 0, a.path)
+                              for a in self.link.artists],
+                             self._loved_albums(), [folder_tile(f) for f in self.favorites])
+
+    def show_saved(self, tab=None):
+        if tab:
+            self.saved.show_tab(tab)
+        self.pages.setCurrentWidget(self.saved)
+        self._foot_timer.stop()
+        self.link.refresh_lists(now=True)
+        self._update_view()
+
+    def _on_saved_tab(self, _tab):
+        if self.pages.currentWidget() is self.saved:
+            self._update_view()
+
+    def show_artist(self, path):
+        self.artist.show_artist(path, self.collection.index.albums_of(path), self.collection.ready)
+        self.pages.setCurrentWidget(self.artist)
+        self._mark_album()
+        self._update_view()
 
     def _home_shown(self):
         return self.pages.currentWidget() is self.home
+
+    # ---------- Sammlung und Suche ----------
+    def _refresh_collection(self, force=False):
+        """Ohne Musikserver ist der Musikordner nicht bekannt: dann zählen gemerkte und zuletzt gehörte Ordner."""
+        root = gonic.load_config().get("music_dir")
+        self.collection.refresh([root] if root else self.favorites or [
+            f for f in [self.state.get("last_folder")] if f], force)
+
+    def _on_collection(self):
+        self.home.set_collection([a.path for _n, _p, a in self.collection.index.albums])
+        if self.pages.currentWidget() is self.artist:
+            self.show_artist(self.artist.path)
+        elif self.pages.currentWidget() is self.results:
+            self._show_results()
+
+    def _open_search(self):
+        if self._mini_restore is not None:
+            self._toggle_mini()
+        self._show_results()
+        self.find.setFocus()
+        self.find.selectAll()
+
+    def _on_find(self, text):
+        if text.strip() or self.pages.currentWidget() is self.results:
+            self._find_timer.start()
+
+    def _show_results(self):
+        self._find_timer.stop()
+        self._refresh_collection()
+        text = self.find.text()
+        self.results.show_results(text, self.collection.index.search(text), self.collection.ready)
+        self.pages.setCurrentWidget(self.results)
+        self._mark_album()
+        self._update_view()
+
+    def _enter_results(self):
+        if self._find_timer.isActive() or self.pages.currentWidget() is not self.results:
+            self._show_results()
+        self.results.take_focus()
+
+    def _leave_find(self):
+        if self.find.text():
+            self.find.clear()
+        elif self.pages.currentWidget() is self.results:
+            self.go_back()
+            self._focus_main()
+
+    def _jump_letter(self, letter):
+        root = gonic.load_config().get("music_dir")
+        self.tree.jump(letter, root if root and os.path.isdir(root) else None)
+
+    # ---------- Zurück ----------
+    def _place(self):
+        page = self.pages.currentWidget()
+        if page is self.home:
+            return ("home",)
+        if page is self.saved:
+            return "saved", self.saved.tab
+        if page is self.artist:
+            return "artist", self.artist.path
+        if page is self.results:
+            return "search", self.find.text()
+        if self._playlist:
+            return "playlist", self._playlist.id
+        return ("folder", self._folder, self._recursive) if self._folder else None
+
+    def _note_place(self):
+        place = self._place()
+        if place and place != self._here:
+            if self._here and not place[0] == self._here[0] == "search":  # beim Tippen zählt nur das Ergebnis
+                self._trail = self._trail[-49:] + [self._here]
+            self._here = place
+        self.top.back_btn.setEnabled(bool(self._trail))
+
+    def go_back(self):
+        if not self._trail:
+            return
+        self._here = self._trail.pop()
+        kind, *rest = self._here
+        if kind == "home":
+            self.show_home()
+        elif kind == "saved":
+            self.saved.show_tab(rest[0])
+            self.show_saved()
+        elif kind == "artist":
+            self.show_artist(rest[0])
+        elif kind == "search":
+            self.find.setText(rest[0])
+            self._show_results()
+        elif kind == "playlist":
+            self.show_playlist(rest[0])
+        elif self._folder and same_path(self._folder, rest[0]) and self._recursive == rest[1]:
+            self._show_library()
+        else:
+            self.show_folder(*rest)
+            self.tree.select_path(rest[0])
 
     # ---------- Startseite ----------
     def show_home(self):
@@ -751,20 +997,22 @@ class MainWindow(QMainWindow):
         self._update_view()
 
     def _refresh_home(self):
-        cfg = gonic.load_config()
-        roots = [cfg.get("music_dir")] if cfg.get("music_dir") else list(self.favs.favorites)
-        self.home.refresh(self.state.get("recent_folders") or [], self.link.albums, self.link.sync is not None,
-                          self.state.get("new_folder"), roots)
+        self._refresh_collection()
+        self.home.refresh(self.state.get("recent_folders") or [], self._loved_albums(), self.link.sync is not None,
+                          self.state.get("new_folder"))
 
     def _show_library(self):
-        if self.pages.currentWidget() is not self.table:
-            self.pages.setCurrentWidget(self.table)
-            if not (self._folder or self._recursive or self._playlist):
-                folder = self.state.get("last_folder")
-                if isinstance(folder, str) and os.path.isdir(folder):
-                    self.goto_folder(folder)
-            self._update_view()
-        self._last_nav.setFocus()
+        """Zum offenen Ordner; aus einer Playlist zurück zum zuletzt offenen."""
+        self.pages.setCurrentWidget(self.library)
+        self.library.folders.show()
+        if not self._folder:
+            folder = self.state.get("last_folder")
+            if self._playlist or not (isinstance(folder, str) and os.path.isdir(folder)):
+                self._clear_list()
+            if isinstance(folder, str) and os.path.isdir(folder):
+                self.goto_folder(folder)
+        self._update_view()
+        self.tree.setFocus()
 
     def _choose_new_folder(self):
         path = QFileDialog.getExistingDirectory(self, "Ordner „Neue Musik“", self.state.get("new_folder") or "")
@@ -782,33 +1030,36 @@ class MainWindow(QMainWindow):
         self._then = self._growing_queue = self._playlist = self._folder = None
         self._recursive = False
         self.tree.forget_pending()
-        self.favs.forget_pending()
+        self.lists.forget_pending()
         self.watch.pause()
         self._set_playlist_order(False)
-        self.model.set_tracks([])  # sonst träfen Strg+1…5 eine unsichtbare Auswahl
-        self.pages.setCurrentWidget(self.table)
-
-    def show_albums(self, enter=False):
-        self._clear_list()
-        self.pages.setCurrentWidget(self.albums)
-        self.albums.set_filter(self.search.text())
-        self._foot_timer.stop()
-        self.link.refresh_lists(now=True)
-        self._update_view()
-        if enter:
-            self.albums.take_focus()
+        self.model.set_tracks([])
+        self.library.folders.show()
+        self.pages.setCurrentWidget(self.library)
 
     def _play_album(self, album):
+        """Kachel geöffnet: Künstler zeigen, Album öffnen und spielen."""
         if not album.path:
-            self.message("Dieses Album liegt nicht auf diesem Rechner")
+            if isinstance(album, ArtistTile):  # kein eigener Ordner: vielleicht auf Samplern
+                self.find.setText(album.name)
+                self._show_results()
+            else:
+                self.message("Dieses Album liegt nicht auf diesem Rechner")
+            return
+        if isinstance(album, ArtistTile):
+            if self._pinned(album.path):
+                self.goto_folder(album.path)
+            else:
+                self.show_artist(album.path)
             return
         self.search.clear()
-        self.show_folder(album.path, then=self._play_loaded)
+        self.show_folder(album.path, bool(cd_folders(album.path)), then=self._play_loaded)
         self.tree.select_path(album.path)
 
     def _play_album_here(self, album):
         """Album spielen oder anhalten, ohne die Cover-Ansicht zu verlassen."""
-        if self.player.current and same_path(os.path.dirname(self.player.current["path"]), album.path):
+        if self.player.current and same_path(
+                album_folder(os.path.dirname(self.player.current["path"])), album.path):
             self.player.toggle()
             return
         tracks, before, want = [], self.player.current, object()
@@ -824,28 +1075,28 @@ class MainWindow(QMainWindow):
                 self.player.user_played.emit()
             else:
                 self.message("In diesem Ordner liegen keine Titel mehr")
-        self._album_loader = load_async([album.path], False, lambda _l, new, _total: tracks.extend(new), finished)
+        self._album_loader = load_async([album.path], bool(cd_folders(album.path)), lambda _l, new, _total: tracks.extend(new), finished)
 
     def _mark_album(self):
         track = self.player.current
-        folder = os.path.dirname(track["path"]) if track else None
-        for view in [self.albums] + self.home.rows():
+        folder = album_folder(os.path.dirname(track["path"])) if track else None
+        for view in self._tile_views():
             view.set_playing(folder, self.player.is_playing())
 
-    def _album_menu(self, pos):
-        album = self.albums.album_at(pos)
-        if not album:
-            return
+    def _album_menu(self, album, pos):
         m = QMenu(self)
         m.setAttribute(Qt.WA_DeleteOnClose)
-        entries = [("Aus Lieblingsalben entfernen", lambda: self._unlove(album))]
+        artist = isinstance(album, ArtistTile)
+        loved = self.is_loved(album.path) if album.path else True
+        entries = [("Nicht mehr merken" if loved else "Merken (Herz)", lambda: self._love_tile(album))]
         if album.path:
-            entries += [("Abspielen", lambda: self._play_album(album)),
+            entries += [("Öffnen" if artist else "Abspielen", lambda: self._play_album(album)),
                         ("Im Dateimanager öffnen", lambda: reveal(album.path)),
-                        ("Im Ordnerbaum zeigen", lambda: self.goto_folder(album.path))]
-            entries.append(("Zu Playlist hinzufügen", None))
+                        ("In der Bibliothek zeigen", lambda: self.goto_folder(album.path))]
+            if self.link.sync:
+                entries.append(("Zu Playlist hinzufügen", None))
         self._fill_sorted(m, entries, lambda: scan_folder(album.path, True))
-        m.popup(self.albums.viewport().mapToGlobal(pos))
+        m.popup(pos)
 
     def _fill_sorted(self, menu, entries, paths):
         """Einträge alphabetisch; ohne Funktion = Untermenü der Playlists für `paths()`."""
@@ -862,11 +1113,6 @@ class MainWindow(QMainWindow):
 
     def _unlove(self, album):
         self.link.unlove(album, lambda: self.message(f"„{album.name}“ ist kein Lieblingsalbum mehr"))
-
-    def _love(self, path, on):
-        name = display_name(path)
-        self.link.love(path, on, lambda: self.message(
-            f"„{name}“ ist jetzt ein Lieblingsalbum" if on else f"„{name}“ ist kein Lieblingsalbum mehr"))
 
     def show_playlist(self, list_id, play=False, note=""):
         """`note`: Meldung stehen lassen und nicht nach oben springen (nach einer Änderung neu geladen)."""
@@ -1030,10 +1276,6 @@ class MainWindow(QMainWindow):
             self._last_nav = view
             other.selectionModel().clearSelection()
 
-    def _up_from_favorite(self, path):
-        self.goto_folder(path)
-        self.tree.setFocus()
-
     def goto_folder(self, path):
         """Ordner anzeigen und im Baum markieren (Pfadzeile, Favorit, Dialog)."""
         if not os.path.isdir(path):
@@ -1081,20 +1323,22 @@ class MainWindow(QMainWindow):
 
     def _refresh(self):
         self.tree.refresh()
-        self._reload()
+        self._refresh_collection(force=True)
+        page = self.pages.currentWidget()
+        if page is self.library:
+            self._reload()
+            return
+        for view in self._tile_views():
+            view.forget_covers()
+        if page is self.home:
+            self._refresh_home()
+        self.link.refresh_lists(now=True)
 
     def _reload(self):
         if self._folder:
             self.show_folder(self._folder, self._recursive)
-        elif self._recursive:
-            self.show_all_favorites()
         elif self._playlist:
             self.show_playlist(self._playlist.id)
-        elif self._albums_shown():
-            self.albums.forget_covers()
-        if self._home_shown():
-            self.home.forget()
-            self._refresh_home()
         self.link.refresh_lists(now=True)
 
     def _open_folder_dialog(self):
@@ -1109,33 +1353,17 @@ class MainWindow(QMainWindow):
             self._playlist_menu(view, pos, idx.data(LIST_ID))
         if not path:
             return
-        pinned = any(same_path(path, f) for f in self.favs.favorites)
+        loved = self.is_loved(path)
         m = QMenu(self)
         m.setAttribute(Qt.WA_DeleteOnClose)
         entries = [("Abspielen", lambda: self._play_folder(path, kind == "all")),
                    ("Alle Titel darunter zeigen", lambda: self.show_folder(path, True)),
-                   ("Aus Favoriten entfernen" if pinned else "Zu Favoriten", lambda: self._pin(path, not pinned)),
+                   ("Nicht mehr merken" if loved else "Merken (Herz)", lambda: self.toggle_heart(path)),
                    ("Im Dateimanager öffnen", lambda: reveal(path))]
-        if kind == "fav":
-            entries.append(("Im Ordnerbaum zeigen", lambda: self.goto_folder(path)))
         if self.link.sync:
-            if kind != "all":
-                loved = bool(self.link.loved(path))
-                entries.append(("Aus Lieblingsalben entfernen" if loved else "Zu Lieblingsalben",
-                                lambda: self._love(path, not loved)))
             entries.append(("Zu Playlist hinzufügen", None))
         self._fill_sorted(m, entries, lambda: scan_folder(path, True))
         m.popup(view.viewport().mapToGlobal(pos))
-
-    # ---------- Favoriten ----------
-    def _pin(self, path, on):
-        favs = [f for f in self.favs.favorites if not same_path(f, path)]
-        self.favs.set_favorites(favs + [path] if on else favs)
-        self._persist()
-
-    def _toggle_pin(self):
-        if self._folder:
-            self._pin(self._folder, not any(same_path(self._folder, f) for f in self.favs.favorites))
 
     # ---------- Titelliste ----------
     def _track_at(self, row):
@@ -1143,7 +1371,7 @@ class MainWindow(QMainWindow):
 
     def selected_tracks(self):
         """Nur in der sichtbaren Liste: sonst träfen Strg+1…5 eine unsichtbare Auswahl."""
-        if self.pages.currentWidget() is not self.table:
+        if self.pages.currentWidget() is not self.library:
             return []
         return [self._track_at(r) for r in self.table.selected_rows()]
 
@@ -1272,14 +1500,6 @@ class MainWindow(QMainWindow):
         done = sum(self.model.write_fields(t, {"title": new}) for t, new in plan)
         self.message(f"{done} Titel geändert")
 
-    def _open_search(self):
-        if self._search_dialog is None:
-            self._search_dialog = SearchDialog(self, self._folder or "")
-            self._search_dialog.open_track.connect(self.goto_track)
-        self._search_dialog.show()
-        self._search_dialog.raise_()
-        self._search_dialog.activateWindow()
-
     # ---------- Spalten ----------
     def _fill_columns_menu(self, m):
         m.clear()
@@ -1297,10 +1517,13 @@ class MainWindow(QMainWindow):
         self._fill_columns_menu(m)
         m.popup(self.table.horizontalHeader().mapToGlobal(pos))
 
-    # ---------- Suche im Feld oben ----------
+    # ---------- Filter über der Liste ----------
     def _focus_search(self):
         if self._mini_restore is not None:
             self._toggle_mini()
+        if self.pages.currentWidget() is not self.library:
+            self._open_search()
+            return
         self.search.setFocus()
         self.search.selectAll()
 
@@ -1312,14 +1535,11 @@ class MainWindow(QMainWindow):
 
     def _on_search(self, text):
         self.proxy.set_filter_text(text)
-        self.albums.set_filter(text)
         self._update_view()
 
     # ---------- Anzeige ----------
     def _on_selection(self, *_):
         self._update_foot()
-        # Cover erst nach der Doppelklick-Zeit lesen: das kann dauern und würde den zweiten Klick verschlucken
-        self._cover_timer.start(self.app.doubleClickInterval() + 50)
 
     def _update_view(self):
         """Pfadzeile, Hinweis in der leeren Liste und Fußzeile."""
@@ -1336,24 +1556,28 @@ class MainWindow(QMainWindow):
         else:
             hint = "Links einen Ordner auswählen"
         self.table.set_hint(hint)
-        self.albums.set_hint("Keine Treffer in den Lieblingsalben" if self.search.text() and self.link.albums else
-                             "Noch keine Lieblingsalben. Öffne links ein Album und klicke auf das Herz im Cover.")
         self.top.collect_btn.setVisible(self.link.sync is not None and self._mini_restore is None)
-        self.nav.set_home(self._home_shown())
+        page = self.pages.currentWidget()
+        self.nav.set_page({self.home: "start", self.results: "search", self.saved: "saved"}.get(
+            page, None if self._playlist and page is self.library else "library" if page is self.library else None))
+        self.library.title.setText(self._playlist.name if self._playlist else
+                                   display_name(self._folder) if self._folder else "")
+        self._note_place()
+        self._update_love()
         self._length = sum(t.get("duration") or 0 for t in self._visible_tracks()) if not self._loader else 0
         self._update_foot()
 
     def _path_parts(self):
         if self._mini_restore is not None:
             return [("SePlayer", "")]
-        if self._albums_shown():
-            return [("Lieblingsalben", "")]
-        if self._home_shown():
-            return [("Start", "")]
+        page = self.pages.currentWidget()
+        if page is not self.library:
+            return [(self.artist.name.text() if page is self.artist else
+                     {self.home: "Start", self.saved: "Gemerkt", self.results: "Suche"}[page], "")]
         if self._playlist:
             return [(f"Playlist: {self._playlist.name}", "")]
         if not self._folder:
-            return [("Alle Favoriten", "")] if self._recursive else [("SePlayer", "")]
+            return [("SePlayer", "")]
         parts, path = [], os.path.normpath(self._folder)
         while True:
             parts.insert(0, (display_name(path), path))
@@ -1372,9 +1596,11 @@ class MainWindow(QMainWindow):
         if self._home_shown():
             self.foot.setText("Doppelklick auf ein Cover öffnet und spielt das Album, der Knopf darauf spielt es hier")
             return
-        if self._albums_shown():
-            total, shown = self.albums.count(), self.albums.visible_count()
-            self.foot.setText(f"{shown} Lieblingsalben" if shown == total else f"{shown} von {total} Lieblingsalben")
+        page = self.pages.currentWidget()
+        if page is not self.library:
+            view = self.saved.views[self.saved.tab] if page is self.saved else self.artist.view if page is self.artist else None
+            what = {"artists": "Künstler", "folders": "Ordner"}.get(self.saved.tab, "Alben") if page is self.saved else "Alben"
+            self.foot.setText(f"{view.count()} {what}" if view else "")
             return
         total, shown = self.model.rowCount(), self.proxy.rowCount()
         text = f"{shown} Titel" if shown == total else f"{shown} von {total} Titeln"
@@ -1396,16 +1622,12 @@ class MainWindow(QMainWindow):
         self._foot_timer.start(ms)
 
     def _update_cover(self):
-        """Cover des laufenden Titels, sonst des markierten, sonst des ersten."""
+        """Cover des laufenden Titels, klein in der Player-Leiste."""
         track = self.player.current
-        if not track:
-            rows = self.table.selected_rows()
-            track = self._track_at(rows[0] if rows else 0) if self.proxy.rowCount() else None
         path = track["path"] if track else None
         if path != self._cover_path:
             self._cover_path = path
             self.cover.set_cover(taglib.read_cover(path) if path else None)
-            self._update_love()
 
     def _cover_changed(self):
         self._cover_path = None
@@ -1428,6 +1650,7 @@ class MainWindow(QMainWindow):
         self._show_current(track)
         self._mark_album()
         self._update_collect()
+        self._update_love()
         self.slider.setEnabled(True)
         self.time_total.setText(format_time(track.get("duration") or 0))
         self.model.set_playing(track["path"])
@@ -1435,6 +1658,7 @@ class MainWindow(QMainWindow):
             self.state["recent_folders"] = remember_folder(self.state.get("recent_folders") or [],
                                                            os.path.dirname(track["path"]))
             self.home.set_recent(self.state["recent_folders"])
+            self._mark_album()
             row = self.proxy.row_of_path(track["path"])
             if row >= 0:
                 self.table.scrollTo(self.proxy.index(row, COLUMN_IDS.index("title")))
@@ -1505,7 +1729,7 @@ class MainWindow(QMainWindow):
             if self.isMaximized():
                 self.showNormal()
             self.main.hide()
-            for w in (self.search, self.top.side_btn):
+            for w in (self.find, self.top.side_btn, self.top.back_btn):
                 w.hide()
             self.setMinimumSize(480, 0)
             self.setFixedHeight(TopBar.HEIGHT + PLAYBAR_H)
@@ -1517,7 +1741,7 @@ class MainWindow(QMainWindow):
             self.setMaximumHeight(16777215)
             self.setMinimumSize(620, 320)
             self.main.show()
-            for w in (self.search, self.top.side_btn):
+            for w in (self.find, self.top.side_btn, self.top.back_btn):
                 w.show()
             geometry.moveTopLeft(here)
             screen = self.screen().availableGeometry()  # nicht unten/rechts aus dem Bildschirm ragen
@@ -1557,8 +1781,9 @@ class MainWindow(QMainWindow):
                 ("Tab", "zwischen Baum und Liste wechseln"), ("Leertaste", "Wiedergabe/Pause"),
                 (f"{ctrl} + ← / →", "voriger/nächster Titel"), (f"{ctrl} + 1 … 5, 0", "markierte Titel bewerten, 0 entfernt"),
                 ("F2", "angeklicktes Feld in der Liste bearbeiten (auch per Rechtsklick, oder anklicken "
-                 "und die Maus kurz stillhalten)"), (f"{ctrl} + F", "in der Liste suchen"),
-                (f"{ctrl} + Umschalt + F", "überall suchen"), ("Buchstaben", "zum passenden Ordner/Titel springen"),
+                 "und die Maus kurz stillhalten)"), (f"{ctrl} + F", "offene Liste filtern"),
+                (f"{ctrl} + Umschalt + F", "in der ganzen Sammlung suchen"), (f"{ctrl} + D", "offenen Ordner oder Künstler merken (Herz)"),
+                ("Alt + ←", "zurück"), ("Buchstaben", "zum passenden Ordner/Titel springen"),
                 (f"{ctrl} + P", "Titel für eine Playlist sammeln, nochmal: markierte hinzufügen/herausnehmen"),
                 (f"{ctrl} + B / {ctrl} + M", "Seitenleiste / Mini-Player"), ("F5", "neu einlesen")]
         QMessageBox.about(self, "Tastenkürzel", "<table cellpadding=4>" + "".join(
@@ -1582,16 +1807,20 @@ class MainWindow(QMainWindow):
             self._first_size()
         else:
             self._keep_on_screen()
-        if not (fits and self.main.restoreState(_unb64(s.get("split_main")))):
-            self.main.setSizes([264, 916])
-        if not (fits and self.left.restoreState(_unb64(s.get("split_left")))):
-            self.left.setSizes([400, 230])
+        # „split_side“ statt des früheren „split_main“: die Leiste ist ohne Ordnerbaum schmaler
+        if not (fits and self.main.restoreState(_unb64(s.get("split_side")))):
+            self.main.setSizes([190, 990])
+        self.library.restore(s.get("tree_width"))
         if fits and self.table.horizontalHeader().restoreState(_unb64(s.get("header"))):
             self.table.take_widths()
         self.left.setVisible(not (fits and s.get("side_hidden")))
         self.top.theme_btn.set_icon("moon" if self.dark else "sun")
         favorites = s.get("favorites")
-        self.favs.set_favorites(favorites if isinstance(favorites, list) else [])
+        self.favorites = list(dict.fromkeys(f for f in favorites if isinstance(f, str) and f)) \
+            if isinstance(favorites, list) else []
+        self.lists.closed = bool(s.get("playlists_closed"))
+        folders = s.get("artist_folders")
+        self.link.artist_folders = dict(folders) if isinstance(folders, dict) else {}
 
     def _first_size(self):
         """Erster Start: 1180×720, auf kleinen Bildschirmen höchstens 90 % davon, mittig."""
@@ -1620,8 +1849,8 @@ class MainWindow(QMainWindow):
             self.state.update(last_track=cur["path"], last_position=round(self.player.position(), 2),
                               last_playing=self.player.is_playing())
         if self._mini_restore is None:  # im Mini-Player gilt weiter die Größe des großen Fensters
-            self.state.update(geometry=_b64(self.saveGeometry()), split_main=_b64(self.main.saveState()),
-                              split_left=_b64(self.left.saveState()), side_hidden=self.left.isHidden(), layout=LAYOUT)
+            self.state.update(geometry=_b64(self.saveGeometry()), split_side=_b64(self.main.saveState()),
+                              tree_width=self.library.wanted, side_hidden=self.left.isHidden(), layout=LAYOUT)
         header = self.table.horizontalHeader()
         if self._folder_sort:  # Playlist offen: die Sortierung der Ordner merken
             shown = header.sortIndicatorSection(), header.sortIndicatorOrder()
@@ -1632,7 +1861,7 @@ class MainWindow(QMainWindow):
             header.blockSignals(False)
         else:
             saved = header.saveState()
-        self.state.update(header=_b64(saved), favorites=self.favs.favorites,
+        self.state.update(header=_b64(saved), favorites=self.favorites,
                           last_folder=self._folder or self.state.get("last_folder") or "",
                           theme="dark" if self.dark else "light", volume=self.volume.value(),
                           loop_mode=self.player.loop_mode)
@@ -1642,8 +1871,10 @@ class MainWindow(QMainWindow):
         self._persist()
         self._save_timer.stop()
         self.watch.stop()
-        self.albums.stop()
         self.home.stop()
+        self.collection.stop()
+        for view in self._tile_views():
+            view.stop()
         self._album_want = None
         if self._loader:
             self._loader.cancelled = True

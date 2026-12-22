@@ -1,4 +1,4 @@
-"""Seitenleiste: Favoriten (fester Platz oben) und Ordnerbaum, beide mit derselben Bedienung.
+"""Ordnerbaum (Bibliothek) mit A–Z-Leiste und die Playlists der Seitenleiste, mit derselben Bedienung.
 
 Regeln (Nutzerwunsch, HANDOVER „Baum-Bedienung“): Navigieren ändert nie die Wiedergabe, Enter spielt
 den Ordner, Rücktaste geht eine Ebene höher, immer alphabetisch, beim Durchlaufen mit Tasten wird nur
@@ -7,11 +7,12 @@ der Ordner geladen, bei dem man stehen bleibt.
 import os
 import sys
 import time
+import unicodedata
 
 from PySide6.QtCore import (QDir, QEvent, QItemSelectionModel, QModelIndex, QPersistentModelIndex, QPoint, QRectF,
                             QSize, QStorageInfo, Qt, QTimer, Signal)
 from PySide6.QtGui import QPainter, QStandardItem, QStandardItemModel
-from PySide6.QtWidgets import QAbstractItemView, QStyledItemDelegate, QTreeView
+from PySide6.QtWidgets import QAbstractItemView, QStyledItemDelegate, QTreeView, QWidget
 
 from . import theme
 
@@ -21,7 +22,7 @@ TYPE_RESET_S = 0.9
 INDENT = 15
 ROW_H = 25
 
-KIND = Qt.UserRole + 1   # head | fav | favall | albums | playlist | dir | all
+KIND = Qt.UserRole + 1   # head | playlist | dir | all
 PATH = Qt.UserRole + 2
 LIST_ID = Qt.UserRole + 3  # nur bei Playlists
 
@@ -220,9 +221,7 @@ class _Delegate(QStyledItemDelegate):
 class FolderTree(QTreeView):
     chosen = Signal(str, bool)          # Pfad, rekursiv — Titel anzeigen
     play_requested = Signal(str, bool)  # Enter: Titel abspielen
-    albums_chosen = Signal(bool)        # „Lieblingsalben“ (True = mit Enter)
     playlist_chosen = Signal(str, bool)  # Playlist-ID, True = abspielen
-    favorites_chosen = Signal(bool)     # „Alle Favoriten“ (True = abspielen)
     focus_list = Signal()
     toggle_play = Signal()
     leave = Signal(int)                 # -1/+1: mit ↑/↓ über den Rand in den Nachbarbereich
@@ -334,6 +333,25 @@ class FolderTree(QTreeView):
         self.scrollTo(idx)
         return True
 
+    def jump(self, letter, root=None):
+        """Zum ersten Ordner mit diesem Buchstaben direkt unter `root` (sonst: neben dem markierten).
+        Gibt es keinen, zum nächsten danach. Lädt nichts."""
+        base = self.index_of(root) if root else self.currentIndex().parent()
+        if base.isValid():
+            self.folders.fetchMore(base)
+            self.expand(base)
+        rows = [self.folders.index(r, 0, base) for r in range(self.folders.rowCount(base))]
+        rows = [i for i in rows if i.data(KIND) == "dir"]
+
+        def first(idx):
+            c = unicodedata.normalize("NFKD", idx.data())[:1].upper()
+            return c if "A" <= c <= "Z" else "#" if not c.isalpha() else "Z~"
+        target = next((i for i in rows if first(i) == letter or (letter != "#" and first(i) > letter and first(i) != "#")),
+                      rows[-1] if rows else None)
+        if target is not None:
+            self._select_quietly(target)
+            self.scrollTo(target, QAbstractItemView.PositionAtTop)
+
     def _select_quietly(self, idx):
         self._timer.stop()
         self._quiet = True
@@ -345,7 +363,7 @@ class FolderTree(QTreeView):
         if self._quiet or not current.isValid():
             return
         if self._by_key:
-            self._timer.start(ALL_DELAY_MS if current.data(KIND) in ("all", "favall") else KEY_DELAY_MS)
+            self._timer.start(ALL_DELAY_MS if current.data(KIND) == "all" else KEY_DELAY_MS)
         else:
             self._timer.start(0)
 
@@ -360,11 +378,7 @@ class FolderTree(QTreeView):
 
     def _choose_special(self, idx, enter):
         kind = idx.data(KIND)
-        if kind == "favall":
-            self.favorites_chosen.emit(enter)
-        elif kind == "albums":
-            self.albums_chosen.emit(enter)
-        elif kind == "playlist":
+        if kind == "playlist":
             self.playlist_chosen.emit(idx.data(LIST_ID), enter)
         else:
             return False
@@ -596,10 +610,10 @@ class FolderTree(QTreeView):
         if kind == "dir" and self.folders.check_children(index):
             theme.draw_icon(p, "open" if self.isExpanded(index) else "closed",
                             QRectF(x - 13, cy - 6.5, 13, 13), c["dim"])
-        theme.draw_icon(p, {"fav": "pin", "dir": "folder", "albums": "heart", "playlist": "playlist"}.get(kind, "all"), QRectF(x + 3, cy - 8, 16, 16), c["dim"])
-        p.setPen(theme.color("dim" if kind in ("all", "favall") and not selected else "fg"))
+        theme.draw_icon(p, {"dir": "folder", "playlist": "playlist"}.get(kind, "all"), QRectF(x + 3, cy - 8, 16, 16), c["dim"])
+        p.setPen(theme.color("dim" if kind == "all" and not selected else "fg"))
         text = QRectF(x + 25, row.y(), row.right() - x - 35, row.height())
-        loved = kind in ("dir", "fav") and self.loved(index.data(PATH))
+        loved = kind == "dir" and self.loved(index.data(PATH))
         if loved:
             text.setWidth(text.width() - 18)
         shown = p.fontMetrics().elidedText(index.data(), Qt.ElideRight, int(text.width()))
@@ -610,73 +624,98 @@ class FolderTree(QTreeView):
         p.restore()
 
 
-class FavoriteList(FolderTree):
-    """Favoriten: gleiche Bedienung, fester Platz über den Ordnern, Höhe nach Inhalt."""
+class PlaylistList(FolderTree):
+    """Playlists links in der Leiste, zum Auf- und Zuklappen; Bedienung wie im Baum, Höhe nach Inhalt."""
 
-    up_requested = Signal(str)  # Rücktaste: zum Ordner über dem Favoriten
+    folded = Signal(bool)
 
     def __init__(self, parent=None):
-        self.favorites = []
-        self.server, self.playlists = False, []  # Lieblingsalben und Playlists gibt es nur mit Musikserver
+        self.playlists, self.closed = [], False
         super().__init__(parent)
-        self.setAccessibleName("Favoriten")
+        self.setAccessibleName("Playlists")
 
     def build(self):
         self._hover = QModelIndex()
         self.folders.forget()
         root = self.folders.invisibleRootItem()
-        if self.favorites:
-            root.appendRow(make_item("Favoriten", "head"))
-        for path in self.favorites:
-            root.appendRow(make_item(display_name(path), "fav", path))
-        if len(self.favorites) > 1:
-            root.appendRow(make_item("Alle Favoriten", "favall"))
-        if self.server:
-            root.appendRow(make_item("Lieblingsalben", "albums"))
         if self.playlists:
-            root.appendRow(make_item("Playlists", "head"))
-        for p in self.playlists:
+            root.appendRow(make_item(f"Playlists ({len(self.playlists)})  ▸" if self.closed else "Playlists  ▾", "head"))
+        for p in [] if self.closed else self.playlists:
             item = make_item(p.name, "playlist")
             item.setData(p.id, LIST_ID)
             item.setToolTip(f"{p.name}: {p.count} Titel")
             root.appendRow(item)
         self.setVisible(root.rowCount() > 0)
-        heads = bool(self.favorites) + bool(self.playlists)
-        self.setFixedHeight(min(heads * 27 + (root.rowCount() - heads) * ROW_H + 4, 11 * ROW_H))
 
-    def set_favorites(self, paths):
-        self.favorites = list(dict.fromkeys(p for p in paths if isinstance(p, str) and p))
-        self.refresh()
-
-    def set_server(self, on, playlists):
-        if (on, playlists) != (self.server, self.playlists):
-            self.server, self.playlists = on, playlists
+    def set_playlists(self, playlists):
+        if playlists != self.playlists:
+            self.playlists = playlists
             self.refresh()
+
+    def set_closed(self, closed):
+        if closed != self.closed:
+            self.closed = closed
+            self.refresh()
+            self.folded.emit(closed)
 
     def refresh(self):
         cur, scroll = self.currentIndex(), self.verticalScrollBar().value()
-        kind, list_id, selected = cur.data(KIND), cur.data(LIST_ID), self.selectionModel().hasSelection()
+        list_id, selected = cur.data(LIST_ID), self.selectionModel().hasSelection()
         super().refresh()
-        if selected and kind in ("favall", "albums", "playlist"):
-            self.select_kind(kind, list_id)
+        if selected and list_id:
+            for i in range(self.folders.rowCount()):
+                idx = self.folders.index(i, 0)
+                if idx.data(LIST_ID) == list_id:
+                    self._select_quietly(idx)
         self.verticalScrollBar().setValue(scroll)
 
-    def select_kind(self, kind, list_id=None):
-        """Eintrag ohne Pfad markieren, ohne ihn zu laden."""
-        for i in range(self.folders.rowCount()):
-            idx = self.folders.index(i, 0)
-            if idx.data(KIND) == kind and idx.data(LIST_ID) == list_id:
-                self._select_quietly(idx)
-                self.scrollTo(idx)
+    def mousePressEvent(self, event):
+        idx = self.indexAt(event.position().toPoint())
+        if event.button() == Qt.LeftButton and idx.data(KIND) == "head":
+            self.set_closed(not self.closed)
+        else:
+            super().mousePressEvent(event)
 
-    def index_of(self, path):
-        for i in range(self.folders.rowCount()):
-            idx = self.folders.index(i, 0)
-            if idx.data(PATH) and same_path(idx.data(PATH), path):
-                return idx
+    def index_of(self, _path):
         return QModelIndex()
 
-    def go_up(self):
-        path = self.currentIndex().data(PATH)
-        if path:
-            self.up_requested.emit(os.path.dirname(path))
+
+class LetterBar(QWidget):
+    """A–Z neben dem Baum: klicken oder ziehen springt zum ersten Ordner mit diesem Buchstaben."""
+
+    jump = Signal(str)
+    LETTERS = "#ABCDEFGHIJKLMNOPQRSTUVWXYZ"
+
+    def __init__(self):
+        super().__init__()
+        self.setFixedWidth(20)
+        self.setCursor(Qt.PointingHandCursor)
+        self.setAccessibleName("Zum Buchstaben springen")
+        self._at = None
+
+    def letter_at(self, y):
+        return self.LETTERS[max(0, min(len(self.LETTERS) - 1, int(y * len(self.LETTERS) / max(1, self.height()))))]
+
+    def _go(self, event):
+        letter = self.letter_at(event.position().y())
+        if letter != self._at:
+            self._at = letter
+            self.jump.emit(letter)
+            self.update()
+
+    def mousePressEvent(self, event):
+        self._at = None
+        self._go(event)
+
+    def mouseMoveEvent(self, event):
+        self._go(event)
+
+    def paintEvent(self, _event):
+        p = QPainter(self)
+        step = self.height() / len(self.LETTERS)
+        font = self.font()
+        font.setPixelSize(max(7, min(11, int(step))))
+        p.setFont(font)
+        for i, letter in enumerate(self.LETTERS):
+            p.setPen(theme.color("acc" if letter == self._at else "dim"))
+            p.drawText(QRectF(0, i * step, self.width(), step), Qt.AlignCenter, letter)

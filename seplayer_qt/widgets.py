@@ -19,6 +19,7 @@ class IconButton(QAbstractButton):
         self.round = round_
         self.icon_size = 18
         self.active = False  # in Akzentfarbe (eingeschaltet)
+        self.color = "acc"
         self.setFixedSize(QSize(*size))
         self.setFocusPolicy(Qt.NoFocus)  # die Tasten bleiben bei Baum/Liste
         self.setAttribute(Qt.WA_Hover)
@@ -50,7 +51,9 @@ class IconButton(QAbstractButton):
                 p.setPen(Qt.NoPen)
                 p.setBrush(theme.color("line" if self.isDown() else "hover"))
                 p.drawRoundedRect(r, 5, 5)
-            fg, size = c["acc"] if self.active else c["fg"] if hover else c["dim"], self.icon_size
+            if not self.isEnabled():
+                p.setOpacity(0.35)
+            fg, size = c[self.color] if self.active else c["fg"] if hover else c["dim"], self.icon_size
         theme.draw_icon(p, self.name, QRectF(r.center().x() - size / 2, r.center().y() - size / 2, size, size), fg)
 
 
@@ -238,18 +241,12 @@ class CollectBar(QFrame):
 
 
 class CoverView(QWidget):
-    love_clicked = Signal()
-    BADGE = 38
-
-    def __init__(self, parent=None):
+    def __init__(self, parent=None, margin=24):
         super().__init__(parent)
+        self.margin = margin
         self._pm = QPixmap()
         self._scaled = None
         self.info = ""
-        self.love = None  # None = kein Herz, sonst: ist dieses Album ein Lieblingsalbum?
-        self._on_badge = self._pressed = False
-        self.setMouseTracking(True)
-        self.setMinimumHeight(90)
 
     def set_cover(self, data):
         pm = QPixmap()
@@ -263,63 +260,13 @@ class CoverView(QWidget):
         self.setToolTip(self.info)
         self.update()
 
-    def set_love(self, love):
-        if love != self.love:
-            self.love = love
-            self.update()
-
-    def _badge(self):
-        """Platz des Herzens: unten rechts im Cover."""
-        side = max(10, min(self.width(), self.height()) - 24)
-        x, y = (self.width() + side) / 2, (self.height() + side) / 2
-        return QRectF(x - self.BADGE - 8, y - self.BADGE - 8, self.BADGE, self.BADGE)
-
-    def mouseMoveEvent(self, event):
-        on = self.love is not None and self._badge().contains(event.position())
-        if on != self._on_badge:
-            self._on_badge = on
-            self.setCursor(Qt.PointingHandCursor if on else Qt.ArrowCursor)
-            self.setToolTip(("Aus Lieblingsalben entfernen" if self.love else "Zu Lieblingsalben") if on else self.info)
-            self.update()
-
-    def leaveEvent(self, _event):
-        self._on_badge = False
-        self.update()
-
-    def mousePressEvent(self, event):
-        self._pressed = event.button() == Qt.LeftButton and self.love is not None \
-            and self._badge().contains(event.position())
-
-    def mouseReleaseEvent(self, event):
-        pressed, self._pressed = self._pressed, False
-        if pressed and self._badge().contains(event.position()):
-            self.love_clicked.emit()
-
-    def mouseDoubleClickEvent(self, event):
-        # auf dem Herz selbst hat schon der erste Klick umgeschaltet
-        if event.button() == Qt.LeftButton and self.love is not None and not self._badge().contains(event.position()):
-            self.love_clicked.emit()
-
-    def _paint_love(self, p):
-        if self.love is None:
-            return
-        r = self._badge()
-        p.setClipping(False)
-        p.setPen(Qt.NoPen)
-        p.setBrush(QColor(0, 0, 0, 190 if self._on_badge else 140))
-        p.drawEllipse(r)
-        size = 25 if self._on_badge else 23
-        theme.draw_icon(p, "heart_on" if self.love else "heart",
-                        QRectF(r.center().x() - size / 2, r.center().y() - size / 2 + 0.5, size, size),
-                        "#ff5c7a" if self.love else "#ffffff")
-
     def has_cover(self):
         return not self._pm.isNull()
 
     def paintEvent(self, _event):
         p = QPainter(self)
         p.setRenderHint(QPainter.Antialiasing)
-        side = max(10, min(self.width(), self.height()) - 24)
+        side = max(10, min(self.width(), self.height()) - self.margin)
         box = QRectF((self.width() - side) / 2, (self.height() - side) / 2, side, side)
         if self._pm.isNull():
             p.setPen(Qt.NoPen)
@@ -328,7 +275,6 @@ class CoverView(QWidget):
             s = min(44.0, side / 2)
             theme.draw_icon(p, "note", QRectF(box.center().x() - s / 2, box.center().y() - s / 2, s, s),
                             theme.colors["off"])
-            self._paint_love(p)
             return
         dpr = self.devicePixelRatioF()
         want = round(side * dpr)
@@ -343,7 +289,6 @@ class CoverView(QWidget):
         clip.addRoundedRect(target, 5, 5)
         p.setClipPath(clip)
         p.drawPixmap(target.topLeft(), pm)
-        self._paint_love(p)
 
 
 class Breadcrumb(QLabel):
@@ -428,20 +373,22 @@ class TopBar(QFrame):
         self.menu_btn = IconButton("menu", "Menü")
         self.side_btn = IconButton("sidebar", "Seitenleiste ein/aus")
         self.where = Breadcrumb()
-        self.search = QLineEdit(placeholderText="In der Liste suchen")
+        self.search = QLineEdit(placeholderText="Künstler, Alben und Titel suchen")
         self.search.setClearButtonEnabled(True)
-        self.search.setToolTip("Filtert die angezeigten Titel (Strg+F)")
-        self.search.setAccessibleName("In der Liste suchen")
+        self.search.setToolTip("Sucht in der ganzen Sammlung (Strg+Umschalt+F)")
+        self.search.setAccessibleName("Suchen")
         self.search.setFixedHeight(26)
         self.search.setMinimumWidth(90)
-        self.search.setMaximumWidth(290)
+        self.search.setMaximumWidth(420)
         self.collect_btn = IconButton("playlist_add", "Titel für eine Playlist sammeln (Strg+P)")
         self.collect_btn.icon_size = 21
         self.collect_btn.hide()
         self.theme_btn = IconButton("moon", "Hell/Dunkel umschalten")
         self.mini_btn = IconButton("mini", "Mini-Player ein/aus")
         self.logo = Logo()
-        for w in (self.logo, self.menu_btn, self.side_btn):
+        self.back_btn = IconButton("back", "Zurück (Alt+←)")
+        self.back_btn.setEnabled(False)
+        for w in (self.logo, self.menu_btn, self.side_btn, self.back_btn):
             lay.addWidget(w)
         lay.addSpacing(6)
         lay.addWidget(self.where, 5)

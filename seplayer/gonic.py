@@ -220,6 +220,17 @@ class Client:
     def star(self, album_id, on):
         self.call("star" if on else "unstar", albumId=album_id)
 
+    def starred(self):
+        return self.call("getStarred2").get("starred2") or {}
+
+    def artists(self):
+        """Album-Künstler nach den Tags: [(Name, ID)]"""
+        found = self.call("getArtists").get("artists") or {}
+        return [(a["name"], a["id"]) for i in found.get("index") or [] for a in i.get("artist") or []]
+
+    def star_artist(self, artist_id, on):
+        self.call("star" if on else "unstar", artistId=artist_id)
+
     def album_path(self, album_id):
         """Ordner eines Albums, wie der Server ihn kennt; '' wenn es keine Titel (mehr) hat."""
         children = self._children(album_id)
@@ -537,6 +548,13 @@ class Album:
 
 
 @dataclass
+class Artist:
+    id: str
+    name: str
+    path: str | None       # sein Ordner direkt im Musikordner; None, wenn keiner so heißt
+
+
+@dataclass
 class Playlist:
     id: str
     name: str
@@ -562,10 +580,47 @@ class Shelf:
         self._lists = {}   # Playlist-ID -> (Stand, Dateien): nur geänderte werden neu gelesen
         self._paths = {}   # Album-ID -> Pfad am Server; ändert sich nicht, einmal fragen genügt
 
-    def albums(self):
+    def hearts(self, folders):
+        """(Lieblingsalben, Lieblingskünstler) mit einer Anfrage. `folders`: Künstler-ID -> Ordner, für
+        Künstler, die in den Tags anders heißen als ihr Ordner."""
+        found = self.client.starred()
+        return self.albums(found.get("album") or []), self._artists(found.get("artist") or [], folders)
+
+    def _artists(self, found, folders):
+        try:
+            here = [(n, n) for n in os.listdir(self.library.root)] if found else []
+        except OSError:
+            here = []
+        out = []
+        for a in found:
+            path = folders.get(a["id"])
+            name = pick(here, a.get("name") or "")
+            if not (path and os.path.isdir(path)):
+                path = os.path.join(self.library.root, name) if name else None
+            out.append(Artist(a["id"], a.get("name") or "?", path if path and os.path.isdir(path) else None))
+        return out
+
+    def star_artist(self, names, on):
+        """`names`: mögliche Namen (Ordner, Tag), der erste bekannte zählt. Gibt die ID zurück."""
+        known = self.client.artists()
+        found = next((i for i in (pick(known, n) for n in names if n) if i is not None), None)
+        if found is None:
+            raise GonicError("server", f"Der Server kennt keinen Künstler „{names[0]}“. Er führt Künstler nach dem "
+                                       "Album-Interpreten in den Tags.")
+        self.client.star_artist(found, on)
+        return found
+
+    def star_folders(self, paths, on):
+        """Album aus einem oder mehreren Ordnern (CD1, CD2 …)."""
+        albums = []
+        for path in paths:
+            albums = self.star(path, on)
+        return albums
+
+    def albums(self, found=None):
         """Lieblingsalben, zuletzt gewähltes zuerst."""
         out = []
-        for a in self.client.starred_albums():
+        for a in self.client.starred_albums() if found is None else found:
             path = self._paths.get(a["id"])
             if not path:
                 try:

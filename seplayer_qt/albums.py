@@ -1,5 +1,6 @@
-"""Ansicht „Lieblingsalben“: Cover als Kacheln. Der Knopf auf dem Cover spielt das Album, ohne die Ansicht
-zu verlassen; Doppelklick oder Enter öffnet und spielt es."""
+"""Cover als Kacheln für Alben und Künstler. Der Knopf auf dem Cover spielt das Album, ohne die Ansicht zu
+verlassen; Doppelklick oder Enter öffnet und spielt es. Künstler (rund) öffnet schon ein einfacher Klick.
+Das Herz oben rechts merkt Album oder Künstler; leer erscheint es nur unter der Maus."""
 import os
 
 from PySide6.QtCore import QObject, QRect, QRectF, QRunnable, QSize, Qt, QThreadPool, Signal
@@ -9,16 +10,29 @@ from PySide6.QtWidgets import QAbstractItemView, QListWidget, QListWidgetItem, Q
 from seplayer import tags as taglib
 
 from . import theme
-from .library import same_path
+from .collection import ArtistTile
+from .library import same_path, subfolders
 from .models import scan_folder
 
 COVER, PAD, TEXT_H = 152, 12, 42
 BUTTON = 40
+HEART = 32
 ALBUM = Qt.UserRole + 1
 
 
 class _Signals(QObject):
     loaded = Signal(str, QImage)
+
+
+def cover_files(path):
+    """Dateien, in denen das Cover stecken kann; bei CD1/CD2 und Künstlern in den Ordnern darunter."""
+    level = [path]
+    for _ in range(3):
+        for folder in level[:6]:
+            files = scan_folder(folder)[:3]
+            if files:
+                yield from files
+        level = [d for folder in level[:3] for d in subfolders(folder)]
 
 
 class _Covers(QRunnable):
@@ -33,9 +47,11 @@ class _Covers(QRunnable):
     def run(self):
         for path in self.paths:
             image = QImage()
-            for file in scan_folder(path)[:3]:
+            for n, file in enumerate(cover_files(path)):
                 if self.cancelled:
                     return
+                if n >= 12:
+                    break
                 data = taglib.read_cover(file)
                 if data and image.loadFromData(data):
                     image = image.scaled(self.size, self.size, Qt.KeepAspectRatio, Qt.SmoothTransformation)
@@ -47,6 +63,10 @@ def button_rect(rect):
     """Platz des Wiedergabe-Knopfs in einer Kachel: unten rechts auf dem Cover."""
     end = PAD + COVER - BUTTON - 7
     return QRectF(rect.x() + end, rect.y() + end, BUTTON, BUTTON)
+
+
+def heart_rect(rect):
+    return QRectF(rect.x() + PAD + COVER - HEART - 7, rect.y() + PAD + 7, HEART, HEART)
 
 
 class _Delegate(QStyledItemDelegate):
@@ -67,22 +87,37 @@ class _Delegate(QStyledItemDelegate):
         image = view.covers.get(album.path)
         if not album.path:
             p.setOpacity(0.45)
+        artist = isinstance(album, ArtistTile)
         if image is None or image.isNull():
             p.setPen(Qt.NoPen)
             p.setBrush(theme.color("hover" if not selected else "line"))
-            p.drawRoundedRect(box, 5, 5)
+            p.drawRoundedRect(box, *((COVER / 2,) * 2 if artist else (5, 5)))
             theme.draw_icon(p, "note", QRectF(box.center().x() - 22, box.center().y() - 22, 44, 44), theme.colors["off"])
         else:
             w, h = image.width() * COVER / max(image.width(), image.height()), \
                 image.height() * COVER / max(image.width(), image.height())
             target = QRectF(box.x() + (COVER - w) / 2, box.y() + (COVER - h) / 2, w, h)
             clip = QPainterPath()
-            clip.addRoundedRect(target, 5, 5)
+            if artist:
+                side = min(target.width(), target.height())
+                clip.addEllipse(QRectF(target.center().x() - side / 2, target.center().y() - side / 2, side, side))
+            else:
+                clip.addRoundedRect(target, 5, 5)
             p.setClipPath(clip)
             p.drawImage(target, image)
             p.setClipping(False)
         current = bool(album.path) and album.path == view.playing_path
-        if album.path:
+        loved = view.is_loved(album)
+        if view.can_love(album) and (loved or view.hover == index.row()):
+            heart, on = heart_rect(r), view.on_heart == index.row()
+            p.setPen(Qt.NoPen)
+            p.setBrush(QColor(0, 0, 0, 200 if on else 150))
+            p.drawEllipse(heart)
+            s = 20 if on else 18
+            theme.draw_icon(p, "heart_on" if loved else "heart",
+                            QRectF(heart.center().x() - s / 2, heart.center().y() - s / 2 + 0.5, s, s),
+                            "#ff5c7a" if loved else "#ffffff")
+        if album.path and not artist:
             button, on = button_rect(r), view.on_button == index.row()
             p.setPen(Qt.NoPen)
             p.setBrush(theme.color("acc") if on or current else QColor(0, 0, 0, 150))
@@ -103,6 +138,8 @@ class _Delegate(QStyledItemDelegate):
 class AlbumView(QListWidget):
     play = Signal(object)       # gonic.Album: öffnen und spielen
     play_here = Signal(object)  # Knopf auf dem Cover: spielen/pausieren, Ansicht bleibt
+    love = Signal(object)       # Herz auf dem Cover
+    menu = Signal(object, object)  # Rechtsklick: Kachel, Bildschirmposition
     focus_tree = Signal()
     toggle_play = Signal()
 
@@ -111,6 +148,8 @@ class AlbumView(QListWidget):
         self.covers, self.hover, self._job, self._words, self._hint = {}, -1, None, [], ""
         self.playing_path, self.playing = None, False  # Ordner des laufenden Titels
         self.on_button, self._pressed = -1, -1         # Zeile, deren Knopf unter der Maus/gedrückt ist
+        self.on_heart, self._heart_pressed = -1, -1    # dasselbe für das Herz
+        self.loved = lambda path: False                # setzt das Fenster
         self.setObjectName("albums")
         self.setItemDelegate(_Delegate(self))
         self.setViewMode(QListWidget.IconMode)
@@ -123,7 +162,21 @@ class AlbumView(QListWidget):
         self.setMouseTracking(True)
         self.setAccessibleName("Lieblingsalben")
         self.setContextMenuPolicy(Qt.CustomContextMenu)
+        self.customContextMenuRequested.connect(self._ask_menu)
         self.itemDoubleClicked.connect(lambda item: self.play.emit(item.data(ALBUM)))
+
+    def _ask_menu(self, pos):
+        album = self.album_at(pos)
+        if album:
+            self.menu.emit(album, self.viewport().mapToGlobal(pos))
+
+    @staticmethod
+    def can_love(album):
+        return bool(album.path or album.id)
+
+    def is_loved(self, album):
+        """Ohne Ordner auf diesem Rechner steht es nur hier, weil der Server ein Herz dafür kennt."""
+        return bool(self.loved(album.path)) if album.path else True
 
     def set_albums(self, albums):
         if [self.item(i).data(ALBUM) for i in range(self.count())] == albums:
@@ -131,7 +184,7 @@ class AlbumView(QListWidget):
         current = self.current()
         scroll = self.verticalScrollBar().value()
         self.clear()
-        self.hover = self.on_button = self._pressed = -1
+        self.hover = self.on_button = self._pressed = self.on_heart = self._heart_pressed = -1
         for album in albums:
             item = QListWidgetItem()
             item.setData(ALBUM, album)
@@ -233,39 +286,64 @@ class AlbumView(QListWidget):
 
     def _button_at(self, pos):
         index = self.indexAt(pos.toPoint())
-        if index.isValid() and index.data(ALBUM).path and button_rect(self.visualRect(index)).contains(pos):
+        if index.isValid() and index.data(ALBUM).path and not isinstance(index.data(ALBUM), ArtistTile) \
+                and button_rect(self.visualRect(index)).contains(pos):
+            return index.row()
+        return -1
+
+    def _heart_at(self, pos):
+        index = self.indexAt(pos.toPoint())
+        if index.isValid() and self.can_love(index.data(ALBUM)) and heart_rect(self.visualRect(index)).contains(pos):
             return index.row()
         return -1
 
     def mousePressEvent(self, event):
-        self._pressed = self._button_at(event.position()) if event.button() == Qt.LeftButton else -1
-        if self._pressed < 0:
+        left = event.button() == Qt.LeftButton
+        self._pressed = self._button_at(event.position()) if left else -1
+        self._heart_pressed = self._heart_at(event.position()) if left else -1
+        self._tile_pressed = self.indexAt(event.position().toPoint()).row() if left else -1
+        if self._pressed < 0 and self._heart_pressed < 0:
             super().mousePressEvent(event)
 
     def mouseReleaseEvent(self, event):
         pressed, self._pressed = self._pressed, -1
-        if pressed < 0:
+        heart, self._heart_pressed = self._heart_pressed, -1
+        tile, self._tile_pressed = getattr(self, "_tile_pressed", -1), -1
+        if heart >= 0:
+            if self._heart_at(event.position()) == heart:
+                self.love.emit(self.item(heart).data(ALBUM))
+        elif pressed >= 0:
+            if self._button_at(event.position()) == pressed:
+                self.play_here.emit(self.item(pressed).data(ALBUM))
+        else:
             super().mouseReleaseEvent(event)
-        elif self._button_at(event.position()) == pressed:
-            self.play_here.emit(self.item(pressed).data(ALBUM))
+            if tile >= 0 and tile == self.indexAt(event.position().toPoint()).row():
+                album = self.item(tile).data(ALBUM)
+                if isinstance(album, ArtistTile):
+                    self.play.emit(album)
 
     def mouseDoubleClickEvent(self, event):
-        if self._button_at(event.position()) < 0:  # auf dem Knopf gilt schon der erste Klick
+        index = self.indexAt(event.position().toPoint())
+        if index.isValid() and isinstance(index.data(ALBUM), ArtistTile):
+            return  # der erste Klick hat ihn schon geöffnet
+        if self._button_at(event.position()) < 0 and self._heart_at(event.position()) < 0:  # auf dem Knopf gilt schon der erste Klick
             super().mouseDoubleClickEvent(event)
 
     def mouseMoveEvent(self, event):
         if self._pressed < 0:
             super().mouseMoveEvent(event)
-        on = self._button_at(event.position())
-        if on != self.on_button:
-            self.on_button = on
-            self.viewport().setCursor(Qt.PointingHandCursor if on >= 0 else Qt.ArrowCursor)
+        on, heart = self._button_at(event.position()), self._heart_at(event.position())
+        index = self.indexAt(event.position().toPoint())
+        artist = index.isValid() and isinstance(index.data(ALBUM), ArtistTile)
+        self.viewport().setCursor(Qt.PointingHandCursor if on >= 0 or heart >= 0 or artist else Qt.ArrowCursor)
+        if (on, heart) != (self.on_button, self.on_heart):
+            self.on_button, self.on_heart = on, heart
             self.viewport().update()
-        self._set_hover(self.indexAt(event.position().toPoint()).row())
+        self._set_hover(index.row())
 
     def leaveEvent(self, event):
         super().leaveEvent(event)
-        self.on_button = -1
+        self.on_button = self.on_heart = -1
         self._set_hover(-1)
 
     def _set_hover(self, row):

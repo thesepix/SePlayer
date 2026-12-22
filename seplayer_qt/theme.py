@@ -62,6 +62,7 @@ ICONS = {
                     ' 2.5 2.5 5-5 1.5 1.5z"/>'),
     "playlist_add": (False, '<path d="M4 6.5h16M4 11.5h10M4 16.5h7M17.5 13v7M14 16.5h7"/>'),
     "playlist": (False, '<path d="M4 6.5h16M4 11.5h9M4 16.5h9"/><path d="M16.5 12v7l4.5-3.5z"/>'),
+    "back": (False, '<path d="M19 12H6M11.5 6L5.5 12l6 6"/>'),
     "note": (False, '<circle cx="8" cy="17" r="2.5"/><circle cx="17" cy="15" r="2.5"/><path d="M10.5 17V6l9-2v11"/>'),
 }
 _renderers = {}
@@ -127,6 +128,15 @@ QPushButton#nav {{ background: transparent; border: 0; border-radius: 6px; paddi
     font-weight: 600; color: {c['dim']}; }}
 QPushButton#nav:hover {{ background: {c['hover']}; color: {c['fg']}; }}
 QPushButton#nav:checked {{ background: {c['sel_idle']}; color: {c['fg']}; }}
+QPushButton#tab {{ background: transparent; border: 0; border-radius: 13px; padding: 4px 14px; font-weight: 600;
+    color: {c['dim']}; }}
+QPushButton#tab:hover {{ background: {c['hover']}; color: {c['fg']}; }}
+QPushButton#tab:checked {{ background: {c['sel_idle']}; color: {c['fg']}; }}
+QLabel#pagetitle {{ font-size: 22px; font-weight: 700; }}
+#pagehead {{ background: {c['bg']}; }}
+QListWidget#titles {{ background: {c['bg']}; border: 0; border-radius: 0; padding: 0 12px; }}
+QListWidget#titles::item {{ padding: 5px 8px; border-radius: 5px; }}
+QListWidget#titles::item:hover {{ background: {c['hover']}; }}
 #navline {{ background: {c['line']}; }}
 QListWidget::item {{ padding: 2px; }}
 QListWidget::item:selected {{ background: {c['sel']}; color: {c['fg']}; }}
