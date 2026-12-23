@@ -40,13 +40,29 @@ class TestRules(unittest.TestCase):
         for files, kind in ((self.change(0, track=""), "nummer"), (self.change(0, track="2"), "nummer"),
                             (self.change(1, track="A1"), "nummer"), (self.change(1, rating=0), "sterne"),
                             (self.change(1, djtags=""), "dj"), (self.change(1, year="2011"), "tags"),
-                            (self.change(1, genre="Other"), "tags"), (self.change(1, title=""), "tags"),
+                            (self.change(1, genre="Other"), "genre"), (self.change(1, genre=""), "genre"), (self.change(1, title=""), "tags"),
                             (self.change(1, album="Bye"), "tags"), (self.change(1, cover=""), "cover"),
                             (self.change(1, cover="x"), "cover"),
                             (self.change(1, comment="Visit https://band.bandcamp.com"), "kommentar")):
             with self.subTest(kind):
                 self.assertIn(kind, self.kinds(files))
         self.assertEqual(self.kinds(album(), ["info.nfo"]), ["dateien"])
+
+    def test_score(self):
+        def points(files, others=(), cover=GOOD):
+            return check.score(check.findings(DIR, files, {DIR: list(others)}, {DIR: cover}), len(files))[0]
+        self.assertEqual(sum(check.POINTS.values()), 100)
+        self.assertEqual(points(album()), 100)
+        self.assertEqual(points(album(djtags="")), 100)          # nur ein Hinweis
+        self.assertEqual(points(album(rating=0)), 80)
+        self.assertEqual(points(self.change(0, rating=0)), 93)   # ein Titel von dreien
+        self.assertEqual(points(album(), cover=None), 90)
+        self.assertEqual(points(album(cover=""), cover=None), 80)
+        self.assertEqual(points(album(genre="")), 90)
+        self.assertLess(points(self.change(0, year="")), 100)
+        self.assertGreater(points(album(year="")), points(album(year="", album="")))
+        bad = album(rating=0, genre="", comment="www.x.com", track="", title="", artist="", album="", year="", cover="")
+        self.assertEqual(points({p.replace(" - ", "_"): f for p, f in bad.items()}, ["a.txt"], None), 0)
 
     def test_gap_in_the_numbers(self):
         files = album()

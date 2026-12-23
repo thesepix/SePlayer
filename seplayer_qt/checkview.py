@@ -4,7 +4,7 @@ import os
 from collections import Counter
 
 from PySide6.QtCore import QAbstractListModel, QModelIndex, QRectF, QSize, Qt, Signal
-from PySide6.QtGui import QFont, QPainter
+from PySide6.QtGui import QFont, QPainter, QPen
 from PySide6.QtWidgets import (QAbstractButton, QFrame, QHBoxLayout, QLabel, QListView, QMenu, QPushButton, QSizePolicy,
                                QStyledItemDelegate, QVBoxLayout, QWidget)
 
@@ -68,6 +68,54 @@ class MarkButton(QAbstractButton):
         p.drawText(self.rect().adjusted(26, 0, -10, 0), Qt.AlignVCenter | Qt.AlignLeft, self.text())
 
 
+def score_color(points):
+    return "good" if points == 100 else "fg" if points >= 80 else "warn" if points >= 50 else "bad"
+
+
+def draw_score(p, box, points):
+    """Kreis, der sich mit den Punkten füllt, die Zahl in der Mitte."""
+    p.setBrush(Qt.NoBrush)
+    pen = QPen(theme.color("line"), 2.6)
+    p.setPen(pen)
+    p.drawEllipse(box)
+    pen.setColor(theme.color(score_color(points)))
+    pen.setCapStyle(Qt.RoundCap)
+    p.setPen(pen)
+    if points:
+        p.drawArc(box, 90 * 16, round(-points / 100 * 360 * 16))
+    font = QFont(p.font())
+    font.setBold(True)
+    font.setPixelSize(round(box.height() * (0.36 if points == 100 else 0.42)))
+    p.setFont(font)
+    p.drawText(box, Qt.AlignCenter, str(points))
+
+
+def score_text(result):
+    points, parts = result.score
+    lines = [f"{points} von 100 Punkten", ""]
+    lines += [f"{'✓' if got == most else '✗'} {name}: {got} von {most}" for name, got, most in parts]
+    return "\n".join(lines)
+
+
+class ScoreRing(QWidget):
+    def __init__(self):
+        super().__init__()
+        self.points = None
+        self.setFixedSize(38, 38)
+
+    def show_result(self, result):
+        self.points = result.score[0] if result else None
+        self.setToolTip(score_text(result) if result else "")
+        self.setAccessibleName(f"{self.points} von 100 Punkten" if result else "Wird geprüft")
+        self.update()
+
+    def paintEvent(self, _event):
+        p = QPainter(self)
+        p.setRenderHint(QPainter.Antialiasing)
+        if self.points is not None:
+            draw_score(p, QRectF(self.rect()).adjusted(2, 2, -2, -2), self.points)
+
+
 class CheckBar(QFrame):
     marked = Signal(object)        # OK, TODO oder None
     pick = Signal(list)            # Fehler angeklickt: diese Titel in der Liste markieren
@@ -99,11 +147,13 @@ class CheckBar(QFrame):
         lay = QHBoxLayout(self)
         lay.setContentsMargins(12, 6, 10, 6)
         lay.setSpacing(8)
-        lay.addWidget(self.good, 0, Qt.AlignTop)
-        lay.addWidget(self.bad, 0, Qt.AlignTop)
+        self.score = ScoreRing()
+        lay.addWidget(self.score)
+        lay.addWidget(self.good)
+        lay.addWidget(self.bad)
         lay.addSpacing(6)
         lay.addWidget(self.text, 1)
-        lay.addWidget(self.fix, 0, Qt.AlignTop)
+        lay.addWidget(self.fix)
         self.hide()
 
     def _on_link(self, link):
@@ -120,6 +170,7 @@ class CheckBar(QFrame):
 
     def show_result(self, result):
         self.result = result
+        self.score.show_result(result)
         if result is None:
             self.text.setText(f"<span style='color:{theme.colors['dim']}'>Wird geprüft …</span>")
             self.fix.hide()
@@ -181,6 +232,7 @@ def from_names(result):
 # ---------- Seite „Prüfen“ ----------
 
 RESULT = Qt.UserRole + 1
+ORDERS = {"path": "nach Ordner", "best": "fast fertige zuerst", "worst": "wenigste Punkte zuerst"}
 
 
 class _Rows(QAbstractListModel):
@@ -200,7 +252,7 @@ class _Rows(QAbstractListModel):
         if role in (Qt.DisplayRole, Qt.AccessibleTextRole):
             return os.path.basename(r.path)
         if role == Qt.ToolTipRole:
-            return "\n".join([r.path, "", *(f.text for f in r.findings)])
+            return "\n".join([r.path, "", score_text(r), "", *(f.text for f in r.findings)])
         return None
 
     def show(self, rows):
@@ -224,7 +276,11 @@ class _RowDelegate(QStyledItemDelegate):
             p.setBrush(theme.color("sel" if selected else "hover"))
             p.drawRoundedRect(box.adjusted(6, 1, -6, -1), 5, 5)
         draw_mark(p, QRectF(box.x() + 14, box.y(), 14, box.height()).center(), view.mark_of(r.path), 11)
-        x, w = box.x() + 40, box.width() - 56
+        points = r.score[0]
+        p.save()
+        draw_score(p, QRectF(box.right() - 50, box.y() + 7, 34, 34), points)
+        p.restore()
+        x, w = box.x() + 40, box.width() - 104
         fm = p.fontMetrics()
         bold = QFont(p.font())
         bold.setBold(True)
@@ -315,8 +371,6 @@ class CheckPage(QWidget):
             chip.setToolTip(tip)
             top.addWidget(chip)
         top.addStretch(1)
-        top.addWidget(self.status)
-        top.addSpacing(8)
         top.addWidget(self.redo)
         kinds = QHBoxLayout()
         kinds.setSpacing(2)
@@ -326,6 +380,15 @@ class CheckPage(QWidget):
             chip.setProperty("tight", True)
             kinds.addWidget(chip)
         kinds.addStretch(1)
+        self.order = QPushButton()
+        self.order.setObjectName("homelink")
+        self.order.setCursor(Qt.PointingHandCursor)
+        self.order.setMenu(QMenu(self.order))
+        for key, text in ORDERS.items():
+            self.order.menu().addAction(text, lambda k=key: self.sort_by(k))
+        below = QHBoxLayout()
+        below.addWidget(self.status, 1)
+        below.addWidget(self.order)
         head = QFrame()
         head.setObjectName("pagehead")
         hl = QVBoxLayout(head)
@@ -333,6 +396,8 @@ class CheckPage(QWidget):
         hl.setSpacing(6)
         hl.addLayout(top)
         hl.addLayout(kinds)
+        hl.addLayout(below)
+        head.setMinimumWidth(10)  # ein schmales Fenster bleibt schmal
         self.list = _List()
         self.empty = QLabel()
         self.empty.setObjectName("hint")
@@ -344,7 +409,13 @@ class CheckPage(QWidget):
         lay.addWidget(head)
         lay.addWidget(self.list, 1)
         lay.addWidget(self.empty, 1)
-        self._choose()
+        self.sort_by("path")
+
+    def sort_by(self, key):
+        self.sorting = key
+        self.order.setText(f"Sortiert: {ORDERS[key]}")
+        self.fill()
+        self.list.scrollToTop()
 
     def _choose(self, kind=None, state=None):
         self.kind = self.kind if kind is None else kind
@@ -390,6 +461,8 @@ class CheckPage(QWidget):
         current, scroll = self.list.currentIndex(), self.list.verticalScrollBar().value()
         path = current.data(RESULT).path if current.isValid() else None
         rows = sorted(shown, key=lambda r: r.path.casefold())
+        if self.sorting != "path":
+            rows.sort(key=lambda r: r.score[0], reverse=self.sorting == "best")
         self.list.model().show(rows)
         row = next((n for n, r in enumerate(rows) if r.path == path), -1)
         if row >= 0:

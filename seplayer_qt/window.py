@@ -832,7 +832,9 @@ class MainWindow(QMainWindow):
         elif not self._check_root():
             self.check.set_status("", "Trage zuerst in den Einstellungen beim Musikserver deinen Musikordner ein.")
         else:
-            self.check.set_status(f"{number(len(self.checks.results))} Alben geprüft" if self.checks.ready else "")
+            results = self.checks.results.values()
+            self.check.set_status(f"{number(len(results))} Alben geprüft, im Schnitt "
+                                  f"{sum(r.score[0] for r in results) / len(results):.0f} Punkte" if results else "")
 
     def _on_checked(self):
         if self.marks.adopt({r.path: r.sign for r in self.checks.results.values()}):

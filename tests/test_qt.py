@@ -2364,6 +2364,24 @@ class TestCheck(QtCase):
         self.win.go_back()
         self.assertIs(self.win.pages.currentWidget(), page)
 
+    def test_points_in_bar_and_list(self):
+        for n in ("01 - Alpha", "02 - Beta"):
+            taglib.write_rating(os.path.join(self.album, n + ".wav"), 5)
+        self.open("Music", "Album1")
+        self.checked()
+        points = self.bar().score.points
+        self.assertEqual(points, self.bar().result.score[0])
+        self.assertIn("✓ Sterne: 20 von 20", self.bar().score.toolTip())
+        with mock.patch.object(self.win, "_check_root", return_value=self.base):
+            self.win.nav.buttons["check"].click()
+            self.wait(lambda: self.win.checks.ready, msg="beim Durchsehen")
+        page = self.win.check
+        page.order.menu().actions()[1].trigger()
+        self.assertEqual(page.list.model().rows[0].path, self.album)
+        page.order.menu().actions()[2].trigger()
+        self.assertEqual(page.list.model().rows[-1].path, self.album)
+        self.assertIn("im Schnitt", page.status.text())
+
     def test_second_scan_reads_nothing_again(self):
         self.open("Aaron")
         self.win.checks.refresh(self.base)

@@ -16,9 +16,11 @@ COVER_NAME = "Cover.jpg"
 COVER_SIDE = 500
 COVER_MAX_KB = 100
 
-KINDS = {"cover": "Cover", "nummer": "Nummern", "name": "Dateinamen", "tags": "Tags", "kommentar": "Werbung",
+KINDS = {"cover": "Cover", "nummer": "Nummern", "name": "Dateinamen", "tags": "Tags", "genre": "Genre", "kommentar": "Werbung",
          "sterne": "Sterne", "dateien": "Andere Dateien", "dj": "Ohne DJ-Tag"}
 HINTS = {"dj"}  # nur ein Hinweis, kein Fehler: nicht jede Musik ist fürs Auflegen
+# So viel zählt jeder Bereich, zusammen 100. Betrifft ein Fehler nur einen Teil der Titel, kostet er nur diesen Teil.
+POINTS = {"cover": 20, "sterne": 20, "tags": 20, "nummer": 10, "name": 10, "genre": 10, "kommentar": 5, "dateien": 5}
 
 _JUNK_GENRE = re.compile(r"^(\(?\d+\)?|other|genre|unknown|misc|none|null|-+|\?+|default|<.*>)$", re.I)
 _ADVERT = re.compile(r"https?://|www\.|\bvisit\b.*\.(com|net|org)|bandcamp\.com|exact audio copy|\bripped\b", re.I)
@@ -190,7 +192,10 @@ def _tags(folder, files):
             out.append(Finding("tags", f"Jahr {files[bad[0]]['year']} statt {m[1]}", bad))
     junk = [p for p, f in files.items() if _JUNK_GENRE.match(f["genre"].strip())]
     if junk:
-        out.append(Finding("tags", f"Genre „{files[junk[0]]['genre'].strip()}“ sagt nichts", junk))
+        out.append(Finding("genre", f"Genre „{files[junk[0]]['genre'].strip()}“ sagt nichts", junk))
+    none = [p for p, f in files.items() if not f["genre"].strip()]
+    if none:
+        out.append(Finding("genre", f"{len(none)} ohne Genre", none))
     space = [p for p, f in files.items() if any(f[k] != f[k].strip() or "  " in f[k] for k in ("title", "artist", "album"))]
     if space:
         out.append(Finding("tags", "überflüssige Leerzeichen", space))
@@ -243,6 +248,25 @@ def findings(folder, files, others, covers):
     if plain:
         out.append(Finding("dj", f"{len(plain)} ohne DJ-Tag", plain))
     return out
+
+
+def score(found, count):
+    """(Punkte von 100, [(Bereich, erreicht, möglich)]). 100 gibt es nur ganz ohne Fehler."""
+    parts = []
+    for kind, most in POINTS.items():
+        mine = [f for f in found if f.kind == kind]
+        share = len({p for f in mine for p in f.paths}) / max(count, 1)
+        if kind == "cover":  # die Cover.jpg selbst zählt halb, das Einbetten die andere Hälfte
+            share = share / 2 + (0.5 if any(not f.paths for f in mine) else 0)
+        elif kind == "tags":  # mehrere Felder: fehlt nur das Jahr, sind die übrigen Tags noch etwas wert
+            share = sum(len(f.paths) for f in mine) / max(count, 1) * 0.4
+        elif kind == "dateien":
+            share = bool(mine)
+        elif any(not f.paths for f in mine):  # Lücke in der Nummerierung
+            share = max(share, 0.5)
+        lost = max(1, round(most * min(share, 1))) if mine else 0
+        parts.append((KINDS[kind], most - lost, most))
+    return sum(got for _k, got, _m in parts), parts
 
 
 def sign(files):

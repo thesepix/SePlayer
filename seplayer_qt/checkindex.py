@@ -6,6 +6,7 @@ import sqlite3
 import time
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
+from functools import cached_property
 
 from PySide6.QtCore import QObject, QRunnable, QThreadPool, Signal
 
@@ -28,6 +29,10 @@ class Result:
     sign: str
     count: int             # Titel im Album
     files: dict            # {Pfad: Angaben}
+
+    @cached_property
+    def score(self):
+        return check.score(self.findings, self.count)
 
     def errors(self):
         return [f for f in self.findings if f.kind not in check.HINTS]
