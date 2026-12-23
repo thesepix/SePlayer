@@ -35,7 +35,7 @@ from .phoneinbox import PhoneInbox
 from .roundview import ROW, RoundPage, RoundSync
 from .gonic_link import GonicLink
 from .mixpanel import MixPanel, start_drag
-from .home import HomePage, NavBar, album_of, finished, remember_folder
+from .home import RECENT_MAX, HomePage, NavBar, album_of, finished, remember_folder
 from .library import KIND, LIST_ID, PATH, FolderTree, PlaylistList, display_name, has_subfolders, same_path, subfolders
 from .models import COLUMN_IDS, COLUMNS, TrackModel, TrackView, album_order, format_time, load_async, scan_folder
 from .pages import ArtistPage, LibraryPage, SavedPage, SearchPage, folder_tile
@@ -587,6 +587,8 @@ class MainWindow(QMainWindow):
         self.dj.changed.connect(lambda _scanned: self.djsync.kick())
         self.library.dj.phone.clicked.connect(self._choose_phone_tags)
         self.link.lists_changed.connect(self._on_lists)
+        self._played_here = set()  # Ordner, die seit dem Start hier gespielt wurden
+        self.link.recent_found.connect(self._on_recent)
         self.link.failed.connect(self._on_server_failed)
         self.link.upload_changed.connect(lambda text, running: self.message(text, 4000 if running else 20000))
         self.link.refreshed.connect(self._move_favorites)
@@ -2004,7 +2006,29 @@ class MainWindow(QMainWindow):
         self._refresh_collection()
         self.home.refresh(self.state.get("recent_folders") or [], self._loved_albums(),
                           [t for t in self._loved_artists() if t.path], self.link.sync is not None,
-                          self.state.get("new_folder"))
+                          self.state.get("new_folder"), self.link.lists_note)
+
+    def _on_recent(self, folders):
+        """Was an anderen Geräten gehört wurde, kommt vorn dazu. Beim ersten Mal hinten: Die eigene Reihe hat keine Zeiten."""
+        def key(path):
+            return os.path.normcase(os.path.normpath(path))
+        mine, before = self.state.get("recent_folders") or [], self.state.get("recent_server")
+        if before is None:
+            known = {key(p) for p in mine}
+            mine = [*mine, *(p for p in folders if key(p) not in known)]
+        else:
+            new = []
+            for path in folders:
+                if before and key(path) == before:
+                    break
+                if key(path) not in self._played_here:
+                    new.append(path)
+            for path in reversed(new):
+                mine = remember_folder(mine, path)
+        self.state["recent_server"] = key(folders[0]) if folders else before or ""
+        self.state["recent_folders"] = mine[:RECENT_MAX]
+        self.home.set_recent(self.state["recent_folders"])
+        self._mark_album()
 
     def _show_library(self):
         """Zum offenen Ordner; aus einer Playlist zurück zum zuletzt offenen."""
@@ -2799,6 +2823,7 @@ class MainWindow(QMainWindow):
         if new:
             self.state["recent_folders"] = remember_folder(self.state.get("recent_folders") or [],
                                                            os.path.dirname(track["path"]))
+            self._played_here.add(os.path.normcase(os.path.normpath(os.path.dirname(track["path"]))))
             self.home.set_recent(self.state["recent_folders"])
             self._mark_album()
             row = self.proxy.row_of_path(track["path"])

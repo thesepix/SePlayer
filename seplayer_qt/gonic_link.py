@@ -23,6 +23,7 @@ class GonicLink(QObject):
     upload_changed = Signal(str, bool)      # Sterne übertragen: Stand als Satz, läuft noch?
     stars_missing = Signal(object)          # {Datei: Sterne}, die nur der Server hat
     _uploaded = Signal(object, str, bool)   # aus dem Hintergrund: Upload, Stand, läuft noch?
+    recent_found = Signal(object)           # Ordner der zuletzt gehörten Alben von allen Geräten
     refreshed = Signal()                    # der Server hat Herzen und Playlists geliefert
     failed = Signal(str)                    # etwas, das der Nutzer wollte, ging nicht
     _answer = Signal(object, object, object, object, bool)  # Sync, was dann, Ergebnis, Fehler, leise?
@@ -43,6 +44,7 @@ class GonicLink(QObject):
         self._by_path = {}       # Ordner -> Album; bei CD1/CD2 auch der Ordner darüber
         self._artist_by_path = {}
         self._lists_at, self._lists_ok = None, False  # zuletzt gefragt / schon einmal geklappt
+        self.lists_error = ""    # warum Herzen und Playlists gerade nicht da sind
         self._upload = None
         self._uploaded.connect(self._on_uploaded)
         self._answer.connect(self._on_answer)
@@ -85,7 +87,7 @@ class GonicLink(QObject):
             sync.stop(timeout)
             self._changing = 0
             self._set_lists([], [], [])
-            self._lists_at, self._lists_ok = None, False
+            self._lists_at, self._lists_ok, self.lists_error = None, False, ""
         self._set_offer(None)
 
     # --- Melden ---
@@ -259,9 +261,38 @@ class GonicLink(QObject):
         if self.sync and (now or self._lists_at is None or time.monotonic() - self._lists_at > LISTS_EVERY):
             self._lists_at = time.monotonic()
             folders = dict(self.artist_folders)
-            self.run(lambda shelf: (*shelf.hearts(folders), shelf.playlists()), self._on_refreshed, quiet=True)
 
-    def _on_refreshed(self, lists):
+            def work(shelf):
+                hearts = playlists = None
+                try:
+                    hearts = shelf.hearts(folders)
+                    playlists = shelf.playlists()
+                except gonic.GonicError as exc:
+                    return hearts, playlists, str(exc)
+                except Exception as exc:  # unerwartete Antwort
+                    return hearts, playlists, f"Unerwartete Antwort vom Server ({exc})."
+                return hearts, playlists, ""
+            self.run(work, self._on_refreshed, quiet=True)
+            self.run(lambda shelf: shelf.recent(), self.recent_found.emit, quiet=True)
+
+    @property
+    def lists_note(self):
+        """Was statt der Herzen dasteht, solange der Server sie nicht geliefert hat; sonst leer."""
+        if not self.sync or self._lists_ok:
+            return ""
+        return f"Noch nicht geladen: {self.lists_error} Es wird weiter versucht." if self.lists_error else "Lade vom Musikserver …"
+
+    def _on_refreshed(self, answer):
+        hearts, playlists, error = answer
+        if error:
+            old, self.lists_error = self.lists_error, error
+            if hearts and not self._changing:  # die Herzen sind da, nur die Playlists nicht
+                self._set_lists(hearts[0], self.playlists, hearts[1])
+                self._lists_ok, self.lists_error = False, error
+            elif error != old:
+                self.lists_changed.emit()
+            return
+        self.lists_error, lists = "", (*hearts, playlists)
         self._lists_ok = True
         if not self._changing:
             albums, artists, playlists = lists

@@ -58,6 +58,8 @@ class FakeGonic:
     def id(self, path):
         return next(i for i, p in self.songs.items() if p == path)
 
+    recent = ()  # Ordner, zuletzt gehört zuerst
+
     def phone_plays(self, current, paths, seconds, client="Tempus", ago=0.0):
         self.queue = {"ids": [self.id(p) for p in paths], "current": self.id(current), "position": int(seconds * 1000),
                       "by": client, "changed": time.time() - ago}
@@ -83,6 +85,8 @@ class FakeGonic:
             return {"indexes": {"index": [{"name": "#", "artist": top}]}}
         if name in ("getAlbumList2", "getAlbum"):
             inside = {i: [s for s, p in self.songs.items() if p.rpartition("/")[0] == d] for d, i in self.dirs.items()}
+            if name == "getAlbumList2" and one("type") == "recent":
+                return {"albumList2": {"album": [{"id": self.dirs[d]} for d in self.recent]}}
             if name == "getAlbumList2":
                 return {"albumList2": {"album": [{"id": i, "songCount": len(s)} for i, s in inside.items() if s]}}
             return {"album": {"id": one("id"), "song": [self._child(s) for s in inside[one("id")]]}}

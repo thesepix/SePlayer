@@ -2564,6 +2564,54 @@ class TestGonic(QtCase):
         self.wait(lambda: self.server.queue)
         self.wait(lambda: "Zuletzt gemeldet" in self.win.link.sync.status())
 
+    def test_hearts_do_not_wait_for_many_ratings(self):
+        files = [self.path(*p.split("/")) for p in self.server.songs.values()]
+        self.cfg["ratings"] = dict.fromkeys(files, 4)
+        self.server.stars = [self.server.dirs["Aaron"]]
+        done, set_rating = [], gonic.Client.set_rating
+
+        def slow(client, song, stars):
+            time.sleep(0.4)
+            done.append(len(self.win.link.albums) if hasattr(self, "win") else 0)
+            set_rating(client, song, stars)
+        with mock.patch.object(gonic.Client, "set_rating", slow):
+            self.start("Aaron")
+            self.wait(lambda: self.win.link.albums, msg="auf die Herzen")
+            self.assertLess(len(done), 4)
+            self.wait(lambda: len(self.server.ratings) == len(files), msg="auf die Sterne")
+
+    def test_hearts_that_cannot_be_loaded_are_no_missing_hearts(self):
+        self.server.stars = [self.server.dirs["Aaron"]]
+        problem = gonic.GonicError("offline", "Der Server ist nicht erreichbar.")
+        with mock.patch.object(gonic.Shelf, "hearts", side_effect=problem):
+            self.start("Aaron")
+            self.win.show_home()
+            self.wait(lambda: "nicht erreichbar" in self.win.link.lists_note)
+            self.assertIn("nicht erreichbar", self.win.home.loved.hint.text())
+        with mock.patch.object(gonic.Shelf, "playlists", side_effect=problem):  # die Herzen kommen trotzdem
+            self.win.link.refresh_lists(now=True)
+            self.wait(lambda: self.win.link.albums)
+        self.win.link._on_tick()
+        self.win.link.refresh_lists(now=True)
+        self.wait(lambda: not self.win.link.lists_note)
+
+    def test_heard_elsewhere(self):
+        self.server.recent = ["Music/Album1", "AK1200"]
+        self.start("Aaron", **statelib.DEFAULT_STATE, recent_folders=[self.path("Aaron")])
+
+        def shown():
+            return [os.path.relpath(p, self.base).replace(os.sep, "/") for p in self.win.state["recent_folders"]]
+        self.wait(lambda: shown() == ["Aaron", "Music/Album1", "AK1200"], msg="beim ersten Mal")
+        self.server.recent = ["Music/Album2", "AK1200", "Music/Album1"]
+        self.win.link.refresh_lists(now=True)
+        self.wait(lambda: shown() == ["Music/Album2", "AK1200", "Aaron", "Music/Album1"], msg="bei neu Gehörtem")
+        self.win.play_row(0)
+        self.wait(lambda: shown()[0] == "Aaron")
+        self.server.recent = ["Aaron", *self.server.recent]
+        self.win.link.refresh_lists(now=True)
+        self.settle(300)
+        self.assertEqual(shown(), ["Aaron", "Music/Album2", "AK1200", "Music/Album1"])
+
     def test_ratings_reach_server(self):
         self.start("Aaron")
         self.win._rate_row(0, 4)

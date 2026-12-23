@@ -268,12 +268,13 @@ class HomePage(QScrollArea):
         self.recent.show_albums([album_of(p) for p in recent],
                                 "Noch nichts gehört. Was du abspielst, erscheint hier.")
 
-    def refresh(self, recent, loved, artists, server_on, new_folder):
+    def refresh(self, recent, loved, artists, server_on, new_folder, note=""):
+        """`note`: warum der Server die Herzen noch nicht geliefert hat."""
         self.set_recent(recent)
-        self.loved.show_albums(loved, "Noch keine Lieblingsalben. Öffne ein Album und klicke auf das Herz im Cover."
+        self.loved.show_albums(loved, note or "Noch keine Lieblingsalben. Öffne ein Album und klicke auf das Herz im Cover."
                                if server_on else "Noch keine Lieblingsalben. Klicke auf das Herz eines Albums.")
         self.loved.link.setVisible(bool(loved))
-        self.artists.show_albums(artists, "Noch keine Lieblingskünstler. Suche einen Künstler und klicke auf das Herz.")
+        self.artists.show_albums(artists, note or "Noch keine Lieblingskünstler. Suche einen Künstler und klicke auf das Herz.")
         self.artists.link.setVisible(bool(artists))
         self._new_folder = new_folder
         self._show_added()

@@ -34,6 +34,7 @@ from . import tags as taglib
 CONFIG_FILE = "gonic.json"
 API_VERSION = "1.15.0"
 TIMEOUT = 4.0
+SHELF_TIMEOUT = 20.0                  # Herzen und Playlists: ein beschäftigter Server braucht dafür länger
 QUEUE_BEFORE, QUEUE_AFTER = 50, 149   # + laufender Titel = höchstens 200 gemeldete Titel
 MAX_ACCEPT = 500                      # so viele Titel übernimmt „Weiterhören“ höchstens
 UPLOAD_TIMEOUT = 30.0                 # Sterne übertragen darf auch warten, wenn der Server gerade einliest
@@ -192,6 +193,11 @@ class Client:
         """Zuletzt dazugekommene Alben: [(ID, Zahl der Titel)]. Auch verschobene Ordner sind für den Server neu."""
         found = (self.call("getAlbumList2", type="newest", size=count).get("albumList2") or {}).get("album") or []
         return [(a["id"], a.get("songCount") or 0) for a in found]
+
+    def recent_albums(self, count):
+        """Zuletzt gehörte Alben von allen Geräten: [ID], neueste zuerst."""
+        found = (self.call("getAlbumList2", type="recent", size=count).get("albumList2") or {}).get("album") or []
+        return [a["id"] for a in found]
 
     def rated_album(self, album_id):
         """[(Pfad am Server, Sterne)]"""
@@ -662,6 +668,22 @@ class Shelf:
                              local_path(self.library.root, path, os.path.isdir) if path else None))
         return out
 
+    def recent(self, count=15):
+        """Ordner der zuletzt gehörten Alben, soweit sie auf diesem Rechner liegen."""
+        out = []
+        for album in self.client.recent_albums(count):
+            if not self._paths.get(album):
+                try:
+                    self._paths[album] = self.client.album_path(album)
+                except GonicError as exc:
+                    if exc.kind != "server":
+                        raise
+                    continue
+            path = self._paths[album] and local_path(self.library.root, self._paths[album], os.path.isdir)
+            if path:
+                out.append(path)
+        return out
+
     def star(self, path, on):
         album = self._find(self.library.album_id, path)
         if album is None:
@@ -968,7 +990,7 @@ class Sync:
     def __init__(self, cfg, on_offer, client=None):
         self.client = client or Client(cfg["url"], cfg["user"], cfg["salt"], cfg["token"])
         self.library = Library(self.client, cfg["music_dir"])
-        self.shelf = Shelf(self.client, self.library)
+        self.shelf = Shelf(self.client.with_timeout(max(self.client.timeout, SHELF_TIMEOUT)), self.library)
         self.on_offer = on_offer
         self.armed = False
         self.last_error = None
@@ -1068,7 +1090,7 @@ class Sync:
             self._stopping = True
             # eine laufende Änderung (Playlist) darf noch nachsehen, sonst fehlten ihr still Titel
             self.library.cached_only = not self._in_job
-            self.client.timeout = min(self.client.timeout, timeout * 0.7)
+            self.client.timeout = self.shelf.client.timeout = min(self.client.timeout, timeout * 0.7)
             self._cond.notify()
         self._thread.join(timeout if self.last_error is None else timeout / 2)
         self._save()
@@ -1204,6 +1226,10 @@ class Sync:
         self._save()  # übersteht auch einen Absturz
         try:
             for path, stars in waiting.items():
+                with self._cond:  # Hunderte Sterne auf einmal: Herzen, Playlists und Gemeldetes gehen vor
+                    if (self._jobs or self._report or self._check) and not self._stopping:
+                        self._rate = True
+                        return
                 if os.path.isfile(path):
                     song = self.library.song_id(path)
                     if song is None:
