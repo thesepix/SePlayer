@@ -1,0 +1,262 @@
+"""Was fehlt in der Sammlung? Offizielle Alben und EPs der eigenen Künstler laut MusicBrainz, abzüglich dessen, was da ist
+oder was der Nutzer absichtlich nicht hat. Ohne Oberfläche; an MusicBrainz gehen nur Künstlernamen."""
+import json
+import os
+import re
+import sqlite3
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+from collections import Counter
+from dataclasses import dataclass, field
+from datetime import date, timedelta
+from difflib import SequenceMatcher
+
+from . import state as statelib
+from .check import norm
+
+API = "https://musicbrainz.org/ws/2/"
+AGENT = "MusicCollectionPlayer/1.0"
+PAUSE = 1.2                       # Sekunden zwischen zwei Anfragen; erlaubt ist eine pro Sekunde
+WAITS = (2, 3, 5, 8, 12, 20)      # MusicBrainz ist oft überlastet und bittet dann um Geduld
+AGAIN_AFTER = 30                  # Tage, bis ein Künstler neu nachgesehen wird
+NEW_DAYS = 365                    # so lange gilt eine Veröffentlichung als neu
+GOOD, ENOUGH = 4, 3               # „meine Künstler“: mindestens drei Titel mit vier oder mehr Sternen
+PAGE, MOST = 100, 600
+CANDIDATES = 4
+DB_FILE = "missing.sqlite"
+HAVE, NO = "have", "no"
+
+_NOBODY = {"", "various", "variousartists", "va", "unknown", "unknownartist", "diverse", "div", "artist", "untitled"}
+_YEAR = re.compile(r"^\s*[\[(]?(19|20)\d\d[\])]?\s*[-–.]?\s+")
+_BRACKETS = re.compile(r"\s*[\[(][^\])]*[\])]")
+_KIND = re.compile(r"[\s,-]+(e\.?\s?p\.?|l\.?p\.?|album|single|maxi)\s*$", re.I)
+_OTHER = re.compile(r"\b(remix\w*|rmx\w*|live|demos?|instrumentals?|b-?sides|sampler|best|sessions?)\b", re.I)
+_TOGETHER = re.compile(r"\s*(?:[&,;/+×]|\b(?:and|und|vs\.?|feat\.?|ft\.?|featuring|with|x)\s)\s*", re.I)  # „A & B“, „A vs. B“
+_COUNT = re.compile(r"\d+|\b[ivx]+\b", re.I)
+
+
+class Offline(Exception):
+    pass
+
+
+class Busy(Exception):
+    pass
+
+
+@dataclass
+class Release:
+    id: str
+    title: str
+    kind: str          # „Album“ oder „EP“
+    extra: list        # „Live“, „Remix“, „Compilation“ …
+    day: str           # „2013“, „2013-04“, „2013-04-22“ oder leer
+
+    @property
+    def year(self):
+        return self.day[:4]
+
+    def is_new(self, today=None):
+        """Ohne genaues Datum zählt das Jahr; was erst angekündigt ist, gilt auch als neu."""
+        first = (today or date.today()) - timedelta(days=NEW_DAYS)
+        return bool(self.day) and self.day >= first.isoformat()[:len(self.day)]
+
+
+@dataclass
+class Artist:
+    """Ein Künstler der Sammlung."""
+    key: str
+    name: str = ""
+    good: int = 0
+    albums: set = field(default_factory=set)  # Namen aus Tags und Ordnern
+
+
+@dataclass
+class Found:
+    """Was MusicBrainz über ihn weiß. `id` leer: nicht gefunden oder nicht sicher derselbe."""
+    day: str
+    id: str = ""
+    releases: list = field(default_factory=list)
+
+
+# ---------- Sammlung ----------
+
+def artists(albums):
+    """`albums`: {Ordner: {Datei: Angaben}} -> {Schlüssel: Artist}"""
+    out, names, shared = {}, {}, {}
+    for folder, files in albums.items():
+        home = norm(os.path.basename(os.path.dirname(folder)))
+        for facts in files.values():
+            key = norm(facts["artist"])
+            if key in _NOBODY:
+                continue
+            a = out.setdefault(key, Artist(key))
+            names.setdefault(key, Counter())[facts["artist"].strip()] += 1
+            a.good += (facts["rating"] or 0) >= GOOD
+            a.albums.add(facts["album"].strip())
+            a.albums.add(os.path.basename(folder))
+            shared.setdefault(facts["artist"], set()).update((facts["album"].strip(), os.path.basename(folder)))
+        if home in out:  # sein eigener Ordner: auch wenn in den Tags „A & B“ steht
+            out[home].albums.add(os.path.basename(folder))
+    for name, titles in shared.items():  # gemeinsame Alben zählen für jeden von ihnen
+        parts = _TOGETHER.split(name)
+        for key in {norm(p) for p in parts} if len(parts) > 1 else ():
+            if key in out:
+                out[key].albums |= titles
+    for key, a in out.items():
+        a.name = names[key].most_common(1)[0][0]
+        a.albums.discard("")
+    return out
+
+
+def favourites(all_artists):
+    """Nur wer dem Nutzer etwas bedeutet, die Liebsten zuerst."""
+    return sorted((a for a in all_artists.values() if a.good >= ENOUGH), key=lambda a: (-a.good, a.name.casefold()))
+
+
+# ---------- Vergleichen ----------
+
+def _forms(title, artist=""):
+    """Schreibweisen eines Titels: mit und ohne Jahr, Künstler, Klammern und „EP“."""
+    title = _YEAR.sub("", title.replace("×", "x").strip())
+    title = re.sub(r"^\s*" + re.escape(artist) + r"\s*[-–:]\s*", "", title, flags=re.I) if artist else title
+    out = {title}
+    for change in (lambda t: _BRACKETS.sub("", t), lambda t: _KIND.sub("", t)):
+        out |= {change(t) for t in out}
+    return {t for t in out if norm(t)}
+
+
+class Owned:
+    """Die Alben eines Künstlers, vorbereitet zum Vergleichen."""
+
+    def __init__(self, artist):
+        self.artist = artist
+        self.forms = {f for a in artist.albums for f in _forms(a, artist.name)}
+        self.keys = {norm(f) for f in self.forms}
+
+    def has(self, title):
+        mine = _forms(title, self.artist.name)
+        keys = {norm(t) for t in mine}
+        if keys & self.keys:
+            return True
+        return any(self._close(t, o) for t in mine if len(norm(t)) >= 6 for o in self.forms)
+
+    @staticmethod
+    def _close(title, owned):
+        """Tippfehler oder ein Zusatz wie die Katalognummer. „Vol. 2“ ist nicht „Vol. 3“ und Remixe sind ein anderes Album."""
+        a, b = norm(title), norm(owned)
+        if {m.lower() for m in _OTHER.findall(title)} != {m.lower() for m in _OTHER.findall(owned)}:
+            return False
+        if a in b and re.search(r"(^|[\W_])" + re.escape(title.casefold()) + r"($|[\W_])", owned.casefold()):
+            rest = owned.casefold().replace(title.casefold(), " ", 1)
+            return not re.search(r"\b(vol|volume|part|pt|no|chapter|teil)\b", rest)
+        if [m.lower() for m in _COUNT.findall(title)] != [m.lower() for m in _COUNT.findall(owned)]:
+            return False
+        match = SequenceMatcher(None, a, b)
+        return match.real_quick_ratio() > 0.86 and match.quick_ratio() > 0.86 and match.ratio() > 0.86
+
+
+def split(artist, releases):
+    """(vorhanden, fehlt)"""
+    owned, have, lost = Owned(artist), [], []
+    for r in releases:
+        (have if owned.has(r.title) else lost).append(r)
+    return have, lost
+
+
+# ---------- MusicBrainz ----------
+
+class MusicBrainz:
+    def __init__(self, stopped=lambda: False, sleep=time.sleep):
+        self.stopped, self._sleep, self._last = stopped, sleep, 0.0
+
+    def _get(self, what, **params):
+        url = f"{API}{what}?{urllib.parse.urlencode({'fmt': 'json', **params})}"
+        for wait in (*WAITS, None):
+            rest = PAUSE - (time.monotonic() - self._last)
+            if rest > 0:
+                self._sleep(rest)
+            try:
+                request = urllib.request.Request(url, headers={"User-Agent": AGENT, "Accept": "application/json"})
+                with urllib.request.urlopen(request, timeout=30) as answer:
+                    return json.load(answer)
+            except urllib.error.HTTPError as exc:
+                if exc.code not in (429, 500, 502, 503, 504):
+                    raise Busy(f"MusicBrainz antwortet mit Fehler {exc.code}") from exc
+            except (OSError, ValueError) as exc:
+                raise Offline("MusicBrainz ist nicht erreichbar") from exc
+            finally:
+                self._last = time.monotonic()
+            if wait is None or self.stopped():
+                raise Busy("MusicBrainz ist gerade überlastet")
+            self._sleep(wait)
+
+    def releases(self, artist_id):
+        """Alben und EPs, von denen es eine offizielle Ausgabe gibt."""
+        out, offset = [], 0
+        while offset < MOST:
+            data = self._get("release-group", artist=artist_id, type="album|ep", limit=PAGE, offset=offset,
+                             **{"release-group-status": "website-default"})
+            groups = data.get("release-groups") or []
+            out += [Release(g["id"], g["title"], g.get("primary-type") or "Album", list(g.get("secondary-types") or ()),
+                            g.get("first-release-date") or "") for g in groups]
+            offset += PAGE
+            if len(groups) < PAGE:
+                break
+        return out
+
+    def look_up(self, artist):
+        """Found. Viele Namen gibt es mehrfach: Es zählt nur, wer mindestens ein Album gemacht hat, das hier liegt."""
+        name = artist.name.replace("\\", " ").replace('"', " ")
+        data = self._get("artist", query=f'artist:"{name}" OR alias:"{name}"', limit=25)
+        same = [a for a in data.get("artists") or [] if artist.key in {
+            norm(a.get("name")), *(norm(x.get("name")) for x in a.get("aliases") or ())}]
+        best, most = Found(date.today().isoformat()), 0
+        for a in same[:CANDIDATES]:
+            if self.stopped():
+                raise Busy("angehalten")
+            releases = self.releases(a["id"])
+            hits = len(split(artist, releases)[0])
+            if hits > most:
+                best, most = Found(best.day, a["id"], releases), hits
+        return best
+
+
+# ---------- Merken ----------
+
+class Store:
+    """Antworten und Entscheidungen. Jeder Thread öffnet seinen eigenen."""
+
+    def __init__(self):
+        self.db = sqlite3.connect(os.path.join(statelib.config_dir(), DB_FILE), timeout=5)
+        self.db.execute("CREATE TABLE IF NOT EXISTS artists (key TEXT PRIMARY KEY, day TEXT, id TEXT, releases TEXT)")
+        self.db.execute("CREATE TABLE IF NOT EXISTS choices (id TEXT PRIMARY KEY, what TEXT)")
+
+    def found(self):
+        return {k: Found(day, i, [Release(*r) for r in json.loads(rs)])
+                for k, day, i, rs in self.db.execute("SELECT * FROM artists")}
+
+    def save(self, key, found):
+        rows = [[r.id, r.title, r.kind, r.extra, r.day] for r in found.releases]
+        with self.db:
+            self.db.execute("INSERT OR REPLACE INTO artists VALUES (?,?,?,?)",
+                            (key, found.day, found.id, json.dumps(rows, ensure_ascii=False)))
+
+    def choices(self):
+        """{ID der Veröffentlichung oder „artist:“ + Schlüssel: HAVE oder NO}"""
+        return dict(self.db.execute("SELECT * FROM choices"))
+
+    def choose(self, which, what):
+        with self.db:
+            if what:
+                self.db.execute("INSERT OR REPLACE INTO choices VALUES (?,?)", (which, what))
+            else:
+                self.db.execute("DELETE FROM choices WHERE id=?", (which,))
+
+    def close(self):
+        self.db.close()
+
+
+def due(found, today=None):
+    return not found or found.day <= ((today or date.today()) - timedelta(days=AGAIN_AFTER)).isoformat()

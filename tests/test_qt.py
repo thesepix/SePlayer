@@ -1,6 +1,7 @@
 """Qt-Oberfläche (seplayer_qt) — offscreen, isolierte Konfiguration; skip ohne PySide6.
 
 Tasten und Klicks laufen als echte Qt-Ereignisse durch die Widgets."""
+import contextlib
 import faulthandler
 import gc
 import os
@@ -10,6 +11,7 @@ import tempfile
 import time
 import unittest
 import wave
+from datetime import date
 from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -18,11 +20,11 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 os.environ["SEPLAYER_NO_TRAY"] = "1"
 
 try:
-    from PySide6.QtCore import SIGNAL, QEvent, QPoint, QPointF, Qt
+    from PySide6.QtCore import SIGNAL, QEvent, QPoint, QPointF, QRectF, Qt
     from PySide6.QtGui import QDragEnterEvent, QDropEvent
     from PySide6.QtTest import QTest
     from PySide6.QtWidgets import QApplication, QMessageBox
-    from seplayer_qt import albums, covermaker, dialogs, djsync, djview, mixpanel, models, watch, window
+    from seplayer_qt import albums, covermaker, dialogs, djsync, djview, missingview, mixpanel, models, watch, window
     from seplayer_qt.library import PATH
     from seplayer_qt.models import COLUMN_IDS, RATING_COL, TITLE_COL
     from seplayer_qt.stars import STAR_GAP, STAR_SIZE, stars_rect
@@ -33,10 +35,11 @@ except ImportError:
     HAVE_QT = False
 
 from fake_gonic import PASSWORD, USER, FakeGonic
+from fake_musicbrainz import FakeMusicBrainz
 from test_loudness import tone
 from test_traktor import make_nml
 
-from seplayer import check, djlists, djtags, fileops, gonic, marks, traktor
+from seplayer import check, djlists, djtags, fileops, gonic, marks, missing, traktor
 from seplayer import state as statelib
 from seplayer import tags as taglib
 
@@ -1344,6 +1347,87 @@ class TestSameLoudness(QtCase):
         with p.release_file(old):
             os.rename(old, old + ".neu.wav")
         self.assertTrue(os.path.exists(old + ".neu.wav"))
+
+
+class TestMissing(QtCase):
+    """Seite „Fehlende Alben“ mit nachgebautem MusicBrainz."""
+
+    def setUp(self):
+        super().setUp()
+        self.fake = FakeMusicBrainz().start(self)
+        self.fake.artists = [("a1", "Band", [("r1", "Album1", "Album", [], "2001"), ("r2", "Lost", "EP", [], "2002"),
+                                             ("r3", "Fresh", "Album", [], f"{date.today().year}"),
+                                             ("r4", "Stage", "Album", ["Live"], "2004")])]
+        for folder in ("Album1", "Album2"):
+            for name in ("01 - Alpha.wav", "02 - Beta.wav"):
+                taglib.write_metadata(self.path("Music", folder, name), {"album": folder})
+                taglib.write_rating(self.path("Music", folder, name), 5)
+        gonic.save_config({"enabled": False, "music_dir": self.base})
+
+    def titles(self):
+        return [r.title for r in self.win.lost.list.model().rows]
+
+    def start(self, **state):
+        self.open("Aaron", **{**statelib.DEFAULT_STATE, **state})
+        self.win.nav.buttons["missing"].click()
+        self.wait(lambda: self.win.lost.ready and not self.win.finder.running, msg="auf die Sammlung")
+
+    def pick(self, title, text):
+        page = self.win.lost
+        row = self.titles().index(title)
+        page.list.scrollTo(page.list.model().index(row, 0))
+        QTest.mouseClick(page.list.viewport(), Qt.LeftButton, pos=page.list.visualRect(page.list.model().index(row, 0)).center())
+        menu = self.app.activePopupWidget()
+        next(a for a in menu.actions() if a.text() == text).trigger()
+        menu.close()
+
+    def test_nothing_is_asked_without_permission(self):
+        self.start()
+        self.assertEqual(self.fake.calls, [])
+        self.assertIn("nur die Künstlernamen", self.win.lost.empty.text())
+
+    def test_find_hide_and_show_again(self):
+        self.start()
+        self.win.lost.go.click()
+        self.wait(lambda: self.titles() == ["Band", "Fresh", "Lost"], msg="auf das Ergebnis")
+        self.assertTrue(self.win.state["missing_on"])
+        self.win.lost.show_tab("new")
+        self.assertEqual(self.titles(), ["Fresh"])
+        self.win.lost.show_tab("artists")
+        self.win.lost.more.click()
+        self.assertEqual(self.titles(), ["Band", "Fresh", "Stage", "Lost"])
+        self.pick("Lost", "Will ich nicht")
+        self.pick("Stage", "Habe ich schon")
+        self.assertEqual(self.titles(), ["Band", "Fresh"])
+        self.win.lost.show_tab("hidden")
+        self.assertEqual(self.titles(), ["Lost", "Stage"])
+        self.pick("Lost", "Wieder anzeigen")
+        self.win.lost.show_tab("artists")
+        self.assertEqual(self.titles(), ["Band", "Fresh", "Lost"])
+        view = self.win.lost.list
+        QTest.mouseClick(view.viewport(), Qt.LeftButton,
+                         pos=missingview.cross_rect(QRectF(view.visualRect(view.model().index(1, 0)))).center().toPoint())
+        self.assertEqual(self.titles(), ["Band", "Lost"])
+        self.pick("Band", "Künstler ausblenden")
+        self.assertEqual(self.titles(), [])
+
+    def test_result_and_choice_survive_restart(self):
+        with contextlib.closing(missing.Store()) as store:
+            store.save("band", missing.Found(date.today().isoformat(), "a1", [
+                missing.Release("r1", "Album1", "Album", [], "2001"), missing.Release("r2", "Lost", "EP", [], "2002"),
+                missing.Release("r5", "Never", "EP", [], "2005")]))
+            store.choose("r5", missing.NO)
+        self.start(missing_on=True)
+        self.wait(lambda: self.titles() == ["Band", "Lost"])
+        self.assertEqual(self.fake.calls, [])  # noch frisch genug
+
+    def test_busy_server_is_said_and_tried_later(self):
+        self.fake.busy = 999
+        self.start(missing_on=True)
+        self.assertIn("überlastet", self.win.lost.status.text())
+        self.assertTrue(self.win.finder._later.isActive())
+        self.win.lost.switch.click()
+        self.assertFalse(self.win.finder._later.isActive())
 
 
 class TestDjPhone(QtCase):

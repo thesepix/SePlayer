@@ -10,14 +10,15 @@ import subprocess
 import sys
 from ctypes import wintypes
 from datetime import date
+from urllib.parse import quote_plus
 
-from PySide6.QtCore import QByteArray, QEvent, QPersistentModelIndex, QPoint, Qt, QThreadPool, QTimer
-from PySide6.QtGui import QAction, QActionGroup, QIcon, QKeySequence, QShortcut
+from PySide6.QtCore import QByteArray, QEvent, QPersistentModelIndex, QPoint, Qt, QThreadPool, QTimer, QUrl
+from PySide6.QtGui import QAction, QActionGroup, QDesktopServices, QIcon, QKeySequence, QShortcut
 from PySide6.QtWidgets import (QApplication, QFileDialog, QFrame, QHBoxLayout, QInputDialog, QLabel, QLineEdit,
                                QMainWindow, QMenu, QMessageBox, QPushButton, QSplitter, QStackedWidget,
                                QSystemTrayIcon, QVBoxLayout, QWidget, QWidgetAction)
 
-from seplayer import djlists, djtags, genres, gonic, inbox, marks, mixplan, rounds, traktor
+from seplayer import djlists, djtags, genres, gonic, inbox, marks, missing, mixplan, rounds, traktor
 from seplayer import state as statelib
 from seplayer import tags as taglib
 from seplayer.util import title_from_filename
@@ -34,6 +35,7 @@ from .djsync import DjSync, PhoneDialog
 from .phoneinbox import PhoneInbox
 from .roundview import ROW, RoundPage, RoundSync
 from .gonic_link import GonicLink
+from .missingview import Finder, MissingPage
 from .mixpanel import MixPanel, start_drag
 from .home import RECENT_MAX, HomePage, NavBar, album_of, finished, remember_folder
 from .library import KIND, LIST_ID, PATH, FolderTree, PlaylistList, display_name, has_subfolders, same_path, subfolders
@@ -52,6 +54,7 @@ LAYOUT = 2  # erhöhen, wenn gespeicherte Spalten/Aufteilungen nicht mehr passen
 PLAYBAR_H = 62
 MINI_WIDTH = 720
 MAX_ADD = 2000  # so viele Titel eines Ordners kommen höchstens auf einmal in eine Playlist
+MISSING_AFTER = 20000  # ms nach dem Start
 TAKE_OVER = ("favorites", "last_folder", "last_track", "last_position", "theme", "volume", "loop_mode",
              "autoload_last", "resume_last")
 
@@ -257,6 +260,8 @@ class MainWindow(QMainWindow):
         self.dj = DjIndex(self)
         self.marks, self.checks, self.check = marks.Marks(), CheckIndex(self), CheckPage()
         self.again, self.round = RoundPage(), RoundSync(self)
+        self.finder = Finder(self)
+        self.lost = MissingPage(self.finder)
         self.plans = mixplan.Plans()
         self.mix = MixPanel(self.plans)
         self._mix_loader = None
@@ -265,7 +270,7 @@ class MainWindow(QMainWindow):
         self.saved, self.artist, self.results, self.home = SavedPage(), ArtistPage(), SearchPage(), HomePage()
         self.albums = self.saved.views["albums"]
         self.pages = QStackedWidget()
-        for page in (self.library, self.saved, self.artist, self.results, self.home, self.check, self.again):
+        for page in (self.library, self.saved, self.artist, self.results, self.home, self.check, self.again, self.lost):
             self.pages.addWidget(page)
         rl.addWidget(self.pages, 1)
         rl.addWidget(self.foot)
@@ -488,6 +493,11 @@ class MainWindow(QMainWindow):
         self.nav.dj.connect(lambda: self.show_dj())
         self.nav.check.connect(self.show_check)
         self.nav.again.connect(self.show_again)
+        self.nav.missing.connect(self.show_missing)
+        self.lost.toggled.connect(self._toggle_missing)
+        self.lost.list.menu.connect(self._missing_menu)
+        self.lost.list.refused.connect(lambda row: self._miss(row, missing.NO))
+        self.artist.missing.clicked.connect(self._missing_of_artist)
         self.again.list.opened.connect(self.show_album)
         self.again.list.customContextMenuRequested.connect(self._again_menu)
         self.again.end.clicked.connect(self._end_round)
@@ -660,6 +670,8 @@ class MainWindow(QMainWindow):
         self.round.configure(self.link.sync)
         self._configure_traktor()
         self._refresh_collection()
+        if self.state.get("missing_on"):  # sucht auch weiter, wenn die Seite nicht offen ist
+            QTimer.singleShot(MISSING_AFTER, self._refresh_checks)
         if self.state.get("start_home", True):
             self.show_home()  # der letzte Ordner lädt dahinter, „Bibliothek“ führt zu ihm zurück
 
@@ -925,6 +937,65 @@ class MainWindow(QMainWindow):
             self._marks_changed()
         self.check.set_results(self.checks.results, self._check_root())
         self._check_status()
+        self.lost.ready = True
+        self.finder.configure({r.path: r.files for r in self.checks.results.values()}, bool(self.state.get("missing_on")))
+
+    # ---------- Fehlende Alben ----------
+    def show_missing(self):
+        self.pages.setCurrentWidget(self.lost)
+        self.lost.root = bool(self._check_root())
+        self._refresh_checks()  # daraus kommen Künstler, Alben und Sterne
+        self.lost.fill()
+        self.lost.take_focus()
+        self._update_view()
+
+    def _toggle_missing(self):
+        self.state["missing_on"] = on = not self.finder.online
+        self.finder.set_online(on)
+        self.lost.fill()
+
+    def _missing_of_artist(self):
+        name = os.path.basename(self.artist.path)
+        self.lost.filter.setText(name)
+        self.lost.show_tab("artists")
+        self.show_missing()
+        key = missing.norm(name)
+        if self.finder.online and key not in self.finder.entries:
+            self.finder.ask(key)
+
+    def _miss(self, row, what):
+        """Veröffentlichung oder (ohne `release`) ganzen Künstler ausblenden; `what` None: wieder zeigen."""
+        self.finder.choose(row.release.id if row.release else "artist:" + row.key, what)
+        self.message({missing.NO: f"„{row.title}“ ist ausgeblendet", missing.HAVE: f"„{row.title}“ zählt als vorhanden"}.get(
+            what, f"„{row.title}“ wird wieder angezeigt"))
+
+    def _missing_menu(self, row, pos):
+        m = QMenu(self)
+        m.setAttribute(Qt.WA_DeleteOnClose)
+        entry = self.finder.entries.get(row.key)
+        hidden = self.lost.tab == "hidden"
+        if row.release:
+            query = quote_plus(f"{entry.artist.name if entry else ''} {row.title}".strip())
+            for name, url in (("Bei Bandcamp suchen", f"https://bandcamp.com/search?q={query}"),
+                              ("Bei Discogs suchen", f"https://www.discogs.com/search/?q={query}&type=all"),
+                              ("Bei MusicBrainz ansehen", f"https://musicbrainz.org/release-group/{row.release.id}")):
+                m.addAction(name, lambda url=url: QDesktopServices.openUrl(QUrl(url)))
+            m.addSeparator()
+            if hidden:
+                m.addAction("Wieder anzeigen", lambda: self._miss(row, None))
+            else:
+                m.addAction("Habe ich schon", lambda: self._miss(row, missing.HAVE))
+                m.addAction("Will ich nicht", lambda: self._miss(row, missing.NO))
+        elif hidden:
+            m.addAction("Wieder anzeigen", lambda: self._miss(row, None))
+        else:
+            folder = next((a.path for _n, a in self.collection.index.artists if missing.norm(a.name) == row.key), None)
+            m.addAction("Künstler ausblenden", lambda: self._miss(row, missing.NO))
+            if folder:
+                m.addAction("Künstler öffnen", lambda: self.show_artist(folder))
+            if self.finder.online:
+                m.addAction("Neu nachsehen", lambda: self.finder.ask(row.key))
+        m.popup(pos)
 
     def _open_checked(self, path):
         self.goto_folder(path if scan_folder(path) else next(iter(cd_folders(path)), path))
@@ -1951,6 +2022,8 @@ class MainWindow(QMainWindow):
             return ("check",)
         if page is self.again:
             return ("again",)
+        if page is self.lost:
+            return ("missing",)
         if page is self.saved:
             return "saved", self.saved.tab
         if page is self.artist:
@@ -1984,6 +2057,8 @@ class MainWindow(QMainWindow):
             self.show_check()
         elif kind == "again":
             self.show_again()
+        elif kind == "missing":
+            self.show_missing()
         elif kind == "saved":
             self.saved.show_tab(rest[0])
             self.show_saved()
@@ -2720,7 +2795,7 @@ class MainWindow(QMainWindow):
         """Welcher Eintrag links leuchtet. Albumseiten und Playlists gehören zu keinem, außer das Album läuft gerade."""
         page = self.pages.currentWidget()
         key = {self.home: "start", self.results: "search", self.saved: "saved", self.check: "check",
-               self.again: "again"}.get(page)
+               self.again: "again", self.lost: "missing"}.get(page)
         if page is self.library:
             key = "dj" if self._dj else None if self._playlist else "library"
             if self._album:
@@ -2735,7 +2810,7 @@ class MainWindow(QMainWindow):
         if page is not self.library:
             return [(self.artist.name.text() if page is self.artist else
                      {self.home: "Start", self.saved: "Gemerkt", self.results: "Suche", self.check: "Prüfen",
-                      self.again: "Neu bewerten"}[page], "")]
+                      self.again: "Neu bewerten", self.lost: "Fehlende Alben"}[page], "")]
         if self._playlist:
             return [(f"Playlist: {self._playlist.name}", "")]
         if self._dj:
@@ -2766,6 +2841,9 @@ class MainWindow(QMainWindow):
             return
         if page is self.again:
             self.foot.setText("Klick öffnet das Album. Ein Strich unter einem Stern zeigt, wie viele es früher waren")
+            return
+        if page is self.lost:
+            self.foot.setText("Klick zeigt, was du mit einem Album machen kannst. Das Kreuz rechts heißt: will ich nicht")
             return
         if page is not self.library:
             view = self.saved.views[self.saved.tab] if page is self.saved else self.artist.view if page is self.artist else None
@@ -3081,6 +3159,7 @@ class MainWindow(QMainWindow):
         self.link.close()
         self.player.stop()
         self.player.leveler.close()
+        self.finder.close()
         if self.tray:
             self.tray.hide()  # kein Geister-Icon
         event.accept()
