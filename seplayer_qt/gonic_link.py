@@ -17,6 +17,7 @@ LISTS_EVERY = 20  # Sekunden: öfter fragt das Zurückkehren ins Fenster nicht n
 
 
 class GonicLink(QObject):
+    heard = Signal(object, float)           # Titel, Beginn: gilt als gehört (auch ohne Musikserver)
     offer_changed = Signal(object)          # gonic.Offer oder None
     continued = Signal(str)                 # angenommen: dieser Titel spielt jetzt
     lists_changed = Signal()                # Lieblingsalben oder Playlists neu (auch leer: ausgeschaltet)
@@ -122,9 +123,10 @@ class GonicLink(QObject):
             self._told = True
             if track.get("title") and track.get("artist"):
                 self.sync.playing(track["path"])
-        if self.sync and track and duration > 0 and self._heard >= min(duration / 2, 240):
+        if track and duration > 0 and self._heard >= min(duration / 2, 240):
             self._counted = True
-            if track.get("title") and track.get("artist"):  # „Unbekannt“ hilft dort niemandem
+            self.heard.emit(track, self._heard_at)
+            if self.sync and track.get("title") and track.get("artist"):  # „Unbekannt“ hilft dort niemandem
                 self.sync.listened(track["path"], self._heard_at)
 
     def _on_track(self, track):

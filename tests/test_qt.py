@@ -24,7 +24,7 @@ try:
     from PySide6.QtGui import QDragEnterEvent, QDropEvent
     from PySide6.QtTest import QTest
     from PySide6.QtWidgets import QApplication, QMessageBox
-    from seplayer_qt import albums, covermaker, dialogs, djsync, djview, missingview, mixpanel, models, watch, window
+    from seplayer_qt import albums, covermaker, dialogs, djsync, djview, missingview, mixpanel, models, smartview, watch, window
     from seplayer_qt.library import PATH
     from seplayer_qt.models import COLUMN_IDS, RATING_COL, TITLE_COL
     from seplayer_qt.stars import STAR_GAP, STAR_SIZE, stars_rect
@@ -39,7 +39,7 @@ from fake_musicbrainz import FakeMusicBrainz, details, master, single
 from test_loudness import tone
 from test_traktor import make_nml
 
-from seplayer import check, discogs, djlists, djtags, fileops, gonic, marks, missing, traktor
+from seplayer import check, discogs, djlists, djtags, fileops, gonic, marks, missing, plays, smart, traktor
 from seplayer import state as statelib
 from seplayer import tags as taglib
 
@@ -1351,6 +1351,142 @@ class TestSameLoudness(QtCase):
         with p.release_file(old):
             os.rename(old, old + ".neu.wav")
         self.assertTrue(os.path.exists(old + ".neu.wav"))
+
+
+class TestHeard(QtCase):
+    """Statistik, schlaue Listen und Radio."""
+
+    def setUp(self):
+        super().setUp()
+        for n, folder in enumerate(("Album1", "Album2")):
+            for m, name in enumerate(("01 - Alpha.wav", "02 - Beta.wav")):
+                f = self.path("Music", folder, name)
+                taglib.write_metadata(f, {"album": folder, "artist": f"Band{n}{m}"})
+                taglib.write_rating(f, 5 if n else 4)
+        gonic.save_config({"enabled": False, "music_dir": self.base})
+        p = mock.patch.object(smart, "SHORT", 0)
+        p.start()
+        self.addCleanup(p.stop)
+
+    def page(self, name):
+        self.win.nav.buttons[name].click()
+        self.wait(lambda: self.win.checks.ready, msg="auf die Sammlung")
+
+    def titles(self):
+        return [t["artist"] for t in self.win._visible_tracks()]
+
+    def click(self, view, title, x=200):
+        row = [r.title for r in view.rows()].index(title)
+        box = view.visualRect(view.model().index(row, 0))
+        QTest.mouseClick(view.viewport(), Qt.LeftButton, pos=QPoint(box.x() + x, box.center().y()))
+
+    def test_statistics(self):
+        self.open("Aaron")
+        self.page("stats")
+        self.assertIn("nichts gehört", self.win.stats.empty.text())
+        self.assertTrue(self.win.stats.empty.isVisible())
+        now = time.time()
+        track = {"artist": "Band10", "title": "Alpha", "album": "Album2", "duration": 60, "path": ""}
+        for n in range(3):
+            self.win.link.heard.emit(track, now - n * 1000)
+        self.win.link.heard.emit({**track, "artist": "Fort", "title": "Weg", "album": ""}, now)
+        self.win.link.heard.emit({**track, "artist": "Fort", "title": "Alt"}, now - 60 * 86400)
+        view = self.win.stats.list
+        self.assertEqual([(r.title, r.right) for r in view.rows()], [("Band10", "3 Mal"), ("Fort", "1 Mal")])
+        self.win.stats.times["all"].click()
+        self.assertEqual(view.rows()[1].right, "2 Mal")
+        self.win.stats.tabs["songs"].click()
+        self.click(view, "Weg")
+        self.assertIn("nicht in deiner Sammlung", self.win.foot.text())
+        self.click(view, "Alpha")
+        self.loaded()
+        self.assertEqual(self.win._folder, self.path("Music", "Album2"))
+        self.win.go_back()
+        self.assertIs(self.win.pages.currentWidget(), self.win.stats)
+        self.win.stats.tabs["albums"].click()
+        self.click(view, "Album2")
+        self.loaded()
+        self.assertEqual(self.titles(), ["Band10", "Band11"])
+
+    def test_playing_counts_without_server(self):
+        self.open("Aaron")
+        track = {"artist": "Band", "title": "Alpha", "path": "x"}
+        link = self.win.link
+        link._heard_track, link._heard, link._last_pos = track, 0.0, 0.0
+        with mock.patch.object(self.win.player, "is_playing", return_value=True):
+            for second in range(1, 8):
+                link._on_position(second, 10)
+        self.assertEqual([p.title for p in self.win.history.plays("all")], ["Alpha"])
+
+    def test_listenbrainz_name(self):
+        self.open("Aaron")
+        listen = {"listened_at": int(time.time()) - 5, "track_metadata": {"artist_name": "Fern", "track_name": "Lied"}}
+        self.page("stats")
+        with mock.patch.object(window.QInputDialog, "getText", return_value=("wer", True)), \
+                mock.patch.object(plays.ListenBrainz, "_page", side_effect=plays.Unknown("Niemand")):
+            self.win.stats.source.click()
+            self.wait(lambda: self.warnings)
+        self.assertFalse(self.win.state.get("listenbrainz_user"))
+        with mock.patch.object(window.QInputDialog, "getText", return_value=("ich", True)), \
+                mock.patch.object(plays.ListenBrainz, "_page", return_value=[listen]):
+            self.win.stats.source.click()
+            self.wait(lambda: [r.title for r in self.win.stats.list.rows()] == ["Fern"])
+            self.wait(lambda: not self.win.history.running)
+        self.assertEqual(self.win.state["listenbrainz_user"], "ich")
+        with mock.patch.object(window.QInputDialog, "getText", return_value=("", True)):
+            self.win.stats.source.click()
+        self.assertEqual(self.win.stats.list.rows(), [])
+
+    def test_smart_lists(self):
+        self.open("Aaron")
+        self.win.nav.buttons["smart"].click()
+        self.click(self.win.smart.list, "Fünf Sterne")  # die Sammlung wird noch gelesen
+        self.wait(lambda: self.win._playlist, msg="auf die Liste")
+        self.loaded()
+        self.assertEqual(sorted(self.titles()), ["Band10", "Band11"])
+        self.assertEqual(self.win._path_parts()[0][0], "Schlaue Liste: Fünf Sterne")
+        self.assertTrue(self.win.nav.buttons["smart"].isChecked())
+        order = self.titles()
+        self.win.model.write_rating(self.win._visible_tracks()[0], 3)
+        self.win.nav.buttons["smart"].click()
+        self.win.go_back()
+        self.loaded()
+        self.assertEqual(self.titles(), order)
+        self.win._refresh()
+        self.loaded()
+        self.assertEqual(self.titles(), order[1:])
+
+    def test_own_rule(self):
+        self.open("Aaron")
+        self.page("smart")
+        page = self.win.smart
+
+        def fill(dialog):
+            dialog.name.setText("Meine")
+            dialog.stars.setCurrentIndex(dialog.stars.findText("genau 4"))
+            return True
+        for rule in smart.PRESETS:
+            self.assertEqual(smartview.RuleDialog(self.win, rule).rule(), rule)
+        with mock.patch.object(smartview.RuleDialog, "exec", fill):
+            page.add.click()
+        self.assertEqual((page.own[0].name, page.own[0].low, page.own[0].high), ("Meine", 4, 4))
+        self.click(page.list, "Meine")
+        self.wait(lambda: self.win._playlist)
+        self.loaded()
+        self.assertEqual(sorted(self.titles()), ["Band00", "Band01"])
+        self.assertEqual(smart.load(), page.own)
+        with mock.patch.object(QMessageBox, "question", return_value=QMessageBox.Yes):
+            self.win._remove_rule(page.own[0])
+        self.assertEqual((page.own, smart.load()), ([], []))
+
+    def test_radio_plays(self):
+        self.open("Aaron")
+        self.page("smart")
+        with mock.patch.object(self.win.player, "play_queue") as play:
+            self.win.smart.start.click()
+            self.wait(lambda: play.called)
+        self.loaded()
+        self.assertEqual(len(self.titles()), 4)
 
 
 class TestMissing(QtCase):

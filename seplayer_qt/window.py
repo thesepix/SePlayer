@@ -9,6 +9,7 @@ import random
 import subprocess
 import sys
 from ctypes import wintypes
+from dataclasses import replace
 from datetime import date
 from urllib.parse import quote_plus
 
@@ -18,7 +19,7 @@ from PySide6.QtWidgets import (QApplication, QFileDialog, QFrame, QHBoxLayout, Q
                                QMainWindow, QMenu, QMessageBox, QPushButton, QSplitter, QStackedWidget,
                                QSystemTrayIcon, QVBoxLayout, QWidget, QWidgetAction)
 
-from seplayer import discogs, djlists, djtags, genres, gonic, inbox, marks, missing, mixplan, rounds, traktor
+from seplayer import discogs, djlists, djtags, genres, gonic, inbox, marks, missing, mixplan, plays, rounds, smart, traktor
 from seplayer import state as statelib
 from seplayer import tags as taglib
 from seplayer.util import title_from_filename
@@ -42,7 +43,9 @@ from .library import KIND, LIST_ID, PATH, FolderTree, PlaylistList, display_name
 from .models import COLUMN_IDS, COLUMNS, TrackModel, TrackView, album_order, format_time, load_async, scan_folder
 from .pages import ArtistPage, LibraryPage, SavedPage, SearchPage, folder_tile
 from .player import Player
+from .smartview import RuleDialog, SmartPage
 from .stars import StarBar
+from .statsview import History, StatsPage
 from .tracklist import TrackTable
 from .traktorsync import TraktorSync
 from .trayicon import show_in_taskbar
@@ -55,6 +58,8 @@ PLAYBAR_H = 62
 MINI_WIDTH = 720
 MAX_ADD = 2000  # so viele Titel eines Ordners kommen höchstens auf einmal in eine Playlist
 MISSING_AFTER = 20000  # ms nach dem Start
+SMART = "smart:"       # so beginnen die Kennungen schlauer Listen, alle anderen sind Playlists vom Server
+RADIO_ID = SMART + "radio"
 TAKE_OVER = ("favorites", "last_folder", "last_track", "last_position", "theme", "volume", "loop_mode",
              "autoload_last", "resume_last")
 
@@ -262,6 +267,9 @@ class MainWindow(QMainWindow):
         self.again, self.round = RoundPage(), RoundSync(self)
         self.finder = Finder(self)
         self.lost = MissingPage(self.finder)
+        self.history = History(self.state.get("listenbrainz_user") or "", self)
+        self.stats, self.smart = StatsPage(self.history), SmartPage()
+        self._smart_paths, self._smart_want = {}, None  # zuletzt gezeigte Titel je Liste; Liste, die auf die Sammlung wartet
         self.plans = mixplan.Plans()
         self.mix = MixPanel(self.plans)
         self._mix_loader = None
@@ -270,7 +278,8 @@ class MainWindow(QMainWindow):
         self.saved, self.artist, self.results, self.home = SavedPage(), ArtistPage(), SearchPage(), HomePage()
         self.albums = self.saved.views["albums"]
         self.pages = QStackedWidget()
-        for page in (self.library, self.saved, self.artist, self.results, self.home, self.check, self.again, self.lost):
+        for page in (self.library, self.saved, self.artist, self.results, self.home, self.check, self.again, self.lost,
+                     self.stats, self.smart):
             self.pages.addWidget(page)
         rl.addWidget(self.pages, 1)
         rl.addWidget(self.foot)
@@ -548,6 +557,18 @@ class MainWindow(QMainWindow):
         self.nav.playing.connect(self.show_playing)
         self.nav.search.connect(self._open_search)
         self.nav.library.connect(self._show_library)
+        self.nav.stats.connect(self.show_stats)
+        self.nav.smart.connect(self.show_smart)
+        self.history.named.connect(self._on_listenbrainz)
+        self.stats.connect_asked.connect(self._ask_listenbrainz)
+        self.stats.list.opened.connect(self._open_heard)
+        self.stats.list.played.connect(lambda row: self._open_heard(row, True))
+        self.stats.list.menu.connect(self._stats_menu)
+        self.smart.radio.connect(lambda: self.show_smart_list(RADIO_ID, True))
+        self.smart.new.connect(lambda: self._edit_rule(None))
+        self.smart.list.opened.connect(lambda row: self.show_smart_list(SMART + row.key))
+        self.smart.list.played.connect(lambda row: self.show_smart_list(SMART + row.key, True))
+        self.smart.list.menu.connect(self._smart_menu)
         self.nav.saved.connect(self.show_saved)
         self.saved.tab_changed.connect(self._on_saved_tab)
         self.home.choose_new_folder.connect(self._choose_new_folder)
@@ -578,6 +599,7 @@ class MainWindow(QMainWindow):
             lambda playing: self.btn_play.set_icon("pause" if playing else "play"))
         self.player.error.connect(self._on_play_error)
         self.link = GonicLink(self.player, self)
+        self.link.heard.connect(self.history.add)
         self.djsync = DjSync(self.dj, self)
         self.djsync.apply = self._dj_from_phone
         self.djsync.ask = lambda text: QMessageBox.question(self, "DJ-Tags am Handy", text) == QMessageBox.Yes
@@ -948,7 +970,138 @@ class MainWindow(QMainWindow):
         self.check.set_results(self.checks.results, self._check_root())
         self._check_status()
         self.lost.ready = True
+        want, self._smart_want = self._smart_want, None
+        if want and self.pages.currentWidget() is self.smart:
+            self.show_smart_list(*want)
         self.finder.configure({r.path: r.files for r in self.checks.results.values()}, bool(self.state.get("missing_on")))
+
+    # ---------- Statistik ----------
+    def show_stats(self):
+        self.pages.setCurrentWidget(self.stats)
+        self._refresh_checks()  # daraus kommt, wo ein Titel liegt
+        self.history.sync()
+        self.stats.fill()
+        self.stats.take_focus()
+        self._update_view()
+
+    def _ask_listenbrainz(self):
+        name, ok = QInputDialog.getText(self, "ListenBrainz", "Dein Benutzername bei ListenBrainz (leer: nicht mehr verwenden):",
+                                        QLineEdit.Normal, self.history.user)
+        name = name.strip()
+        if not ok or name == self.history.user:
+            return
+        if name:
+            self.message("Frage ListenBrainz …", 60000)
+            self.history.try_name(name)
+        else:
+            self._on_listenbrainz("", "")
+
+    def _on_listenbrainz(self, name, problem):
+        if problem:
+            self.message("Nicht verbunden")
+            QMessageBox.warning(self, "ListenBrainz", problem)
+            return
+        self.state["listenbrainz_user"] = name
+        save_state(self.state)
+        self.history.set_user(name)
+        self.message(f"Verbunden mit ListenBrainz als {name}" if name else "ListenBrainz wird nicht mehr verwendet")
+
+    def _where_heard(self, tab, key):
+        """Datei eines Titels aus der Statistik, Ordner eines Albums oder Künstlers; None: hier nicht vorhanden."""
+        if tab == "artists":
+            return next((a.path for _n, a in self.collection.index.artists if missing.norm(a.name) == key[0]), None)
+        for result in self.checks.results.values():
+            for path, f in result.files.items():
+                if tab == "songs" and plays.song_key(f["artist"], f["title"]) == key:
+                    return path
+                if tab == "albums" and (missing.norm(f["artist"]), missing.norm(f["album"])) == key:
+                    return result.path
+        rank = self.stats.ranks.get(key)
+        path = rank.path if rank else ""
+        if not os.path.isfile(path):
+            return None
+        return path if tab == "songs" else album_folder(os.path.dirname(path))
+
+    def _open_heard(self, row, play=False):
+        tab = self.stats.tab
+        path = self._where_heard(tab, row.key)
+        if not path:
+            self.message(f"„{row.title}“ liegt nicht in deiner Sammlung" if self.checks.ready or tab == "artists"
+                         else "Deine Sammlung wird noch gelesen, versuche es gleich noch einmal", 6000)
+        elif tab == "artists":
+            self.show_artist(path)
+        elif tab == "songs" and play:
+            self.goto_track(path)
+        else:
+            self.show_album(path if tab == "albums" else album_folder(os.path.dirname(path)),
+                            then=self._play_loaded if play else None)
+
+    def _stats_menu(self, row, pos):
+        m = QMenu(self)
+        m.setAttribute(Qt.WA_DeleteOnClose)
+        if self.stats.tab != "artists":
+            m.addAction("Abspielen", lambda: self._open_heard(row, True))
+        m.addAction("Künstler öffnen" if self.stats.tab == "artists" else "Album öffnen", lambda: self._open_heard(row))
+        m.popup(pos)
+
+    # ---------- Schlaue Listen und Radio ----------
+    def show_smart(self):
+        self.pages.setCurrentWidget(self.smart)
+        self._refresh_checks()
+        self.history.sync()
+        self.smart.set_history(bool(self.history.heard()))
+        self.smart.take_focus()
+        self._update_view()
+
+    def show_smart_list(self, list_id, play=False, again=False):
+        """`again`: dieselben Titel wie zuletzt (Zurück), sonst frisch gefüllt."""
+        rule = self.smart.rule(list_id[len(SMART):])
+        if list_id != RADIO_ID and not rule:
+            self.show_smart()
+            return
+        paths = self._smart_paths.get(list_id) if again else None
+        if paths is None:
+            if not self.checks.ready:
+                self._refresh_checks()
+                self._smart_want = (list_id, play)
+                self.message("Lese deine Sammlung, das kann beim ersten Mal ein paar Minuten dauern …" if self.checks.scanning
+                             else "Trage zuerst in den Einstellungen beim Musikserver deinen Musikordner ein", 600000 if
+                             self.checks.scanning else 8000)
+                return
+            files = {p: f for r in self.checks.results.values() for p, f in r.files.items()}
+            heard = self.history.heard()
+            paths = self._smart_paths[list_id] = smart.radio(files, heard) if list_id == RADIO_ID else smart.pick(rule, files, heard)
+        if self._folder:
+            self.state["last_folder"] = self._folder
+        self._want += 1
+        self._foot_timer.stop()
+        self._folder, self._recursive = None, False
+        self._entries = list(range(len(paths)))
+        self.search.clear()
+        self.lists.selectionModel().clearSelection()
+        self._load(paths, False, self._play_loaded if play else None, gonic.OpenPlaylist(
+            list_id, rule.name if rule else "Mein Radio", False, [("", p) for p in paths], 0))
+
+    def _edit_rule(self, rule):
+        dialog = RuleDialog(self, rule)
+        if dialog.exec() and not self.smart.put(dialog.rule()):
+            self.message("Die Liste ließ sich nicht speichern", 8000)
+
+    def _remove_rule(self, rule):
+        if QMessageBox.question(self, "Liste löschen", f"Liste „{rule.name}“ löschen? Die Titel selbst bleiben.") == QMessageBox.Yes:
+            self.smart.remove(rule.key)
+
+    def _smart_menu(self, row, pos):
+        rule = self.smart.rule(row.key)
+        m = QMenu(self)
+        m.setAttribute(Qt.WA_DeleteOnClose)
+        m.addAction("Abspielen", lambda: self.show_smart_list(SMART + row.key, True))
+        if self.smart.is_own(row.key):
+            m.addAction("Ändern …", lambda: self._edit_rule(rule))
+            m.addAction("Löschen …", lambda: self._remove_rule(rule))
+        else:
+            m.addAction("Als eigene Liste ändern …", lambda: self._edit_rule(replace(rule, key="", name=rule.name + " (eigene)")))
+        m.popup(pos)
 
     # ---------- Fehlende Alben ----------
     def show_missing(self):
@@ -1699,7 +1852,7 @@ class MainWindow(QMainWindow):
         if self._home_shown():
             self._refresh_home()
         self._mark_album()
-        if self.link.sync is None and self._playlist:  # gerade ausgeschaltet
+        if self.link.sync is None and self._playlist and not self._playlist.id.startswith(SMART):  # gerade ausgeschaltet
             self._clear_list()
         self._refresh_collection()  # der Musikordner kann ein anderer sein
         self._update_collect()
@@ -2042,6 +2195,10 @@ class MainWindow(QMainWindow):
             return ("again",)
         if page is self.lost:
             return ("missing",)
+        if page is self.stats:
+            return ("stats",)
+        if page is self.smart:
+            return ("smart",)
         if page is self.saved:
             return "saved", self.saved.tab
         if page is self.artist:
@@ -2077,6 +2234,10 @@ class MainWindow(QMainWindow):
             self.show_again()
         elif kind == "missing":
             self.show_missing()
+        elif kind == "stats":
+            self.show_stats()
+        elif kind == "smart":
+            self.show_smart()
         elif kind == "saved":
             self.saved.show_tab(rest[0])
             self.show_saved()
@@ -2085,6 +2246,8 @@ class MainWindow(QMainWindow):
         elif kind == "search":
             self.find.setText(rest[0])
             self._show_results()
+        elif kind == "playlist" and rest[0].startswith(SMART):
+            self.show_smart_list(rest[0], again=True)
         elif kind == "playlist":
             self.show_playlist(rest[0])
         elif kind == "dj":
@@ -2539,6 +2702,8 @@ class MainWindow(QMainWindow):
             self.show_album(self._folder)
         elif self._folder:
             self.show_folder(self._folder, self._recursive)
+        elif self._playlist and self._playlist.id.startswith(SMART):
+            self.show_smart_list(self._playlist.id)
         elif self._playlist:
             self.show_playlist(self._playlist.id)
         elif self._dj:
@@ -2632,6 +2797,10 @@ class MainWindow(QMainWindow):
 
     def _on_track_edited(self, track):
         self.player.update_track(track)
+        result = self.checks.results.get(album_folder(os.path.dirname(track["path"])))
+        facts = result.files.get(track["path"]) if result else None
+        if facts:  # schlaue Listen sehen neue Sterne sofort, nicht erst nach dem nächsten Durchlesen
+            facts.update({k: track[k] for k in facts if k in track})
         cur = self.player.current
         if cur and same_path(cur["path"], track["path"]):
             self._show_current(cur)
@@ -2787,7 +2956,8 @@ class MainWindow(QMainWindow):
         elif self._folder:
             hint = "Keine Titel in diesem Ordner"
         elif self._playlist:
-            hint = "Kein Titel dieser Playlist liegt auf diesem Rechner" if self._playlist.entries \
+            hint = "Dazu passt gerade kein Titel in deiner Sammlung" if self._playlist.id.startswith(SMART) else \
+                "Kein Titel dieser Playlist liegt auf diesem Rechner" if self._playlist.entries \
                 else "Diese Playlist ist leer"
         elif self._dj:
             hint = "Noch kein Titel mit diesem DJ-Tag. Setze ihn mit dem DJ-Knopf unten oder in der Spalte „DJ“."
@@ -2813,9 +2983,10 @@ class MainWindow(QMainWindow):
         """Welcher Eintrag links leuchtet. Albumseiten und Playlists gehören zu keinem, außer das Album läuft gerade."""
         page = self.pages.currentWidget()
         key = {self.home: "start", self.results: "search", self.saved: "saved", self.check: "check",
-               self.again: "again", self.lost: "missing"}.get(page)
+               self.again: "again", self.lost: "missing", self.stats: "stats", self.smart: "smart"}.get(page)
         if page is self.library:
-            key = "dj" if self._dj else None if self._playlist else "library"
+            key = "dj" if self._dj else "library" if not self._playlist else \
+                "smart" if self._playlist.id.startswith(SMART) else None
             if self._album:
                 key = "playing" if self._album_plays() else None
         self.nav.buttons["playing"].setEnabled(self.player.current is not None)
@@ -2828,9 +2999,10 @@ class MainWindow(QMainWindow):
         if page is not self.library:
             return [(self.artist.name.text() if page is self.artist else
                      {self.home: "Start", self.saved: "Gemerkt", self.results: "Suche", self.check: "Prüfen",
-                      self.again: "Neu bewerten", self.lost: "Fehlende Alben"}[page], "")]
+                      self.again: "Neu bewerten", self.lost: "Fehlende Alben", self.stats: "Statistik",
+                      self.smart: "Schlaue Listen"}[page], "")]
         if self._playlist:
-            return [(f"Playlist: {self._playlist.name}", "")]
+            return [(f"{'Schlaue Liste' if self._playlist.id.startswith(SMART) else 'Playlist'}: {self._playlist.name}", "")]
         if self._dj:
             return [("DJ", "")]
         if not self._folder:
@@ -2862,6 +3034,12 @@ class MainWindow(QMainWindow):
             return
         if page is self.lost:
             self.foot.setText("Klick zeigt, was du mit einem Album machen kannst. Das Kreuz rechts heißt: will ich nicht")
+            return
+        if page is self.stats:
+            self.foot.setText("Gezählt wird ein Titel, wenn du ihn mindestens zur Hälfte oder vier Minuten gehört hast")
+            return
+        if page is self.smart:
+            self.foot.setText("Klick zeigt die Titel, der Knopf links spielt sie sofort. Rechtsklick: ändern")
             return
         if page is not self.library:
             view = self.saved.views[self.saved.tab] if page is self.saved else self.artist.view if page is self.artist else None
@@ -3185,6 +3363,7 @@ class MainWindow(QMainWindow):
         self.player.stop()
         self.player.leveler.close()
         self.finder.close()
+        self.history.close()
         if self.tray:
             self.tray.hide()  # kein Geister-Icon
         event.accept()

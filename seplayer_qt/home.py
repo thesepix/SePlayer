@@ -352,6 +352,8 @@ class NavBar(QWidget):
     check = Signal()
     again = Signal()
     missing = Signal()
+    smart = Signal()
+    stats = Signal()
 
     def __init__(self):
         super().__init__()
@@ -364,9 +366,11 @@ class NavBar(QWidget):
                                ("search", "Suche", "In der ganzen Sammlung suchen"),
                                ("library", "Bibliothek", "Alle Ordner"),
                                ("saved", "Gemerkt", "Künstler und Alben mit Herz"),
+                               ("smart", "Schlaue Listen", "Listen, die sich selbst füllen, und „Mein Radio“"),
                                ("dj", "DJ", "Titel nach DJ-Tags"),
                                ("again", "Neu bewerten", "Alte Alben noch einmal hören und bewerten"),
                                ("missing", "Fehlende Alben", "Was dir von deinen Künstlern fehlt und was neu erschienen ist"),
+                               ("stats", "Statistik", "Was du wie oft gehört hast"),
                                ("check", "Prüfen", "Welche Alben noch Arbeit brauchen")):
             b = QPushButton(text)
             b.setObjectName("nav")
