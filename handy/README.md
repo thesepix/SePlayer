@@ -8,6 +8,7 @@ Offline-Musik.
 - `Lib.kt` der ganze Bestand: bekannte Alben, Sterne, Herzen und was der Server noch erfahren muss
 - `Offline.kt` lädt im WLAN gewählte Alben und Neues, das noch zu bewerten ist; räumt fertig Bewertetes weg
 - `Player.kt` Wiedergabe im Hintergrund, Gehörtes, Stelle für „Weiterhören“
+- `Loudness.kt`, `Meter.kt` alle Titel gleich laut: messen, merken, Lautstärke anpassen; Zwischenspeicher für Gestreamtes
 - `Lists.kt` Playlists: je DJ-Tag eine (Gegenstück am PC: `seplayer/djlists.py`), alle übrigen sind Mix-Pläne
 - `Genres.kt` Genres zum Antippen (Gegenstück am PC: `seplayer/genres.py`). Sterne und Genres gehen über Playlists
   („Handy Sterne 4“, „Handy Genre Techno, Acid“) zum PC, der sie in die Dateien schreibt (`seplayer/inbox.py`)

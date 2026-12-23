@@ -58,7 +58,7 @@ def tone(key):
     out = io.BytesIO()
     with wave.open(out, "wb") as w:
         w.setparams((1, 2, rate, 0, "NONE", ""))
-        w.writeframes(b"".join(struct.pack("<h", int(3000 * math.sin(2 * math.pi * freq * i / rate)))
+        w.writeframes(b"".join(struct.pack("<h", int((3000 if int(key[3:]) % 2 else 24000) * math.sin(2 * math.pi * freq * i / rate)))
                                for i in range(rate * SECONDS)))
     return out.getvalue()
 

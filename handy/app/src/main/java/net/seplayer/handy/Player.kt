@@ -18,10 +18,12 @@ import androidx.media3.common.MediaMetadata
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
+import androidx.media3.datasource.DataSource
 import androidx.media3.datasource.DataSourceBitmapLoader
 import androidx.media3.datasource.DefaultDataSource
 import androidx.media3.datasource.DefaultHttpDataSource
 import androidx.media3.datasource.ResolvingDataSource
+import androidx.media3.datasource.cache.CacheDataSource
 import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
@@ -34,6 +36,7 @@ import com.google.common.util.concurrent.Futures
 import com.google.common.util.concurrent.ListenableFuture
 import java.io.File
 import java.io.IOException
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import org.json.JSONObject
@@ -42,20 +45,28 @@ private const val SONG = "song"
 
 private fun MediaItem.song(): Song? = mediaMetadata.extras?.getString(SONG)?.let { Song.of(JSONObject(it)) }
 
+/** Mit der Größe, damit eine geänderte Datei nicht mit der alten im Zwischenspeicher vermischt wird. */
+fun streamUri(song: Song): Uri = "seplayer://song/${song.id}?${song.size}".toUri()
+
 /** Die Adresse nennt nur den Titel. Ob er vom Handy oder vom Server kommt, entscheidet sich erst beim Laden. */
 private fun item(song: Song): MediaItem = MediaItem.Builder().setMediaId(song.id)
-    .setUri("seplayer://song/${song.id}")
+    .setUri(streamUri(song))
     .setMediaMetadata(MediaMetadata.Builder().setTitle(song.title).setArtist(song.artist).setAlbumTitle(song.album)
         .setTrackNumber(song.track).setIsPlayable(true).setIsBrowsable(false)
         .setArtworkUri(if (song.cover.isEmpty()) null else "seplayer://cover/${song.cover}".toUri())
         .setExtras(Bundle().apply { putString(SONG, song.json().toString()) }).build())
     .build()
 
-private fun resolve(uri: Uri): Uri {
+private fun onPhone(uri: Uri): Uri {
     if (uri.scheme != "seplayer") return uri
     val id = uri.lastPathSegment ?: throw IOException("Adresse ohne Titel")
     if (uri.host == "cover") return Uri.fromFile(Lib.cover(id) ?: throw IOException("Kein Cover"))
-    Lib.files[id]?.let { File(Lib.music, it) }?.takeIf { it.exists() }?.let { return Uri.fromFile(it) }
+    return Lib.files[id]?.let { File(Lib.music, it) }?.takeIf { it.exists() }?.let(Uri::fromFile) ?: uri
+}
+
+private fun onServer(uri: Uri): Uri {
+    if (uri.scheme != "seplayer") return uri
+    val id = uri.lastPathSegment ?: throw IOException("Adresse ohne Titel")
     val login = Lib.login ?: throw IOException("Nicht angemeldet")
     return login.url("stream", "id" to id, "format" to "raw").toUri()
 }
@@ -69,15 +80,21 @@ class PlaybackService : MediaSessionService() {
     private var told = false        // „läuft gerade“ gemeldet
     private var counted = false     // als gehört gemeldet
     private var sinceReport = 0
+    private var gliding: Job? = null
+    private var measuring: Job? = null
     private var waiting = false     // Netz weg: geht weiter, sobald es zurück ist
 
     override fun onCreate() {
         super.onCreate()
         val http = DefaultHttpDataSource.Factory().setConnectTimeoutMs(8_000).setReadTimeoutMs(15_000)
-        val source = ResolvingDataSource.Factory(DefaultDataSource.Factory(this, http)) { spec ->
-            val uri = resolve(spec.uri)
+        fun resolving(inner: DataSource.Factory, where: (Uri) -> Uri) = ResolvingDataSource.Factory(inner) { spec ->
+            val uri = where(spec.uri)
             if (uri == spec.uri) spec else spec.buildUpon().setUri(uri).build()
         }
+        // liegt es auf dem Handy? sonst aus dem Zwischenspeicher, sonst vom Server
+        val stream = CacheDataSource.Factory().setCache(Loudness.cache()).setUpstreamDataSourceFactory(resolving(http, ::onServer))
+            .setFlags(CacheDataSource.FLAG_IGNORE_CACHE_ON_ERROR)
+        val source = resolving(DefaultDataSource.Factory(this, stream), ::onPhone)
         player = ExoPlayer.Builder(this)
             .setMediaSourceFactory(DefaultMediaSourceFactory(source))
             .setAudioAttributes(AudioAttributes.Builder().setUsage(Media.USAGE_MEDIA)
@@ -102,10 +119,14 @@ class PlaybackService : MediaSessionService() {
                 player.prepare()
             }
         }
+        Lib.onLoudness = { level(true) }
         Lib.scope.launch {
             while (session != null) {
                 delay(1_000)
-                if (session != null) tick()
+                if (session != null) {
+                    tick()
+                    measure()
+                }
             }
         }
     }
@@ -115,6 +136,9 @@ class PlaybackService : MediaSessionService() {
     override fun onDestroy() {
         if (sinceReport > 0) report()  // sonst käme ein alter Stand über einen neueren vom PC
         Lib.onNetwork = {}
+        Lib.onLoudness = {}
+        gliding?.cancel()
+        measuring?.cancel()
         session?.release()
         session = null
         player.release()
@@ -128,6 +152,37 @@ class PlaybackService : MediaSessionService() {
         sinceReport = 0
         val at = player.currentMediaItemIndex
         if (at in songs.indices) Lib.played(songs, at, player.currentPosition.coerceAtLeast(0), ended, server)
+    }
+
+    // --- Alle Titel gleich laut ---
+    private fun level(gently: Boolean) {
+        val id = player.currentMediaItem?.song()?.id
+        val goal = if (!Lib.sameLoudness || id == null) 1f else Loudness.factor(id)
+        gliding?.cancel()
+        if (!gently || !player.isPlaying) {
+            player.volume = goal
+            return
+        }
+        gliding = Lib.scope.launch {
+            val from = player.volume
+            for (n in 1..40) {
+                player.volume = from + (goal - from) * n / 40
+                delay(50)
+            }
+        }
+    }
+
+    /** Der laufende und der nächste Titel, sobald sie ganz geladen sind. */
+    private fun measure() {
+        if (!Lib.sameLoudness || measuring?.isActive == true) return
+        val next = player.nextMediaItemIndex
+        val soon = listOfNotNull(player.currentMediaItem?.song(),
+            if (next in 0 until player.mediaItemCount) player.getMediaItemAt(next).song() else null)
+        if (soon.all { Loudness.has(it.id) }) return
+        measuring = Lib.scope.launch {
+            for (song in soon) if (!Loudness.has(song.id) && Loudness.measure(song) &&
+                song.id == player.currentMediaItem?.mediaId) level(true)
+        }
     }
 
     private fun tick() {
@@ -161,6 +216,7 @@ class PlaybackService : MediaSessionService() {
     private inner class Watch : Player.Listener {
         override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
             fresh()
+            level(false)
             if (reason != Player.MEDIA_ITEM_TRANSITION_REASON_PLAYLIST_CHANGED || player.playWhenReady) report()
         }
 

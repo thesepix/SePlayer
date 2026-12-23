@@ -69,6 +69,8 @@ object Lib {
     var newFolder by mutableStateOf<Folder?>(null)
     var autoOffline by mutableStateOf(true)
     var limitGb by mutableStateOf(5)
+    var sameLoudness by mutableStateOf(true)
+    var onLoudness: () -> Unit = {}
 
     val albums = mutableStateMapOf<String, Album>()
     val listings = mutableStateMapOf<String, Listing>()
@@ -108,6 +110,7 @@ object Lib {
         context = app
         music.mkdirs()
         covers.mkdirs()
+        Loudness.open()
         readObject("settings")?.let { j ->
             if (j.has("server")) {
                 login = Login(j.getString("server"), j.getString("user"), j.getString("salt"), j.getString("token"))
@@ -115,6 +118,7 @@ object Lib {
             if (j.has("newId")) newFolder = Folder(j.getString("newId"), j.optString("newName"))
             autoOffline = j.optBoolean("autoOffline", true)
             limitGb = j.optInt("limitGb", 5)
+            sameLoudness = j.optBoolean("sameLoudness", true)
             recentGenres = strings(j, "genres")
             ownGenres = strings(j, "ownGenres")
         }
@@ -204,11 +208,13 @@ object Lib {
 
     fun saveSettings() {
         val j = JSONObject().put("autoOffline", autoOffline).put("limitGb", limitGb).put("genres", JSONArray(recentGenres))
-            .put("ownGenres", JSONArray(ownGenres))
+            .put("ownGenres", JSONArray(ownGenres)).put("sameLoudness", sameLoudness)
         login?.let { j.put("server", it.server).put("user", it.user).put("salt", it.salt).put("token", it.token) }
         newFolder?.let { j.put("newId", it.id).put("newName", it.name) }
         write("settings", j)
     }
+
+    fun saveLoudness(data: JSONObject) = write("loudness", data)
 
     private var saving: Job? = null
 

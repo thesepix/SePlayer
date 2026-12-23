@@ -807,6 +807,16 @@ private fun SettingsView() {
                 Line(f.name, modifier = Modifier.padding(start = 16.dp))
             }
         }
+        item { Heading("Wiedergabe") }
+        item {
+            ListRow({ setLoudness(!Lib.sameLoudness) }) {
+                Column(Modifier.weight(1f).padding(end = 12.dp)) {
+                    Line("Alle Titel gleich laut", 16.sp)
+                    Line("Laute Titel werden leiser. An deinen Dateien ändert sich nichts.", 14.sp, C.dim, lines = 3)
+                }
+                Switch(Lib.sameLoudness, ::setLoudness)
+            }
+        }
         item { Heading("Auf dem Handy") }
         item {
             ListRow({ setAuto(!Lib.autoOffline) }) {
@@ -847,6 +857,12 @@ private fun SettingsView() {
             }
         }
     }
+}
+
+private fun setLoudness(on: Boolean) {
+    Lib.sameLoudness = on
+    Lib.saveSettings()
+    Lib.onLoudness()
 }
 
 private fun setAuto(on: Boolean) {
