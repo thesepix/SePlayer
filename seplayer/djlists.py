@@ -21,6 +21,14 @@ def list_name(want):
     return PREFIX + want.replace("/", " ")
 
 
+def names_of(tags):
+    """Namen der Playlists zu diesen Tags, zum Vergleichen."""
+    return frozenset(list_name(t).casefold() for t in tags)
+
+
+USUAL = names_of([*djtags.ASIDE, *djtags.GROUPS, *(f"{g}/{s}" for g in djtags.GROUPS for s in djtags.SUBS)])
+
+
 def _key(path):
     return os.path.normcase(os.path.normpath(path))
 
@@ -68,6 +76,7 @@ class Remote:
 class DjLists:
     def __init__(self):
         self.wants, self.known, self.server = [], {}, ""
+        self.names = USUAL  # so heißen DJ-Playlists, auch die, die ein anderer Rechner führt
         try:
             with open(self._file(), encoding="utf-8") as fh:
                 data = json.load(fh)
@@ -98,8 +107,9 @@ class DjLists:
             self.server, self.known = server, {}
 
     def owns(self, listed):
-        """Gehört diese Playlist (Antwort des Servers) zum Abgleich?"""
-        return any(listed.get("name") == list_name(w) or (w in self.known and self.known[w].id == listed.get("id"))
+        """Ist das eine DJ-Playlist fürs Handy (Antwort des Servers)? Im SePlayer steht das alles unter „DJ“. Welcher
+        Rechner sie führt, ist egal: Die Auswahl der Tags kennt nur er, die Namen kennen alle."""
+        return (listed.get("name") or "").casefold() in self.names or any(listed.get("name") == list_name(w) or (w in self.known and self.known[w].id == listed.get("id"))
                    for w in list(self.wants))
 
     def want_of(self, listed_id):

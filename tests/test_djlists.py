@@ -129,6 +129,15 @@ class TestDjLists(GonicCase):
         self.assertEqual(self.push(self.pull(), self.a, self.local("Band/fehlt.mp3"))[1], 1)
         self.assertEqual(self.songs(), [self.ids[self.a]])
 
+    def test_lists_of_another_computer(self):
+        lists = djlists.DjLists()
+        lists.wants, lists.known = [], {}
+        for name, want in (("DJ Braindance New", True), ("DJ Breakcore", True), ("DJ Acid", False), ("DJ Set 2024", False),
+                           ("Braindance New", False), (None, False)):
+            self.assertEqual(lists.owns({"id": "x", "name": name}), want, name)
+        lists.names = djlists.USUAL | djlists.names_of(["Acid"])
+        self.assertTrue(lists.owns({"id": "x", "name": "DJ Acid"}))
+
     def test_file_survives_and_belongs_to_one_server(self):
         lists = DjLists()
         lists.use("a")

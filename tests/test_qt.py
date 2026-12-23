@@ -1434,6 +1434,16 @@ class TestDjPhone(QtCase):
         self.wait(lambda: self.win.link.playlists[0].count == 1)
         self.assertEqual(plan.paths, [self.files[2], self.files[0], self.files[1]])
 
+    def test_lists_of_another_computer_stay_out_of_the_playlists(self):
+        taglib.write_dj(self.path("Aaron", "01 - Alpha.wav"), "Eigenes")
+        self.server.lists = {"pl-1": ["DJ Braindance New", ["tr-1"], USER], "pl-2": ["DJ Eigenes", ["tr-1"], USER],
+                             "pl-3": ["Mix", ["tr-1"], USER]}
+        self.open("Aaron")
+        self.win.djsync.lists.wants = []
+        self.win.show_dj()
+        self.wait(lambda: self.win.dj.ready and [p.name for p in self.win.link.playlists] == ["Mix"], msg="bei den Playlists")
+        self.assertEqual(len(self.server.lists), 3)
+
 
 class TestFromPhone(QtCase):
     """Sterne und Genres vom Handy landen in den Dateien."""

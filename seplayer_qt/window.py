@@ -585,6 +585,7 @@ class MainWindow(QMainWindow):
         self.link.stars_missing.connect(self._stars_from_server)
         self.link.refreshed.connect(self._look_at_phone)
         self.dj.changed.connect(lambda _scanned: self.djsync.kick())
+        self.dj.changed.connect(self._know_dj_lists)
         self.library.dj.phone.clicked.connect(self._choose_phone_tags)
         self.link.lists_changed.connect(self._on_lists)
         self._played_here = set()  # Ordner, die seit dem Start hier gespielt wurden
@@ -1589,6 +1590,14 @@ class MainWindow(QMainWindow):
     # ---------- Lieblingsalben und Playlists (Musikserver) ----------
     def _focus_main(self):
         self.pages.currentWidget().take_focus()
+
+    def _know_dj_lists(self, scanned):
+        """Auch Playlists zu eigenen Tags erkennen; die stehen erst fest, wenn die Dateien eingelesen sind."""
+        if not scanned:
+            return
+        self.djsync.lists.names = names = djlists.USUAL | djlists.names_of(self.dj.known())
+        if any(p.name.casefold() in names for p in self.link.playlists):
+            self.link.refresh_lists(now=True)
 
     def _on_lists(self):
         self.lists.set_playlists(self.link.playlists)
