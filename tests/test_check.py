@@ -1,0 +1,121 @@
+"""Prüfregeln, Ampel-Gedächtnis und Cover-Verkleinerung, ohne Fenster."""
+import os
+import shutil
+import sys
+import tempfile
+import unittest
+from unittest import mock
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
+from seplayer import check, marks
+
+DIR = os.path.join("X:" + os.sep, "Label", "[1996] Hello")
+GOOD = {"name": "Cover.jpg", "side": (500, 500), "kb": 60, "md5": "c"}
+
+
+def album(n=3, **over):
+    files = {}
+    for i in range(1, n + 1):
+        f = {"track": str(i), "disc": "", "title": f"Stück {i}", "artist": "Band", "album": "Hello", "year": "1996",
+             "genre": "IDM", "comment": "", "rating": 4, "duration": 100.0 + i, "djtags": "Ambient", "old_comment": "",
+             "cover": "c", **over}
+        files[os.path.join(DIR, f"{i:02d} - Band - Stück {i}.mp3")] = f
+    return files
+
+
+class TestRules(unittest.TestCase):
+    def kinds(self, files, others=(), cover=GOOD):
+        return [f.kind for f in check.findings(DIR, files, {DIR: list(others)}, {DIR: cover})]
+
+    def change(self, i, **over):
+        files = album()
+        files[sorted(files)[i]].update(over)
+        return files
+
+    def test_a_tidy_album_has_no_findings(self):
+        self.assertEqual(self.kinds(album(), ["Cover.jpg"]), [])
+
+    def test_each_rule(self):
+        for files, kind in ((self.change(0, track=""), "nummer"), (self.change(0, track="2"), "nummer"),
+                            (self.change(1, track="A1"), "nummer"), (self.change(1, rating=0), "sterne"),
+                            (self.change(1, djtags=""), "dj"), (self.change(1, year="2011"), "tags"),
+                            (self.change(1, genre="Other"), "tags"), (self.change(1, title=""), "tags"),
+                            (self.change(1, album="Bye"), "tags"), (self.change(1, cover=""), "cover"),
+                            (self.change(1, cover="x"), "cover"),
+                            (self.change(1, comment="Visit https://band.bandcamp.com"), "kommentar")):
+            with self.subTest(kind):
+                self.assertIn(kind, self.kinds(files))
+        self.assertEqual(self.kinds(album(), ["info.nfo"]), ["dateien"])
+
+    def test_gap_in_the_numbers(self):
+        files = album()
+        del files[sorted(files)[1]]
+        self.assertEqual([f.text for f in check.findings(DIR, files, {}, {DIR: GOOD})], ["Nummer 2 fehlt in der Reihe"])
+
+    def test_cover_rules(self):
+        self.assertEqual(check.cover_problem(GOOD), "")
+        self.assertEqual(check.cover_problem({**GOOD, "side": (500, 250)}), "")
+        for bad in (None, {**GOOD, "side": (1400, 1400)}, {**GOOD, "side": None}, {**GOOD, "kb": 300}):
+            self.assertTrue(check.cover_problem(bad))
+
+    def test_names_ignore_characters_windows_forbids(self):
+        f = {"track": "3", "artist": "AC/DC", "title": "Why?"}
+        self.assertTrue(check.name_fits("03 - AC-DC - Why.mp3", f))
+        self.assertFalse(check.name_fits("04 - AC-DC - Why.mp3", f))
+        self.assertFalse(check.name_fits("AC-DC - Why.mp3", f))
+
+    def test_number_in_name(self):
+        for name, number in (("07 - A - B.mp3", 7), ("1. B.mp3", 1), ("1999 - B.mp3", None), ("B.mp3", None), ("00 - B.mp3", None)):
+            self.assertEqual(check.number_in_name(name), number, name)
+
+
+class TestMarks(unittest.TestCase):
+    def setUp(self):
+        self.dir = os.path.realpath(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.dir, True)
+        p = mock.patch.dict(os.environ, {"SEPLAYER_CONFIG_DIR": self.dir})
+        p.start()
+        self.addCleanup(p.stop)
+
+    def make(self, *parts):
+        path = os.path.join(self.dir, *parts)
+        os.makedirs(path)
+        return path
+
+    def test_kept_and_removed(self):
+        a = self.make("A")
+        marks.Marks().set(a, marks.OK)
+        self.assertEqual(marks.Marks().get(a), marks.OK)
+        marks.Marks().set(a, None)
+        self.assertIsNone(marks.Marks().get(a))
+
+    def test_follows_a_renamed_folder_but_not_a_copy(self):
+        a, copy = self.make("A"), self.make("Kopie")
+        m = marks.Marks()
+        m.set(a, marks.OK, "s")
+        self.assertFalse(m.adopt({copy: "s"}))
+        self.assertIsNone(m.get(copy))
+        new = os.path.join(self.dir, "Neu")
+        os.rename(a, new)
+        self.assertTrue(m.adopt({new: "s"}))
+        self.assertEqual((marks.Marks().get(new), marks.Marks().get(a)), (marks.OK, None))
+
+    def test_summary_above(self):
+        a, b = self.make("K", "A"), self.make("K", "B")
+        m = marks.Marks()
+        m.set_albums([a, b])
+        m.set(a, marks.OK)
+        self.assertEqual(m.below(os.path.join(self.dir, "K")), (2, 1, 0))
+        m.set(b, marks.TODO)
+        self.assertEqual(m.below(os.path.join(self.dir, "K")), (2, 1, 1))
+
+    def test_broken_file_is_set_aside(self):
+        with open(os.path.join(self.dir, marks.FILE), "w") as fh:
+            fh.write("{kaputt")
+        marks.Marks().set(self.make("A"), marks.OK)
+        self.assertTrue(os.path.exists(os.path.join(self.dir, marks.FILE + ".defekt")))
+
+
+if __name__ == "__main__":
+    unittest.main()

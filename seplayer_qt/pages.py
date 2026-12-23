@@ -9,6 +9,7 @@ from PySide6.QtWidgets import (QButtonGroup, QFrame, QHBoxLayout, QLabel, QLineE
 from seplayer import tags as taglib
 
 from .albums import AlbumView, cover_files
+from .checkview import CheckBar
 from .collection import ArtistTile, Job
 from .djview import DjHead
 from .home import Section
@@ -171,6 +172,8 @@ class LibraryPage(QWidget):
         rl.addWidget(self.album)
         rl.addWidget(self.dj)
         rl.addWidget(head)
+        self.check = CheckBar()
+        rl.addWidget(self.check)
         rl.addWidget(table, 1)
 
         self.split = QSplitter(Qt.Horizontal)

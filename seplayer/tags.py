@@ -570,6 +570,14 @@ def read_metadata(path):
     return meta
 
 
+def has_title(path):
+    try:
+        tags = getattr(MutagenFile(_open_path(path)), "tags", None)
+        return tags is not None and bool(_read_text(tags, "title").strip())
+    except Exception:
+        return False
+
+
 def _write_id3(tag, fields):
     for key, frame_cls in ID3_FRAME_CLASS.items():
         if key in fields:

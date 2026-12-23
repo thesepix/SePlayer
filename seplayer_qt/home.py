@@ -348,6 +348,7 @@ class NavBar(QWidget):
     library = Signal()
     saved = Signal()
     dj = Signal()
+    check = Signal()
 
     def __init__(self):
         super().__init__()
@@ -360,7 +361,8 @@ class NavBar(QWidget):
                                ("search", "Suche", "In der ganzen Sammlung suchen"),
                                ("library", "Bibliothek", "Alle Ordner"),
                                ("saved", "Gemerkt", "Künstler und Alben mit Herz"),
-                               ("dj", "DJ", "Titel nach DJ-Tags")):
+                               ("dj", "DJ", "Titel nach DJ-Tags"),
+                               ("check", "Prüfen", "Welche Alben noch Arbeit brauchen")):
             b = QPushButton(text)
             b.setObjectName("nav")
             b.setToolTip(tip)

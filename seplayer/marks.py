@@ -1,0 +1,106 @@
+"""Grün/Rot je Albumordner, vom Nutzer gesetzt. Liegt neben den Einstellungen, damit in den Musikordnern nichts
+Fremdes entsteht. Wird ein Ordner umbenannt oder verschoben, findet `adopt` ihn an den Titellängen wieder."""
+import json
+import os
+
+from . import state as statelib
+
+FILE = "folder_marks.json"
+OK, TODO = "ok", "todo"
+
+
+def _key(path):
+    return os.path.normcase(os.path.normpath(path))
+
+
+class Marks:
+    def __init__(self):
+        self._marks, self._below, self._albums = {}, {}, {}
+        try:
+            with open(self._file(), encoding="utf-8") as fh:
+                for m in json.load(fh)["marks"]:
+                    if m["mark"] in (OK, TODO):
+                        self._marks[_key(m["path"])] = {"path": m["path"], "mark": m["mark"], "sign": m.get("sign") or ""}
+        except FileNotFoundError:
+            pass
+        except (OSError, ValueError, KeyError, TypeError, AttributeError):
+            try:  # nicht lesbar: beiseitelegen, statt es beim nächsten Speichern zu überschreiben
+                os.replace(self._file(), self._file() + ".defekt")
+            except OSError:
+                pass
+
+    @staticmethod
+    def _file():
+        return os.path.join(statelib.config_dir(), FILE)
+
+    def _save(self):
+        tmp = self._file() + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as fh:
+            json.dump({"marks": list(self._marks.values())}, fh, ensure_ascii=False, indent=1)
+        os.replace(tmp, self._file())
+
+    def get(self, path):
+        entry = self._marks.get(_key(path))
+        return entry["mark"] if entry else None
+
+    def set(self, path, mark, sign=""):
+        if mark:
+            self._marks[_key(path)] = {"path": os.path.normpath(path), "mark": mark, "sign": sign}
+        else:
+            self._marks.pop(_key(path), None)
+        self._count()
+        self._save()
+
+    def adopt(self, found):
+        """`found`: {Albumordner: Kennzeichen}. Nimmt Markierungen von Ordnern mit, die es unter dem alten Namen nicht
+        mehr gibt, und merkt sich geänderte Kennzeichen. True, wenn sich etwas geändert hat."""
+        changed, moved = False, False
+        lost = {}
+        for path, sign in found.items():
+            entry = self._marks.get(_key(path))
+            if entry:
+                if sign and entry["sign"] != sign:
+                    entry["sign"], changed = sign, True
+                continue
+            if not sign:
+                continue
+            if not lost:
+                lost = {m["sign"]: k for k, m in self._marks.items() if m["sign"]} or {"": None}
+            old = lost.get(sign)
+            if old in self._marks and not os.path.isdir(self._marks[old]["path"]) \
+                    and os.path.isdir(os.path.splitdrive(self._marks[old]["path"])[0] + os.sep):
+                entry = self._marks.pop(old)
+                self._marks[_key(path)] = {**entry, "path": os.path.normpath(path)}
+                changed = moved = True
+        if changed:
+            if moved:
+                self._count()
+            self._save()
+        return moved
+
+    # ---------- Zusammenfassung für die Ordner darüber ----------
+    def set_albums(self, paths):
+        self._albums = {_key(p) for p in paths}
+        self._count()
+
+    def is_album(self, path):
+        return _key(path) in self._albums
+
+    def _count(self):
+        self._below = {}
+        for album in self._albums:
+            mark = self._marks.get(album, {}).get("mark")
+            above = os.path.dirname(album)
+            while True:
+                n = self._below.setdefault(above, [0, 0, 0])
+                n[0] += 1
+                n[1] += mark == OK
+                n[2] += mark == TODO
+                parent = os.path.dirname(above)
+                if parent == above:
+                    break
+                above = parent
+
+    def below(self, path):
+        """(Alben, davon grün, davon rot) in den Ordnern unterhalb."""
+        return tuple(self._below.get(_key(path), (0, 0, 0)))

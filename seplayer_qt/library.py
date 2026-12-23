@@ -9,13 +9,15 @@ import sys
 import time
 import unicodedata
 
-from PySide6.QtCore import (QDir, QEvent, QItemSelectionModel, QModelIndex, QPersistentModelIndex, QPoint, QRectF,
+from PySide6.QtCore import (QDir, QEvent, QItemSelectionModel, QModelIndex, QPersistentModelIndex, QPoint, QPointF, QRectF,
                             QSize, QStorageInfo, Qt, QTimer, Signal)
 from PySide6.QtGui import QPainter, QStandardItem, QStandardItemModel
 from PySide6.QtWidgets import QAbstractItemView, QStyledItemDelegate, QTreeView, QWidget
 
 from . import theme
+from .checkview import draw_mark
 
+MARK_W = 26           # Platz für den Ampelpunkt rechts
 KEY_DELAY_MS = 180   # Pfeiltasten: erst laden, wenn man stehen bleibt
 ALL_DELAY_MS = 700   # „Alle“ lädt rekursiv — nicht beim bloßen Vorbeilaufen
 TYPE_RESET_S = 0.9
@@ -224,12 +226,14 @@ class FolderTree(QTreeView):
     playlist_chosen = Signal(str, bool)  # Playlist-ID, True = abspielen
     focus_list = Signal()
     toggle_play = Signal()
+    mark_clicked = Signal(str)          # Ampelpunkt angeklickt
     leave = Signal(int)                 # -1/+1: mit ↑/↓ über den Rand in den Nachbarbereich
 
     def __init__(self, parent=None):
         super().__init__(parent)
         self.folders = FolderModel(self)
         self.loved = lambda path: False  # ist dieser Ordner ein Lieblingsalbum? setzt das Fenster
+        self.mark_of = lambda path: (None, False, False)  # Farbe, Ring statt Punkt, anklickbar; setzt das Fenster
         self._hover = QModelIndex()
         self._pressed = QPersistentModelIndex()
         self._by_key = False
@@ -537,10 +541,17 @@ class FolderTree(QTreeView):
         left = self.visualRect(idx).x()
         return left - INDENT <= pos.x() < left
 
+    def _mark_hit(self, idx, pos):
+        return idx.data(KIND) == "dir" and pos.x() > self.viewport().width() - MARK_W and self.mark_of(idx.data(PATH))[2]
+
     def mousePressEvent(self, event):
         if event.button() != Qt.LeftButton:
             return  # Rechtsklick öffnet nur das Menü, er lädt keinen Ordner
         idx = self.indexAt(event.position().toPoint())
+        if self._mark_hit(idx, event.position()):  # markiert nur, lädt keinen Ordner
+            self._pressed = QPersistentModelIndex()
+            self.mark_clicked.emit(idx.data(PATH))
+            return
         self._pressed = QPersistentModelIndex(idx)
         if idx.isValid() and self._branch_hit(idx, event.position()):
             if self.isExpanded(idx):
@@ -561,6 +572,8 @@ class FolderTree(QTreeView):
     def mouseDoubleClickEvent(self, event):
         idx = self.indexAt(event.position().toPoint())
         if event.button() != Qt.LeftButton or not idx.isValid() or QPersistentModelIndex(idx) != self._pressed:
+            if event.button() == Qt.LeftButton and self._mark_hit(idx, event.position()):
+                self.mark_clicked.emit(idx.data(PATH))  # schnell zweimal geklickt: zwei Schritte weiter
             return  # nach dem Aufklappen kann unter der Maus schon ein anderer Ordner liegen
         if self._branch_hit(idx, event.position()):
             self.mousePressEvent(event)
@@ -613,6 +626,13 @@ class FolderTree(QTreeView):
         theme.draw_icon(p, {"dir": "folder", "playlist": "playlist"}.get(kind, "all"), QRectF(x + 3, cy - 8, 16, 16), c["dim"])
         p.setPen(theme.color("dim" if kind == "all" and not selected else "fg"))
         text = QRectF(x + 25, row.y(), row.right() - x - 35, row.height())
+        if kind == "dir":
+            mark, ring, clickable = self.mark_of(index.data(PATH))
+            hover = clickable and index == self._hover
+            if mark or hover:
+                draw_mark(p, QPointF(row.right() - MARK_W / 2 - 1, cy), mark, 10, ring)
+                p.setPen(theme.color("fg"))
+                text.setWidth(text.width() - MARK_W + 8)
         loved = kind == "dir" and self.loved(index.data(PATH))
         if loved:
             text.setWidth(text.width() - 18)

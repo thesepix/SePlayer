@@ -1,0 +1,237 @@
+"""Prüft Albumordner im Hintergrund: den offenen sofort, die ganze Sammlung für die Seite „Prüfen“. Gelesene Dateien
+stehen in einer kleinen Datenbank neben den Einstellungen, beim nächsten Mal werden nur geänderte neu gelesen."""
+import json
+import os
+import sqlite3
+import time
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass
+
+from PySide6.QtCore import QObject, QRunnable, QThreadPool, Signal
+
+from seplayer import check
+from seplayer import state as statelib
+
+from .collection import album_folder, is_cd
+from .library import subfolders
+
+DB_FILE = "check_index.sqlite"
+VERSION = 1            # erhöhen, wenn `check.read` anderes liefert
+STALE_AFTER = 900
+CHUNK, THREADS = 200, 4
+
+
+@dataclass
+class Result:
+    path: str
+    findings: list
+    sign: str
+    count: int             # Titel im Album
+    files: dict            # {Pfad: Angaben}
+
+    def errors(self):
+        return [f for f in self.findings if f.kind not in check.HINTS]
+
+
+def _result(folder, files, others):
+    covers = {d: check.read_cover_file(d) for d in {folder, *(os.path.dirname(p) for p in files)}}
+    return Result(folder, check.findings(folder, files, others, covers), check.sign(files), len(files), files)
+
+
+def check_album(folder, known):
+    """Ein Album frisch von der Platte; `known`: {Pfad: ((Zeit, Größe), Angaben)} spart das Lesen."""
+    files, others = {}, {}
+    for d in [folder, *(s for s in subfolders(folder) if is_cd(s))]:
+        try:
+            audio, others[d] = check.list_folder(d)
+        except OSError:
+            continue
+        for path in sorted(audio, key=str.casefold):
+            old = known.get(path)
+            if not old or old[0] != audio[path]:
+                old = known[path] = (audio[path], check.read(path))
+            files[path] = old[1]
+    return _result(folder, files, others)
+
+
+def _connect():
+    db = sqlite3.connect(os.path.join(statelib.config_dir(), DB_FILE), timeout=0.3)
+    if db.execute("PRAGMA user_version").fetchone()[0] != VERSION:
+        with db:
+            db.execute("DROP TABLE IF EXISTS files")
+            db.execute(f"PRAGMA user_version={VERSION}")
+    db.execute("CREATE TABLE IF NOT EXISTS files (path TEXT PRIMARY KEY, mtime INTEGER, size INTEGER, facts TEXT)")
+    return db
+
+
+class _Signals(QObject):
+    progress = Signal(int, int)
+    done = Signal(object)
+
+
+class _Album(QRunnable):
+    def __init__(self, folder, known):
+        super().__init__()
+        self.setAutoDelete(False)
+        self.folder, self.known, self.signals = folder, known, _Signals()
+
+    def run(self):
+        self.signals.done.emit(check_album(self.folder, self.known))
+
+
+class _Scan(QRunnable):
+    def __init__(self, root, known, saved, stored):
+        super().__init__()
+        self.setAutoDelete(False)
+        self.root, self.known, self.cancelled = os.path.normpath(root), known, False
+        self.saved = saved     # {Pfad: (Zeit, Größe)}, wie es in der Datenbank steht
+        self.stored = stored   # Datenbank noch laden?
+        self.signals = _Signals()
+
+    def run(self):
+        results = self._work()
+        if results is not None and not self.cancelled:
+            self.signals.done.emit(results)
+
+    def _folders(self):
+        todo, out = [self.root], {}
+        while todo and not self.cancelled:
+            path = todo.pop()
+            try:
+                audio, others = check.list_folder(path)
+            except OSError:
+                continue
+            out[path] = (audio, others)
+            todo.extend(subfolders(path))
+        return out
+
+    def _work(self):
+        try:
+            db = _connect()
+        except sqlite3.Error:
+            db = None
+        try:
+            if db and self.stored:
+                try:
+                    for p, m, s, f in db.execute("SELECT * FROM files"):
+                        self.saved[p] = (m, s)
+                        self.known.setdefault(p, ((m, s), json.loads(f)))  # gerade Gelesenes ist neuer
+                except (sqlite3.Error, ValueError):
+                    pass
+            folders = self._folders()
+            if self.cancelled:
+                return None
+            stats = {p: st for audio, _o in folders.values() for p, st in audio.items()}
+            if not stats:  # Laufwerk nicht da
+                return {}
+            inside = self.root.rstrip("\\/") + os.sep
+            gone = [p for p in list(self.known) if p.startswith(inside) and p not in stats]
+            for p in gone:
+                self.known.pop(p, None)
+                self.saved.pop(p, None)
+            self._store(db, "DELETE FROM files WHERE path=?", [(p,) for p in gone])
+            self._save(db, [p for p, st in stats.items() if self.known.get(p, (None,))[0] == st != self.saved.get(p)])
+            todo = [p for p, st in stats.items() if p not in self.known or self.known[p][0] != st]
+            with ThreadPoolExecutor(THREADS) as pool:
+                for at in range(0, len(todo), CHUNK):
+                    if self.cancelled:
+                        return None  # das bisher Gelesene steht schon in der Datenbank
+                    part = todo[at:at + CHUNK]
+                    read = list(zip(part, pool.map(check.read, part)))
+                    self.known.update((p, (stats[p], facts)) for p, facts in read)
+                    self._save(db, part)
+                    self.signals.progress.emit(min(at + CHUNK, len(todo)), len(todo))
+            albums = {}
+            for d, (audio, _others) in folders.items():
+                if audio:
+                    albums.setdefault(album_folder(d), []).append(d)
+            out = {}
+            for folder, parts in albums.items():
+                if self.cancelled:
+                    return None
+                files = {p: self.known[p][1] for d in sorted(parts, key=str.casefold)
+                         for p in sorted(folders[d][0], key=str.casefold)}
+                out[folder] = _result(folder, files, {d: folders[d][1] for d in {folder, *parts} if d in folders})
+            return out
+        finally:
+            if db:
+                db.close()
+
+    def _save(self, db, paths):
+        rows = [(p, self.known[p]) for p in paths]
+        self._store(db, "INSERT OR REPLACE INTO files VALUES (?,?,?,?)",
+                    [(p, *st, json.dumps(facts, ensure_ascii=False)) for p, (st, facts) in rows])
+        self.saved.update((p, st) for p, (st, _facts) in rows)
+
+    @staticmethod
+    def _store(db, sql, rows):
+        if not db or not rows:
+            return
+        try:
+            with db:
+                db.executemany(sql, rows)
+        except sqlite3.Error:
+            pass  # nur eine Kopie
+
+
+class CheckIndex(QObject):
+    changed = Signal()              # Ergebnis der ganzen Sammlung ist da
+    progress = Signal(int, int)
+    album = Signal(object)          # Result des angefragten Albums
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.results, self.ready, self.state = {}, False, (0, 0)
+        self._known, self._saved, self._root, self._read_at = {}, {}, None, 0.0
+        self._scan, self._job, self._next = None, None, None
+
+    @property
+    def scanning(self):
+        return self._scan is not None
+
+    def look(self, folder):
+        """Ein Album prüfen; kommt währenddessen eine neue Anfrage, zählt nur die letzte."""
+        if self._job:
+            self._next = folder
+            return
+        self._job = _Album(folder, self._known)
+        self._job.signals.done.connect(self._on_album)
+        QThreadPool.globalInstance().start(self._job)
+
+    def _on_album(self, result):
+        self._job = None
+        if self.ready:
+            if result.count:
+                self.results[result.path] = result
+            else:
+                self.results.pop(result.path, None)
+        self.album.emit(result)
+        if self._next:
+            folder, self._next = self._next, None
+            self.look(folder)
+
+    def refresh(self, root, force=False):
+        if not root or not os.path.isdir(root) or (self._scan and self._root == root):
+            return
+        if self._root == root and self.ready and not force and time.monotonic() - self._read_at < STALE_AFTER:
+            return
+        self.stop()
+        self._root, self.state = root, (0, 0)
+        self._scan = _Scan(root, self._known, self._saved, not self.ready)
+        self._scan.signals.progress.connect(self._on_progress)
+        self._scan.signals.done.connect(self._on_done)
+        QThreadPool.globalInstance().start(self._scan)
+
+    def _on_progress(self, done, total):
+        self.state = (done, total)
+        self.progress.emit(done, total)
+
+    def _on_done(self, results):
+        self._scan, self._read_at, self.ready, self.results = None, time.monotonic(), True, results
+        self.changed.emit()
+
+    def stop(self):
+        if self._scan:
+            self._scan.cancelled = True
+            self._scan = None
+        self._next = None

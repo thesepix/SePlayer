@@ -15,6 +15,11 @@ Eigener Zustand in `state_qt.json`. Beim ersten Start werden Favoriten, Ordner u
   dazu Lieblingskünstler und „Zuletzt hinzugefügt“ (nach Anlegezeit der Ordner, ohne den Ordner für Neues).
 - Ist ein Album im Ordner für Neues fertig bewertet und im Schnitt mindestens 4 Sterne gut, bietet eine Leiste (`DoneBar`)
   das Herz an, je Album einmal pro Programmstart. Verschoben wird nichts, „Ordner zeigen“ öffnet nur den Dateimanager.
+- Prüfen und Ampel (test13): Regeln in `seplayer/check.py` (Nummern, Dateinamen, Tags, Werbung, Sterne, fremde Dateien,
+  Cover.jpg 500×500 bis 100 KB und in jeder Datei eingebettet; fehlende DJ-Tags sind nur ein Hinweis). Leiste über der
+  Titelliste mit „Beheben“, Seite „Prüfen“ für die ganze Sammlung (Zwischenspeicher `check_index.sqlite`). Grün/Rot setzt
+  nur der Nutzer (Punkt im Baum, Strg+G/Strg+R); gespeichert in `folder_marks.json`, umbenannte oder verschobene Ordner
+  werden an den Titellängen wiedererkannt. Cover entstehen in `covermaker.py`, Ersetztes kommt in den Papierkorb.
 - Pfadzeile mit anklickbaren Ebenen, Sterne des laufenden Titels in der Player-Leiste.
 - Wiedergabe über QtMultimedia statt pygame (auch M4A/WMA).
 - Große Ordner laden in Portionen, Konvertieren und Suchen laufen im Hintergrund.

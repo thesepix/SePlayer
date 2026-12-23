@@ -1,0 +1,237 @@
+"""Regeln für einen ordentlichen Albumordner (Nutzerwunsch): durchnummeriert, Dateien heißen „01 - Interpret - Titel“,
+alles bewertet, Tags stimmen, Cover.jpg mit 500×500 liegt dabei und steckt in jeder Datei, sonst liegt nichts herum.
+
+Rechnet nur mit dem, was `read` und `list_folder` gelesen haben; geschrieben wird hier nichts."""
+import hashlib
+import os
+import re
+import unicodedata
+from collections import Counter
+from dataclasses import dataclass, field
+
+from . import djtags
+from . import tags as taglib
+
+COVER_NAME = "Cover.jpg"
+COVER_SIDE = 500
+COVER_MAX_KB = 100
+
+KINDS = {"cover": "Cover", "nummer": "Nummern", "name": "Dateinamen", "tags": "Tags", "kommentar": "Werbung",
+         "sterne": "Sterne", "dateien": "Andere Dateien", "dj": "Ohne DJ-Tag"}
+HINTS = {"dj"}  # nur ein Hinweis, kein Fehler: nicht jede Musik ist fürs Auflegen
+
+_JUNK_GENRE = re.compile(r"^(\(?\d+\)?|other|genre|unknown|misc|none|null|-+|\?+|default|<.*>)$", re.I)
+_ADVERT = re.compile(r"https?://|www\.|\bvisit\b.*\.(com|net|org)|bandcamp\.com|exact audio copy|\bripped\b", re.I)
+_NUMBERED = re.compile(r"^\s*(\d{1,3})(?=\s*[-._\s])")
+_IGNORED = {"desktop.ini", "thumbs.db", ".ds_store"}  # legt das System selbst an
+
+
+@dataclass
+class Finding:
+    kind: str
+    text: str
+    paths: list = field(default_factory=list)
+
+
+def norm(text):
+    text = unicodedata.normalize("NFKD", str(text or "")).casefold()
+    return "".join(c for c in text if c.isalnum())
+
+
+def number_in_name(filename):
+    """Titelnummer am Anfang des Dateinamens, sonst None. Jahreszahlen und „00“ zählen nicht."""
+    m = _NUMBERED.match(filename)
+    return int(m[1]) or None if m else None
+
+
+def read(path):
+    """Alles, was die Regeln über eine Datei wissen müssen."""
+    facts = taglib.read_metadata(path)
+    data = taglib.read_cover(path)
+    keep = ("track", "disc", "title", "artist", "album", "year", "genre", "comment", "rating", "duration",
+            "djtags", "old_comment")
+    out = {k: facts[k] for k in keep}
+    if facts["title"] == os.path.splitext(facts["filename"])[0] and not taglib.has_title(path):
+        out["title"] = ""  # war nur der Ersatz aus dem Dateinamen
+    out["cover"] = hashlib.md5(data).hexdigest() if data else ""
+    return out
+
+
+def list_folder(path):
+    """(Audiodateien als {Pfad: (Zeit, Größe)}, andere Dateien)"""
+    audio, others = {}, []
+    with os.scandir(path) as it:
+        for e in it:
+            if e.is_file():
+                if taglib.is_audio_file(e.name):
+                    st = e.stat()
+                    audio[e.path] = (st.st_mtime_ns, st.st_size)
+                elif e.name.casefold() not in _IGNORED:
+                    others.append(e.name)
+    return audio, others
+
+
+def jpeg_size(data):
+    """(Breite, Höhe) aus dem Kopf eines JPEG, None bei allem anderen."""
+    if data[:2] != b"\xff\xd8":
+        return None
+    at = 2
+    while at + 9 < len(data):
+        if data[at] != 0xFF:
+            return None
+        mark = data[at + 1]
+        if mark == 0xFF:
+            at += 1
+        elif 0xC0 <= mark <= 0xCF and mark not in (0xC4, 0xC8, 0xCC):
+            return int.from_bytes(data[at + 7:at + 9], "big"), int.from_bytes(data[at + 5:at + 7], "big")
+        else:
+            at += 2 + int.from_bytes(data[at + 2:at + 4], "big")
+    return None
+
+
+def read_cover_file(folder):
+    """Cover.jpg des Ordners: {name, side, kb, md5}; None, wenn keines da ist."""
+    try:
+        name = next((n for n in os.listdir(folder) if n.casefold() == COVER_NAME.casefold()), None)
+        if name is None:
+            return None
+        with open(os.path.join(folder, name), "rb") as fh:
+            data = fh.read()
+    except OSError:
+        return None
+    return {"name": name, "side": jpeg_size(data), "kb": -(-len(data) // 1024), "md5": hashlib.md5(data).hexdigest()}
+
+
+def cover_problem(cover):
+    """Was an der Cover.jpg nicht passt, sonst "". Querformate (Klappcover) dürfen flacher sein als 500."""
+    if cover is None:
+        return f"{COVER_NAME} fehlt"
+    if not cover["side"]:
+        return f"{COVER_NAME} ist kein JPEG"
+    if max(cover["side"]) != COVER_SIDE:
+        return f"{COVER_NAME} hat {cover['side'][0]}×{cover['side'][1]} statt {COVER_SIDE}×{COVER_SIDE}"
+    if cover["kb"] > COVER_MAX_KB:
+        return f"{COVER_NAME} ist mit {cover['kb']} KB zu groß"
+    return ""
+
+
+def _several(n, one, many):
+    return one if n == 1 else many.format(n)
+
+
+def _numbers(files):
+    out, missing, odd, groups = [], [], [], {}
+    for path, f in files.items():
+        text = str(f["track"]).split("/")[0].strip()
+        if not text:
+            missing.append(path)
+        elif not text.isdecimal() or not int(text):
+            odd.append(path)
+        else:
+            groups.setdefault((os.path.dirname(path), str(f["disc"])), []).append((int(text), path))
+    if missing:
+        out.append(Finding("nummer", _several(len(missing), "1 Titel ohne Nummer", "{} Titel ohne Nummer"), missing))
+    if odd:
+        out.append(Finding("nummer", _several(len(odd), "1 Nummer ist keine Zahl", "{} Nummern sind keine Zahl"), odd))
+    double, gaps = [], []
+    for entries in groups.values():
+        count = Counter(n for n, _p in entries)
+        double += [p for n, p in entries if count[n] > 1]
+        if not missing and not odd and len(files) > 1:
+            gaps += sorted(set(range(1, max(count) + 1)) - set(count))
+    if double:
+        out.append(Finding("nummer", "Nummern doppelt vergeben", double))
+    if gaps:
+        shown = ", ".join(map(str, gaps[:6])) + (" …" if len(gaps) > 6 else "")
+        out.append(Finding("nummer", f"Nummer {shown} fehlt in der Reihe" if len(gaps) == 1
+                           else f"Nummern {shown} fehlen in der Reihe"))
+    return out
+
+
+def name_fits(path, f):
+    """„01 - Interpret - Titel“, und es steht dasselbe drin wie in den Tags. Zeichen, die in Dateinamen nicht
+    gehen, zählen nicht."""
+    name = os.path.splitext(os.path.basename(path))[0]
+    m = re.match(r"^(\d{2,3}) - (.+)$", name)
+    if not m:
+        return False
+    text = str(f["track"]).split("/")[0].strip()
+    if text.isdecimal() and int(text) != int(m[1]):
+        return False
+    rest = norm(m[2])
+    return norm(f["artist"]) in rest and norm(f["title"]) in rest and " - " in m[2]
+
+
+def _tags(folder, files):
+    out = []
+    for key, what in (("title", "Titelnamen"), ("artist", "Interpret"), ("album", "Album"), ("year", "Jahr")):
+        bad = [p for p, f in files.items() if not str(f[key]).strip()]
+        if bad:
+            out.append(Finding("tags", f"{len(bad)} ohne {what}", bad))
+    names = Counter(f["album"].strip() for f in files.values() if f["album"].strip())
+    if len({norm(n) or n for n in names}) > 1:
+        usual = norm(names.most_common(1)[0][0])
+        out.append(Finding("tags", f"{len(names)} verschiedene Albumnamen",
+                           [p for p, f in files.items() if f["album"].strip() and norm(f["album"]) != usual]))
+    m = re.match(r"^\[(\d{4})\]", os.path.basename(folder))
+    if m and m[1] != "0000":  # [0000] = Jahr unbekannt
+        bad = [p for p, f in files.items() if f["year"] and f["year"] != m[1]]
+        if bad:
+            out.append(Finding("tags", f"Jahr {files[bad[0]]['year']} statt {m[1]}", bad))
+    junk = [p for p, f in files.items() if _JUNK_GENRE.match(f["genre"].strip())]
+    if junk:
+        out.append(Finding("tags", f"Genre „{files[junk[0]]['genre'].strip()}“ sagt nichts", junk))
+    space = [p for p, f in files.items() if any(f[k] != f[k].strip() or "  " in f[k] for k in ("title", "artist", "album"))]
+    if space:
+        out.append(Finding("tags", "überflüssige Leerzeichen", space))
+    return out
+
+
+def is_advert(comment):
+    return bool(_ADVERT.search(comment or ""))
+
+
+def findings(folder, files, others, covers):
+    """`files`: {Pfad: read(Pfad)} des ganzen Albums, `others`: {Ordner: [Namen]}, `covers`: {Ordner: Cover.jpg};
+    bei CD1/CD2 genügt eine Cover.jpg im Albumordner."""
+    out = []
+    if not files:
+        return out
+    parts = sorted({os.path.dirname(p) for p in files})
+    whole = covers.get(folder)
+    problems = list(dict.fromkeys(filter(None, (cover_problem(covers.get(p) or whole) for p in parts))))
+    out += [Finding("cover", text) for text in problems]
+    good = {p: c for p in parts for c in [covers.get(p) or whole] if c}
+    empty = [p for p, f in files.items() if not f["cover"]]
+    other = [p for p, f in files.items() if f["cover"] and os.path.dirname(p) in good
+             and f["cover"] != good[os.path.dirname(p)]["md5"]]
+    if empty:
+        out.append(Finding("cover", _several(len(empty), "1 Datei ohne Cover", "{} Dateien ohne Cover"), empty))
+    if other and not problems:
+        out.append(Finding("cover", _several(len(other), "1 Datei mit anderem Cover", "{} Dateien mit anderem Cover"), other))
+    out += _numbers(files)
+    wrong = [p for p, f in files.items() if not name_fits(p, f)]
+    if wrong:
+        out.append(Finding("name", _several(len(wrong), "1 Dateiname passt nicht", "{} Dateinamen passen nicht"), wrong))
+    out += _tags(folder, files)
+    advert = [p for p, f in files.items() if is_advert(f["comment"])]
+    if advert:
+        out.append(Finding("kommentar", _several(len(advert), "Werbung in 1 Kommentar", "Werbung in {} Kommentaren"), advert))
+    unrated = [p for p, f in files.items() if not f["rating"]]
+    if unrated:
+        out.append(Finding("sterne", f"{len(unrated)} ohne Sterne", unrated))
+    extra = sorted({n for d in {*parts, folder} for n in others.get(d, ()) if n.casefold() != COVER_NAME.casefold()},
+                   key=str.casefold)
+    if extra:
+        shown = ", ".join(extra[:3]) + (f" und {len(extra) - 3} weitere" if len(extra) > 3 else "")
+        out.append(Finding("dateien", f"liegt noch herum: {shown}"))
+    plain = [p for p, f in files.items() if not djtags.effective(f["djtags"], f["old_comment"])]
+    if plain:
+        out.append(Finding("dj", f"{len(plain)} ohne DJ-Tag", plain))
+    return out
+
+
+def sign(files):
+    """Woran ein Album nach Umbenennen, Verschieben und Taggen wiederzuerkennen ist: an den Längen seiner Titel."""
+    lengths = sorted(f"{f['duration']:.1f}" for f in files.values() if f["duration"])
+    return hashlib.md5(" ".join(lengths).encode()).hexdigest() if lengths else ""

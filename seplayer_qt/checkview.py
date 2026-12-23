@@ -1,0 +1,373 @@
+"""Oberfläche der Prüfung: Leiste über der Titelliste (Ampel, Fehler, Beheben) und die Seite „Prüfen“."""
+import html
+import os
+from collections import Counter
+
+from PySide6.QtCore import QAbstractListModel, QModelIndex, QRectF, QSize, Qt, Signal
+from PySide6.QtGui import QFont, QPainter
+from PySide6.QtWidgets import (QAbstractButton, QFrame, QHBoxLayout, QLabel, QListView, QMenu, QPushButton, QSizePolicy,
+                               QStyledItemDelegate, QVBoxLayout, QWidget)
+
+from seplayer import check
+from seplayer.marks import OK, TODO
+
+from . import theme
+from .djview import _chip
+
+NEXT = {None: OK, OK: TODO, TODO: None}  # Reihenfolge beim Anklicken des Punkts
+
+
+def draw_mark(p, center, mark, size=10, hollow=False):
+    """Voller Punkt = selbst markiert, Ring = Zusammenfassung der Ordner darunter oder Platz zum Anklicken."""
+    box = QRectF(center.x() - size / 2, center.y() - size / 2, size, size)
+    col = theme.color({OK: "good", TODO: "bad"}.get(mark, "dim"))
+    if hollow or not mark:
+        pen = p.pen()
+        pen.setColor(col)
+        pen.setWidthF(1.7)
+        p.setPen(pen)
+        p.setBrush(Qt.NoBrush)
+        p.drawEllipse(box.adjusted(1, 1, -1, -1))
+    else:
+        p.setPen(Qt.NoPen)
+        p.setBrush(col)
+        p.drawEllipse(box)
+
+
+class MarkButton(QAbstractButton):
+    def __init__(self, mark, text, tip):
+        super().__init__()
+        self.mark = mark
+        self.setText(text)
+        self.setToolTip(tip)
+        self.setCheckable(True)
+        self.setFocusPolicy(Qt.NoFocus)
+        self.setCursor(Qt.PointingHandCursor)
+        self.setAttribute(Qt.WA_Hover)
+        self.setFixedHeight(26)
+
+    def sizeHint(self):
+        return QSize(self.fontMetrics().horizontalAdvance(self.text()) + 40, 26)
+
+    def paintEvent(self, _event):
+        p = QPainter(self)
+        p.setRenderHint(QPainter.Antialiasing)
+        r = QRectF(self.rect()).adjusted(0.5, 0.5, -0.5, -0.5)
+        col = theme.color("good" if self.mark == OK else "bad")
+        if self.isChecked() or self.underMouse():
+            back = theme.color("good" if self.mark == OK else "bad")
+            back.setAlpha(70 if self.isChecked() else 28)
+            p.setPen(Qt.NoPen)
+            p.setBrush(back)
+            p.drawRoundedRect(r, 13, 13)
+        p.setPen(col if self.isChecked() else theme.color("line"))
+        p.setBrush(Qt.NoBrush)
+        p.drawRoundedRect(r, 13, 13)
+        draw_mark(p, QRectF(8, 0, 12, self.height()).center(), self.mark, 10)
+        p.setPen(theme.color("fg" if self.isChecked() else "dim"))
+        p.drawText(self.rect().adjusted(26, 0, -10, 0), Qt.AlignVCenter | Qt.AlignLeft, self.text())
+
+
+class CheckBar(QFrame):
+    marked = Signal(object)        # OK, TODO oder None
+    pick = Signal(list)            # Fehler angeklickt: diese Titel in der Liste markieren
+    cover = Signal()
+    numbers = Signal()
+    names = Signal()
+    adverts = Signal()
+
+    def __init__(self):
+        super().__init__()
+        self.setObjectName("checkbar")
+        self.result = None
+        self.good = MarkButton(OK, "Fertig", "Ordner grün markieren (Strg+G)")
+        self.bad = MarkButton(TODO, "Offen", "Ordner rot markieren (Strg+R)")
+        self.good.clicked.connect(lambda on: self.marked.emit(OK if on else None))
+        self.bad.clicked.connect(lambda on: self.marked.emit(TODO if on else None))
+        self.text = QLabel()
+        self.text.setWordWrap(True)
+        self.text.setTextFormat(Qt.RichText)
+        self.text.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
+        self.text.linkActivated.connect(lambda n: self.pick.emit(self.result.findings[int(n)].paths))
+        self.fix = QPushButton("Beheben")
+        self.fix.setObjectName("small")
+        self.fix.setFocusPolicy(Qt.NoFocus)
+        self.fix.setMenu(QMenu(self.fix))
+        lay = QHBoxLayout(self)
+        lay.setContentsMargins(12, 6, 10, 6)
+        lay.setSpacing(8)
+        lay.addWidget(self.good, 0, Qt.AlignTop)
+        lay.addWidget(self.bad, 0, Qt.AlignTop)
+        lay.addSpacing(6)
+        lay.addWidget(self.text, 1)
+        lay.addWidget(self.fix, 0, Qt.AlignTop)
+        self.hide()
+
+    def show_mark(self, mark):
+        self.good.setChecked(mark == OK)
+        self.bad.setChecked(mark == TODO)
+
+    def show_result(self, result):
+        self.result = result
+        menu = self.fix.menu()
+        menu.clear()
+        if result is None:
+            self.text.setText(f"<span style='color:{theme.colors['dim']}'>Wird geprüft …</span>")
+            self.fix.hide()
+            return
+        parts = []
+        for n, f in enumerate(result.findings):
+            col = theme.colors["dim" if f.kind in check.HINTS else "warn"]
+            text = html.escape(f.text).replace(" ", "&nbsp;")
+            parts.append(f"<a href='{n}' style='color:{col}'>{text}</a>" if f.paths else f"<span style='color:{col}'>{text}</span>")
+        if not result.errors():
+            parts.insert(0, f"<span style='color:{theme.colors['good']}'>Keine Fehler gefunden</span>")
+        self.text.setText(" &nbsp;·&nbsp; ".join(parts))
+        kinds = {f.kind for f in result.findings}
+        menu.addAction("Cover machen …", self.cover)
+        if from_names(result):
+            menu.addAction("Titelnummern aus den Dateinamen übernehmen …", self.numbers)
+        if "name" in kinds:
+            menu.addAction("Dateien nach den Tags umbenennen …", self.names)
+        if "kommentar" in kinds:
+            menu.addAction("Werbung aus den Kommentaren löschen …", self.adverts)
+        self.fix.show()
+
+
+def from_names(result):
+    """{Pfad: Nummer} für Titel ohne Nummer, deren Dateiname mit einer beginnt. Nur wenn sie im selben Ordner noch
+    niemand hat."""
+    used, out = set(), {}
+    for path, f in result.files.items():
+        text = str(f["track"]).split("/")[0].strip()
+        if text.isdecimal():
+            used.add((os.path.dirname(path), int(text)))
+    for path, f in result.files.items():
+        number = None if str(f["track"]).strip() else check.number_in_name(os.path.basename(path))
+        if number and (os.path.dirname(path), number) not in used:
+            used.add((os.path.dirname(path), number))
+            out[path] = number
+    return out
+
+
+# ---------- Seite „Prüfen“ ----------
+
+RESULT = Qt.UserRole + 1
+
+
+class _Rows(QAbstractListModel):
+    def __init__(self, parent):
+        super().__init__(parent)
+        self.rows = []
+
+    def rowCount(self, parent=QModelIndex()):
+        return 0 if parent.isValid() else len(self.rows)
+
+    def data(self, index, role=Qt.DisplayRole):
+        if not index.isValid():
+            return None
+        r = self.rows[index.row()]
+        if role == RESULT:
+            return r
+        if role in (Qt.DisplayRole, Qt.AccessibleTextRole):
+            return os.path.basename(r.path)
+        if role == Qt.ToolTipRole:
+            return "\n".join([r.path, "", *(f.text for f in r.findings)])
+        return None
+
+    def show(self, rows):
+        self.beginResetModel()
+        self.rows = rows
+        self.endResetModel()
+
+
+class _RowDelegate(QStyledItemDelegate):
+    def sizeHint(self, option, index):
+        return QSize(100, 48)
+
+    def paint(self, p, option, index):
+        view, r = self.parent(), index.data(RESULT)
+        box = QRectF(option.rect)
+        p.save()
+        p.setRenderHint(QPainter.Antialiasing)
+        selected = view.selectionModel().isSelected(index)
+        if selected or view.hover == index.row():
+            p.setPen(Qt.NoPen)
+            p.setBrush(theme.color("sel" if selected else "hover"))
+            p.drawRoundedRect(box.adjusted(6, 1, -6, -1), 5, 5)
+        draw_mark(p, QRectF(box.x() + 14, box.y(), 14, box.height()).center(), view.mark_of(r.path), 11)
+        x, w = box.x() + 40, box.width() - 56
+        fm = p.fontMetrics()
+        bold = QFont(p.font())
+        bold.setBold(True)
+        p.setFont(bold)
+        name = p.fontMetrics().elidedText(os.path.basename(r.path), Qt.ElideRight, int(w * 0.62))
+        p.setPen(theme.color("fg"))
+        p.drawText(QRectF(x, box.y() + 5, w, 19), Qt.AlignVCenter, name)
+        used = p.fontMetrics().horizontalAdvance(name) + 12
+        p.setFont(option.font)
+        p.setPen(theme.color("sel_dim" if selected else "dim"))
+        above = os.path.relpath(os.path.dirname(r.path), view.root) if view.root else os.path.dirname(r.path)
+        if above != ".":
+            p.drawText(QRectF(x + used, box.y() + 5, w - used, 19), Qt.AlignVCenter,
+                       fm.elidedText(above, Qt.ElideMiddle, int(w - used)))
+        errors = r.errors() if view.kind != "dj" else r.findings
+        p.setPen(theme.color("warn" if errors else "good"))
+        text = "  ·  ".join(f.text for f in errors) or "Keine Fehler gefunden"
+        p.drawText(QRectF(x, box.y() + 24, w, 19), Qt.AlignVCenter, fm.elidedText(text, Qt.ElideRight, int(w)))
+        p.restore()
+
+
+class _List(QListView):
+    opened = Signal(str)
+    mark = Signal(str)
+
+    def __init__(self):
+        super().__init__()
+        self.hover, self.root, self.kind, self.mark_of = -1, "", "", lambda path: None
+        self.setObjectName("checklist")
+        self.setModel(_Rows(self))
+        self.setItemDelegate(_RowDelegate(self))
+        self.setUniformItemSizes(True)
+        self.setFrameShape(QListView.NoFrame)
+        self.setMouseTracking(True)
+        self.setVerticalScrollMode(QListView.ScrollPerPixel)
+        self.setAccessibleName("Geprüfte Alben")
+
+    def mouseMoveEvent(self, event):
+        row = self.indexAt(event.position().toPoint()).row()
+        if row != self.hover:
+            self.hover = row
+            self.viewport().update()
+        super().mouseMoveEvent(event)
+
+    def leaveEvent(self, event):
+        self.hover = -1
+        self.viewport().update()
+        super().leaveEvent(event)
+
+    def mouseReleaseEvent(self, event):
+        super().mouseReleaseEvent(event)
+        index = self.indexAt(event.position().toPoint())
+        if event.button() == Qt.LeftButton and index.isValid():
+            path = index.data(RESULT).path
+            (self.mark if event.position().x() < 36 else self.opened).emit(path)
+
+    def keyPressEvent(self, event):
+        if event.key() in (Qt.Key_Return, Qt.Key_Enter) and self.currentIndex().isValid():
+            self.opened.emit(self.currentIndex().data(RESULT).path)
+        else:
+            super().keyPressEvent(event)
+
+
+class CheckPage(QWidget):
+    again = Signal()
+
+    def __init__(self):
+        super().__init__()
+        self.setObjectName("page")
+        self.kind, self.state = "", "open"
+        self._results, self.mark_of = {}, lambda path: None
+        title = QLabel("Prüfen")
+        title.setObjectName("pagetitle")
+        self.status = QLabel()
+        self.status.setObjectName("hint")
+        self.redo = QPushButton("Neu prüfen")
+        self.redo.setObjectName("homelink")
+        self.redo.setCursor(Qt.PointingHandCursor)
+        self.redo.clicked.connect(self.again)
+        top = QHBoxLayout()
+        top.addWidget(title)
+        top.addSpacing(12)
+        self.states = {}
+        for key, text, tip in (("open", "Noch nicht fertig", "Alles, was nicht grün ist"), (TODO, "Rot", "Von dir rot markiert"),
+                               (OK, "Grün", "Von dir grün markiert"),
+                               ("broken", "Grün mit Fehlern", "Grün markiert, aber die Prüfung findet etwas"), ("all", "Alle", "")):
+            chip = self.states[key] = _chip(text, lambda _=False, k=key: self._choose(state=k))
+            chip.setToolTip(tip)
+            top.addWidget(chip)
+        top.addStretch(1)
+        top.addWidget(self.status)
+        top.addSpacing(8)
+        top.addWidget(self.redo)
+        kinds = QHBoxLayout()
+        kinds.setSpacing(2)
+        self.kinds = {}
+        for key, text in (("", "Alle Fehler"), *check.KINDS.items()):
+            chip = self.kinds[key] = _chip(text, lambda _=False, k=key: self._choose(kind=k))
+            chip.setProperty("tight", True)
+            kinds.addWidget(chip)
+        kinds.addStretch(1)
+        head = QFrame()
+        head.setObjectName("pagehead")
+        hl = QVBoxLayout(head)
+        hl.setContentsMargins(18, 14, 18, 6)
+        hl.setSpacing(6)
+        hl.addLayout(top)
+        hl.addLayout(kinds)
+        self.list = _List()
+        self.empty = QLabel()
+        self.empty.setObjectName("hint")
+        self.empty.setAlignment(Qt.AlignCenter)
+        self.empty.setWordWrap(True)
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(0, 0, 0, 0)
+        lay.setSpacing(0)
+        lay.addWidget(head)
+        lay.addWidget(self.list, 1)
+        lay.addWidget(self.empty, 1)
+        self._choose()
+
+    def _choose(self, kind=None, state=None):
+        self.kind = self.kind if kind is None else kind
+        self.state = self.state if state is None else state
+        self.fill()
+
+    def set_results(self, results, root):
+        self._results, self.list.root = results, root or ""
+        self.fill()
+
+    def set_status(self, text, empty=""):
+        self.status.setText(text)
+        self._empty = empty
+        self._show_empty()
+
+    _empty = ""
+
+    def _show_empty(self):
+        none = not self.list.model().rowCount()
+        self.list.setVisible(not none)
+        self.empty.setVisible(none)
+        self.empty.setText(self._empty or "Hier ist nichts offen.")
+
+    def _in_state(self, r):
+        mark = self.mark_of(r.path)
+        return {"open": mark != OK, "all": True, "broken": mark == OK and bool(r.errors())}.get(self.state, mark == self.state)
+
+    def fill(self):
+        self.list.mark_of, self.list.kind = self.mark_of, self.kind
+        shown = [r for r in self._results.values() if self._in_state(r)]
+        count = Counter(k for r in shown for k in {f.kind for f in r.findings})
+        count[""] = sum(bool(r.errors()) for r in shown)
+        for key, chip in self.kinds.items():
+            name = check.KINDS.get(key, "Alle Fehler")
+            chip.setText(f"{name} {count[key]:,}".replace(",", ".") if self._results else name)
+            chip.setChecked(key == self.kind)
+        for key, chip in self.states.items():
+            chip.setChecked(key == self.state)
+        if self.kind:
+            shown = [r for r in shown if any(f.kind == self.kind for f in r.findings)]
+        elif self.state == "open":
+            shown = [r for r in shown if r.errors()]
+        current, scroll = self.list.currentIndex(), self.list.verticalScrollBar().value()
+        path = current.data(RESULT).path if current.isValid() else None
+        rows = sorted(shown, key=lambda r: r.path.casefold())
+        self.list.model().show(rows)
+        row = next((n for n, r in enumerate(rows) if r.path == path), -1)
+        if row >= 0:
+            self.list.setCurrentIndex(self.list.model().index(row, 0))
+        self.list.verticalScrollBar().setValue(scroll)
+        self._show_empty()
+
+    def take_focus(self):
+        self.list.setFocus()

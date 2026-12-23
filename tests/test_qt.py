@@ -22,7 +22,7 @@ try:
     from PySide6.QtGui import QDragEnterEvent, QDropEvent
     from PySide6.QtTest import QTest
     from PySide6.QtWidgets import QApplication, QMessageBox
-    from seplayer_qt import albums, dialogs, djsync, djview, mixpanel, models, watch, window
+    from seplayer_qt import albums, covermaker, dialogs, djsync, djview, mixpanel, models, watch, window
     from seplayer_qt.library import PATH
     from seplayer_qt.models import COLUMN_IDS, RATING_COL, TITLE_COL
     from seplayer_qt.stars import STAR_GAP, STAR_SIZE, stars_rect
@@ -34,7 +34,7 @@ except ImportError:
 
 from fake_gonic import PASSWORD, USER, FakeGonic
 
-from seplayer import djlists, djtags, fileops, gonic
+from seplayer import check, djlists, djtags, fileops, gonic
 from seplayer import state as statelib
 from seplayer import tags as taglib
 
@@ -2185,6 +2185,160 @@ class TestGonic(QtCase):
         self.assertFalse(again.changed())
         self.assertEqual(again.problem(), "")
         self.assertEqual(again.password.text(), "")
+
+
+class TestCheck(QtCase):
+    """Prüfleiste, Ampel im Baum, Cover.jpg und die Seite „Prüfen“."""
+
+    def setUp(self):
+        super().setUp()
+        self.album = self.path("Music", "Album1")
+        p = mock.patch.object(QMessageBox, "question", return_value=QMessageBox.Yes)
+        self.question = p.start()
+        self.addCleanup(p.stop)
+
+    def bar(self):
+        return self.win.library.check
+
+    def checked(self):
+        bar = self.bar()
+        self.wait(lambda: bar.isVisible() and bar.result and self.win.checks._job is None
+                  and not self.win._check_timer.isActive(), msg="beim Prüfen")
+        return [f.kind for f in bar.result.findings]
+
+    def image(self, name, w=1400, h=1400):
+        from PySide6.QtGui import QColor, QImage
+        image = QImage(w, h, QImage.Format_RGB32)
+        image.fill(QColor("teal"))
+        path = os.path.join(self.album, name)
+        self.assertTrue(image.save(path))
+        return path
+
+    def test_bar_shows_findings_and_selects_tracks(self):
+        taglib.write_rating(os.path.join(self.album, "02 - Beta.wav"), 4)
+        self.open("Music", "Album1")
+        self.assertIn("sterne", self.checked())
+        n = next(i for i, f in enumerate(self.bar().result.findings) if f.kind == "sterne")
+        self.bar().text.linkActivated.emit(str(n))
+        self.assertEqual([t["filename"] for t in self.win.selected_tracks()], ["01 - Alpha.wav"])
+
+    def test_bar_follows_edits(self):
+        self.open("Music", "Album1")
+        self.checked()
+        for t in self.win.model.tracks:
+            self.win.model.write_fields(t, {"album": "Hallo"})
+        self.wait(lambda: not any("ohne Album" in f.text for f in self.bar().result.findings), msg="nach dem Ändern")
+
+    def test_click_on_the_dot_marks_without_loading(self):
+        self.open("Aaron")
+        self.tree.select_path(self.path("Music"))
+        self.go("Music", "Album1")
+        self.checked()
+        self.win.marks.set_albums([self.album, self.path("Music", "Album2")])
+        index = self.tree.currentIndex().siblingAtRow(self.tree.currentIndex().row() + 1)
+        path = index.data(PATH)
+        dot = QPoint(self.tree.viewport().width() - 10, self.tree.visualRect(index).center().y())
+        seen = []
+        for _ in range(3):
+            QTest.mouseClick(self.tree.viewport(), Qt.LeftButton, Qt.NoModifier, dot)
+            self.settle(300)
+            seen.append(self.win.marks.get(path))
+        self.assertEqual(seen, ["ok", "todo", None])
+        self.assertEqual(self.win._folder, self.album)
+
+    def test_shortcut_marks_the_open_album(self):
+        self.open("Music", "Album1")
+        self.checked()
+        self.win._mark_shown("ok")
+        self.assertTrue(self.bar().good.isChecked())
+        self.assertEqual(self.win.marks.get(self.album), "ok")
+        self.win._mark_shown("ok")
+        self.assertIsNone(self.win.marks.get(self.album))
+
+    def test_numbers_from_file_names(self):
+        path = os.path.join(self.album, "02 - Beta.wav")
+        taglib.write_metadata(path, {"track": ""})
+        self.open("Music", "Album1")
+        self.assertIn("nummer", self.checked())
+        self.bar().numbers.emit()
+        self.assertEqual(taglib.read_metadata(path)["track"], "2")
+        self.question.assert_called_once()
+
+    def test_cover_is_made_embedded_and_old_one_trashed(self):
+        self.image("Cover.jpg", 300, 300)
+        self.image("front.png")
+        self.open("Music", "Album1")
+        self.assertIn("cover", self.checked())
+        trashed = []
+
+        def trash(path):
+            trashed.append(os.path.basename(path))
+            os.remove(path)
+            return True
+
+        def run(dialog):
+            self.assertEqual(dialog.list.count(), 2)
+            dialog.make()
+            return dialog.result()
+
+        with mock.patch.object(covermaker.CoverDialog, "exec", run), \
+                mock.patch.object(covermaker.QFile, "moveToTrash", side_effect=trash):
+            self.bar().cover.emit()
+        self.assertEqual(trashed, ["Cover.jpg"])
+        cover = check.read_cover_file(self.album)
+        self.assertEqual((cover["name"], cover["side"], check.cover_problem(cover)), ("Cover.jpg", (500, 500), ""))
+        with open(os.path.join(self.album, "Cover.jpg"), "rb") as fh:
+            self.assertEqual(taglib.read_cover(os.path.join(self.album, "01 - Alpha.wav")), fh.read())
+        self.settle(400)
+        self.assertNotIn("cover", self.checked())
+        self.assertFalse([n for n in os.listdir(self.album) if n.endswith(".neu")])
+
+    def test_shrink_keeps_wide_covers_and_size_limit(self):
+        import random
+        from PySide6.QtGui import QImage
+        noise = QImage(random.Random(1).randbytes(700 * 700 * 4), 700, 700, QImage.Format_RGB32)
+        self.assertEqual(check.jpeg_size(covermaker.shrink(noise)), (500, 500))
+        wide = covermaker.shrink(noise.scaled(1000, 500))
+        self.assertEqual(check.jpeg_size(wide), (500, 250))
+
+    def test_page_lists_albums_and_opens_them(self):
+        self.open("Aaron")
+        with mock.patch.object(self.win, "_check_root", return_value=self.base):
+            self.win.nav.buttons["check"].click()
+            self.wait(lambda: self.win.checks.ready, msg="beim Durchsehen")
+        page = self.win.check
+        self.assertEqual(page.list.model().rowCount(), 4)
+        self.win._mark(self.album, "ok")
+        self.assertEqual(page.list.model().rowCount(), 3)
+        page.states["broken"].click()
+        self.assertEqual([r.path for r in page.list.model().rows], [self.album])
+        page.list.opened.emit(self.album)
+        self.loaded()
+        self.assertEqual(self.win._folder, self.album)
+        self.win.go_back()
+        self.assertIs(self.win.pages.currentWidget(), page)
+
+    def test_second_scan_reads_nothing_again(self):
+        self.open("Aaron")
+        self.win.checks.refresh(self.base)
+        self.wait(lambda: self.win.checks.ready)
+        from seplayer_qt.checkindex import CheckIndex
+        other = CheckIndex()
+        other.look(self.album)
+        self.wait(lambda: other._job is None)
+        with mock.patch.object(check, "read") as read:
+            other.refresh(self.base)
+            self.wait(lambda: other.ready)
+            read.assert_not_called()
+        self.assertEqual(len(other.results), 4)
+
+    def test_bar_can_be_switched_off(self):
+        self.open("Music", "Album1")
+        self.checked()
+        self.win.act_check.trigger()
+        self.assertFalse(self.bar().isVisible())
+        self.win.act_check.trigger()
+        self.checked()
 
 
 if __name__ == "__main__":

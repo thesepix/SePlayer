@@ -16,13 +16,16 @@ from PySide6.QtWidgets import (QApplication, QFileDialog, QFrame, QHBoxLayout, Q
                                QMainWindow, QMenu, QMessageBox, QPushButton, QSplitter, QStackedWidget,
                                QSystemTrayIcon, QVBoxLayout, QWidget)
 
-from seplayer import djlists, djtags, gonic, mixplan
+from seplayer import djlists, djtags, gonic, marks, mixplan
 from seplayer import state as statelib
 from seplayer import tags as taglib
 from seplayer.util import title_from_filename
 
 from . import TEST_EDITION, __version__, theme
+from .checkindex import CheckIndex
+from .checkview import NEXT, CheckPage, from_names
 from .collection import ArtistTile, Collection, Job, album_folder, cd_folders
+from .covermaker import CoverDialog
 from .dialogs import ConvertDialog, OrganizeDialog, PreferencesDialog, PropertiesDialog
 from .djindex import DjIndex
 from .djview import CommentsDialog
@@ -246,6 +249,7 @@ class MainWindow(QMainWindow):
         rl.addWidget(self.collect)
         self.collection = Collection(self)
         self.dj = DjIndex(self)
+        self.marks, self.checks, self.check = marks.Marks(), CheckIndex(self), CheckPage()
         self.plans = mixplan.Plans()
         self.mix = MixPanel(self.plans)
         self._mix_loader = None
@@ -254,7 +258,7 @@ class MainWindow(QMainWindow):
         self.saved, self.artist, self.results, self.home = SavedPage(), ArtistPage(), SearchPage(), HomePage()
         self.albums = self.saved.views["albums"]
         self.pages = QStackedWidget()
-        for page in (self.library, self.saved, self.artist, self.results, self.home):
+        for page in (self.library, self.saved, self.artist, self.results, self.home, self.check):
             self.pages.addWidget(page)
         rl.addWidget(self.pages, 1)
         rl.addWidget(self.foot)
@@ -367,6 +371,8 @@ class MainWindow(QMainWindow):
         self.act_mini.setCheckable(True)
         self.act_dark = add("Dunkles Design", self._toggle_theme, None, view)
         self.act_dark.setCheckable(True)
+        self.act_check = add("Prüfung über der Titelliste", self._toggle_check_bar, None, view)
+        self.act_check.setCheckable(True)
         self.columns_menu = view.addMenu("Spalten")
         self.columns_menu.aboutToShow.connect(lambda: self._fill_columns_menu(self.columns_menu))
         loop = m.addMenu("Wiederholen")
@@ -393,6 +399,7 @@ class MainWindow(QMainWindow):
         self.act_side.setChecked(not self.left.isHidden())
         self.act_mini.setChecked(self._mini_restore is not None)
         self.act_dark.setChecked(self.dark)
+        self.act_check.setChecked(self.state.get("check_bar", True))
         for a in self.loop_group.actions():
             a.setChecked(a.data() == self.player.loop_mode)
 
@@ -463,6 +470,26 @@ class MainWindow(QMainWindow):
         self.model.on_dj = lambda track: self.dj.set(
             track["path"], track.get("djtags") or "", track.get("old_comment") or "")
         self.nav.dj.connect(lambda: self.show_dj())
+        self.nav.check.connect(self.show_check)
+        self.tree.mark_of = self._tree_mark
+        self.tree.mark_clicked.connect(lambda path: self._mark(path, NEXT[self.marks.get(path)]))
+        self.check.mark_of = self.marks.get
+        self.check.list.opened.connect(self._open_checked)
+        self.check.list.mark.connect(lambda path: self._mark(path, NEXT[self.marks.get(path)]))
+        self.check.again.connect(lambda: self._refresh_checks(force=True))
+        self.checks.album.connect(self._on_album_checked)
+        self.checks.changed.connect(self._on_checked)
+        self.checks.progress.connect(lambda *_: self._check_status())
+        self._check_timer = QTimer(self, singleShot=True, interval=300)
+        self._check_timer.timeout.connect(self._look_at_album)
+        self.model.track_edited.connect(lambda _track: self._check_timer.start())
+        bar = self.library.check
+        bar.marked.connect(lambda mark: self._mark(self._check_target(), mark))
+        bar.pick.connect(self._select_paths)
+        bar.cover.connect(self._make_cover)
+        bar.numbers.connect(self._numbers_from_names)
+        bar.names.connect(self._names_from_tags)
+        bar.adverts.connect(self._clear_adverts)
         self.library.dj.chosen.connect(self.show_dj)
         self.library.dj.comments.clicked.connect(self._show_old_comments)
         self.library.dj.plan.clicked.connect(self._show_mix)
@@ -559,6 +586,8 @@ class MainWindow(QMainWindow):
         for n in range(6):
             shortcut(f"Ctrl+{n}", lambda n=n: self.rate_selection(n))
         shortcut("Alt+Left", self.go_back)
+        shortcut("Ctrl+G", lambda: self._mark_shown(marks.OK))
+        shortcut("Ctrl+R", lambda: self._mark_shown(marks.TODO))
         leave = QShortcut(QKeySequence(Qt.Key_Escape), self.find, self._leave_find)
         leave.setContext(Qt.WidgetShortcut)
         enter = QShortcut(QKeySequence(Qt.Key_Down), self.find, self._enter_results)
@@ -603,6 +632,168 @@ class MainWindow(QMainWindow):
             self.home.card.set_offer(title, display_name(folder), where, folder)
         self.home.card.setVisible(offer is not None)
         self.offer_bar.setVisible(offer is not None and not self._home_shown())
+
+    # ---------- Prüfen und Ampel ----------
+    def _check_target(self):
+        """Das Album, zu dem der offene Ordner gehört; bei CD1/CD2 der Ordner darüber."""
+        if not self._folder or self._playlist or self._dj or (self._recursive and not self._album):
+            return None
+        return album_folder(os.path.normpath(self._folder))
+
+    def _show_check_bar(self):
+        bar, target = self.library.check, self._check_target()
+        wanted = target is not None and not self._album and self.state.get("check_bar", True)
+        if not wanted:
+            bar.hide()
+        elif not (bar.result and same_path(bar.result.path, target)):
+            bar.show_result(None)
+            bar.show_mark(self.marks.get(target))
+
+    def _look_at_album(self):
+        target = self._check_target()
+        if self._loader or not target:
+            return
+        self._show_check_bar()
+        if self.state.get("check_bar", True) and not self._album:
+            self.library.check.setVisible(self.model.rowCount() > 0)
+        self.checks.look(target)
+
+    def _on_album_checked(self, result):
+        bar, target = self.library.check, self._check_target()
+        if self.marks.adopt({result.path: result.sign}):
+            self._marks_changed()
+        if target and same_path(target, result.path) and not self._loader:
+            bar.show_result(result)
+            bar.show_mark(self.marks.get(target))
+            bar.setVisible(bool(result.count) and not self._album and self.state.get("check_bar", True))
+
+    def _toggle_check_bar(self):
+        self.state["check_bar"] = not self.state.get("check_bar", True)
+        self._show_check_bar()
+        self._look_at_album()
+
+    def _tree_mark(self, path):
+        """Für den Baum: (Farbe, Ring statt Punkt, anklickbar)."""
+        mark, album = self.marks.get(path), self.marks.is_album(path)
+        if mark:
+            return mark, False, True
+        total, good, bad = self.marks.below(path)
+        return (marks.TODO if bad else marks.OK if total and good == total else None), True, album
+
+    def _mark(self, path, mark):
+        if not path:
+            return
+        path = os.path.normpath(path)
+        result = self.library.check.result
+        if not (result and same_path(result.path, path)):
+            result = self.checks.results.get(path)
+        self.marks.set(path, mark, result.sign if result else "")
+        if not result:
+            self.checks.look(path)  # Kennzeichen nachtragen, damit die Farbe ein Verschieben übersteht
+        self._marks_changed()
+        self.message(f"„{display_name(path)}“ ist " + {marks.OK: "grün: fertig", marks.TODO: "rot: noch offen"}.get(
+            mark, "nicht mehr markiert"))
+
+    def _marks_changed(self):
+        target = self._check_target()
+        if target:
+            self.library.check.show_mark(self.marks.get(target))
+        self.tree.viewport().update()
+        self.check.fill()
+
+    def _mark_shown(self, mark):
+        page, path = self.pages.currentWidget(), None
+        if page is self.check:
+            index = self.check.list.currentIndex()
+            path = self.check.list.model().rows[index.row()].path if index.isValid() else None
+        elif page is self.library and self.model.rowCount():
+            path = self._check_target()
+        if path:
+            self._mark(path, None if self.marks.get(path) == mark else mark)
+
+    def _select_paths(self, paths):
+        self.table.select_paths(paths, paths[0] if paths else None, 0)
+        self.table.take_focus()
+
+    def _track_of(self, path):
+        return next((t for t in self.model.tracks if t["path"] == path), None) or taglib.read_metadata(path)
+
+    def _ask_changes(self, title, question, lines):
+        if len(lines) > 14:
+            lines = lines[:14] + [f"… und {len(lines) - 14} weitere"]
+        return QMessageBox.question(self, title, question + "\n\n" + "\n".join(lines)) == QMessageBox.Yes
+
+    def _numbers_from_names(self):
+        plan = from_names(self.library.check.result)
+        if self._ask_changes("Titelnummern", f"{len(plan)} Titelnummern in die Dateien schreiben?",
+                             [f"{n}  ←  {os.path.basename(p)}" for p, n in plan.items()]):
+            done = sum(self.model.write_fields(self._track_of(p), {"track": str(n)}) for p, n in plan.items())
+            self.message(f"{done} Titelnummern geschrieben")
+
+    def _names_from_tags(self):
+        result = self.library.check.result
+        wrong = next((f.paths for f in result.findings if f.kind == "name"), [])
+        paths = [p for p in wrong if str(result.files[p]["track"]).strip() and result.files[p]["artist"].strip()
+                 and result.files[p]["title"].strip()]
+        if len(paths) < len(wrong):
+            QMessageBox.information(self, "Umbenennen", f"Bei {len(wrong) - len(paths)} Dateien fehlen Nummer, Interpret oder "
+                                    "Titel in den Tags. Sie behalten vorerst ihren Namen.")
+        if paths:
+            self._open_organize([self._track_of(p) for p in paths])
+
+    def _clear_adverts(self):
+        result = self.library.check.result
+        paths = next((f.paths for f in result.findings if f.kind == "kommentar"), [])
+        if self._ask_changes("Kommentare", f"Bei {len(paths)} Titeln den Kommentar leeren?",
+                             list(dict.fromkeys(" ".join(result.files[p]["comment"].split())[:90] for p in paths))):
+            done = sum(self.model.write_fields(self._track_of(p), {"comment": ""}) for p in paths)
+            self.message(f"{done} Kommentare geleert")
+
+    def _make_cover(self):
+        result = self.library.check.result
+        dialog = CoverDialog(self, result.path, list(result.files), self.player.release_file)
+        if dialog.exec():
+            for path in result.files:
+                self.watch.note(path)
+            for view in self._tile_views():
+                view.covers.pop(result.path, None)
+            self._cover_changed()
+            self.message("Cover.jpg ist fertig" + (" und in den Dateien" if dialog.embed.isChecked() and not dialog.failed else ""))
+        self._look_at_album()
+
+    def show_check(self):
+        self.pages.setCurrentWidget(self.check)
+        self._refresh_checks()
+        self.check.fill()
+        self._update_view()
+
+    def _check_root(self):
+        return gonic.load_config().get("music_dir") or next(iter(self.favorites), None)
+
+    def _refresh_checks(self, force=False):
+        self.checks.refresh(self._check_root(), force)
+        self._check_status()
+
+    def _check_status(self):
+        done, total = self.checks.state
+        number = lambda n: f"{n:,}".replace(",", ".")
+        if self.checks.scanning:
+            text = f"Liest {number(done)} von {number(total)} Dateien …" if total else "Sieht die Ordner durch …"
+            self.check.set_status(text, "" if self.checks.ready else "Beim ersten Mal wird jede Datei einmal gelesen. Das dauert "
+                                  "ein paar Minuten, du kannst inzwischen weiterhören. Danach geht es schnell.")
+        elif not self._check_root():
+            self.check.set_status("", "Trage zuerst in den Einstellungen beim Musikserver deinen Musikordner ein.")
+        else:
+            self.check.set_status(f"{number(len(self.checks.results))} Alben geprüft" if self.checks.ready else "")
+
+    def _on_checked(self):
+        if self.marks.adopt({r.path: r.sign for r in self.checks.results.values()}):
+            self._marks_changed()
+        self.check.set_results(self.checks.results, self._check_root())
+        self._check_status()
+
+    def _open_checked(self, path):
+        self.goto_folder(path if scan_folder(path) else next(iter(cd_folders(path)), path))
 
     # ---------- Neues fertig bewertet ----------
     def _on_rated(self, track):
@@ -977,6 +1168,7 @@ class MainWindow(QMainWindow):
         self.tree.forget_pending()
         self.lists.forget_pending()
         self.watch.pause()
+        self._show_check_bar()
         self._then = then
         self._fresh = True  # die alte Liste bleibt stehen, bis die ersten neuen Titel da sind
         self._progress = "Lade …"
@@ -1015,6 +1207,7 @@ class MainWindow(QMainWindow):
             self.player.extend_queue(self._visible_tracks())
         self._update_view()
         self.watch.watch([] if self._playlist or self._dj else loader.paths, loader.recursive, loader.dirs)
+        self._look_at_album()
         then, self._then = self._then, None
         if then:  # leerer Ordner
             then([])
@@ -1321,6 +1514,8 @@ class MainWindow(QMainWindow):
             f for f in [self.state.get("last_folder")] if f], force)
 
     def _on_collection(self):
+        self.marks.set_albums(a.path for _n, _p, a in self.collection.index.albums)
+        self.tree.viewport().update()
         self.home.set_collection([a.path for _n, _p, a in self.collection.index.albums], self.collection.index.newest)
         if self.pages.currentWidget() is self.artist:
             self.show_artist(self.artist.path)
@@ -1368,6 +1563,8 @@ class MainWindow(QMainWindow):
         page = self.pages.currentWidget()
         if page is self.home:
             return ("home",)
+        if page is self.check:
+            return ("check",)
         if page is self.saved:
             return "saved", self.saved.tab
         if page is self.artist:
@@ -1397,6 +1594,8 @@ class MainWindow(QMainWindow):
         kind, *rest = self._here
         if kind == "home":
             self.show_home()
+        elif kind == "check":
+            self.show_check()
         elif kind == "saved":
             self.saved.show_tab(rest[0])
             self.show_saved()
@@ -1765,6 +1964,7 @@ class MainWindow(QMainWindow):
         if self._cover_path in fresh:
             self._cover_changed()
         self._update_view()
+        self._check_timer.start()
 
     def _on_nav_selection(self, view, other):
         """Nur EIN Bereich der Seitenleiste zeigt eine Markierung."""
@@ -1825,6 +2025,8 @@ class MainWindow(QMainWindow):
             view.forget_covers()
         if page is self.home:
             self._refresh_home()
+        if page is self.check:
+            self._refresh_checks(force=True)
         self.link.refresh_lists(now=True)
 
     def _reload(self):
@@ -1859,6 +2061,11 @@ class MainWindow(QMainWindow):
                    ("Alle Titel darunter zeigen", lambda: self.show_folder(path, True)),
                    ("Nicht mehr merken" if loved else "Merken (Herz)", lambda: self.toggle_heart(path)),
                    ("Im Dateimanager öffnen", lambda: reveal(path))]
+        if self.marks.is_album(path) or self.marks.get(path):
+            now = self.marks.get(path)
+            entries += [(text, lambda to=to: self._mark(path, None if now == to else to)) for to, text in (
+                (marks.OK, "Grün wegnehmen" if now == marks.OK else "Grün markieren: fertig"),
+                (marks.TODO, "Rot wegnehmen" if now == marks.TODO else "Rot markieren: noch offen"))]
         if self.link.sync:
             entries.append(("Zu Playlist hinzufügen", None))
         self._fill_sorted(m, entries, lambda: scan_folder(path, True))
@@ -1978,8 +2185,8 @@ class MainWindow(QMainWindow):
             PropertiesDialog(self, tracks, self.player.release_file, self.model.refresh_track,
                              self._cover_changed, self.model.on_rated).exec()
 
-    def _open_organize(self):
-        tracks = self.selected_tracks()
+    def _open_organize(self, tracks=None):
+        tracks = tracks or self.selected_tracks()
         if tracks:
             dialog = OrganizeDialog(self, tracks, self.player.release_file, self._reload)
             before = [(t, t["path"]) for t in tracks]
@@ -2087,7 +2294,7 @@ class MainWindow(QMainWindow):
     def _update_nav(self):
         """Welcher Eintrag links leuchtet. Albumseiten und Playlists gehören zu keinem, außer das Album läuft gerade."""
         page = self.pages.currentWidget()
-        key = {self.home: "start", self.results: "search", self.saved: "saved"}.get(page)
+        key = {self.home: "start", self.results: "search", self.saved: "saved", self.check: "check"}.get(page)
         if page is self.library:
             key = "dj" if self._dj else None if self._playlist else "library"
             if self._album:
@@ -2101,7 +2308,7 @@ class MainWindow(QMainWindow):
         page = self.pages.currentWidget()
         if page is not self.library:
             return [(self.artist.name.text() if page is self.artist else
-                     {self.home: "Start", self.saved: "Gemerkt", self.results: "Suche"}[page], "")]
+                     {self.home: "Start", self.saved: "Gemerkt", self.results: "Suche", self.check: "Prüfen"}[page], "")]
         if self._playlist:
             return [(f"Playlist: {self._playlist.name}", "")]
         if self._dj:
@@ -2127,6 +2334,9 @@ class MainWindow(QMainWindow):
             self.foot.setText("Klick auf ein Cover öffnet das Album, der Knopf darauf spielt es sofort")
             return
         page = self.pages.currentWidget()
+        if page is self.check:
+            self.foot.setText("Klick öffnet den Ordner, Klick auf den Punkt links macht ihn grün, rot oder wieder leer")
+            return
         if page is not self.library:
             view = self.saved.views[self.saved.tab] if page is self.saved else self.artist.view if page is self.artist else None
             what = {"artists": "Künstler", "folders": "Ordner"}.get(self.saved.tab, "Alben") if page is self.saved else "Alben"
@@ -2320,7 +2530,7 @@ class MainWindow(QMainWindow):
                 ("F2", "angeklicktes Feld in der Liste bearbeiten (auch per Rechtsklick, oder anklicken "
                  "und die Maus kurz stillhalten)"), (f"{ctrl} + F", "offene Liste filtern"),
                 (f"{ctrl} + Umschalt + F", "in der ganzen Sammlung suchen"), (f"{ctrl} + D", "offenen Ordner oder Künstler merken (Herz)"),
-                (f"{ctrl} + L", "zum Album des laufenden Titels"), ("Alt + ←", "zurück"), ("Buchstaben", "zum passenden Ordner/Titel springen"),
+                (f"{ctrl} + L", "zum Album des laufenden Titels"), ("Alt + ←", "zurück"), (f"{ctrl} + G / {ctrl} + R", "Ordner grün (fertig) oder rot (offen) markieren, nochmal: Markierung weg"), ("Buchstaben", "zum passenden Ordner/Titel springen"),
                 (f"{ctrl} + P", "Titel für eine Playlist sammeln, nochmal: markierte hinzufügen/herausnehmen"),
                 (f"{ctrl} + B / {ctrl} + M", "Seitenleiste / Mini-Player"), ("F5", "neu einlesen")]
         QMessageBox.about(self, "Tastenkürzel", "<table cellpadding=4>" + "".join(
@@ -2414,6 +2624,7 @@ class MainWindow(QMainWindow):
         self.library.album.stop()
         self.collection.stop()
         self.dj.stop()
+        self.checks.stop()
         for view in self._tile_views():
             view.stop()
         self._album_want = None
