@@ -429,12 +429,17 @@ def read_rating(path):
     """Bewertung 0-5 nach RATING_SPEC.md: erstes Feld mit Wert > 0 in Lese-Priorität
     (ID3: POPM WMP9 > traktor > no@email > MusicBee > leere E-Mail > übrige > TXXX:RATING MM;
     Vorbis: RATING > RATING WMP > FMPS_RATING; M4A: 0)."""
+    return read_rating_or_none(path) or 0
+
+
+def read_rating_or_none(path):
+    """Wie `read_rating`; None, wenn die Datei nicht lesbar ist (das ist nicht dasselbe wie 0 Sterne)."""
     try:
         audio = MutagenFile(_open_path(path))
     except Exception:
-        return 0
+        return None
     if audio is None:
-        return 0
+        return None
     for _label, _raw, stars in _rating_candidates(audio):
         if stars > 0:
             return stars

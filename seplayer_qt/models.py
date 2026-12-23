@@ -173,11 +173,13 @@ class TrackModel(QAbstractTableModel):
         """spielende Datei kurz freigeben (Windows-Dateisperre)"""
         return self.write_guard(track["path"]) if self.write_guard else contextlib.nullcontext()
 
-    def write_rating(self, track, stars):
+    def write_rating(self, track, stars, confirm=True):
+        """`confirm=False`: Die Sterne sind unbekannt alt, das heutige Datum kommt nicht dazu."""
         with self._guard(track):
-            ok = taglib.write_rating(track["path"], stars)
+            ok = taglib.write_rating(track["path"], stars, confirm=confirm)
         if ok:
-            track["rating"], track["rated"] = stars, date.today().isoformat() if stars else ""
+            rated = date.today().isoformat() if confirm else track.get("rated") or ""
+            track["rating"], track["rated"] = stars, rated if stars else ""
             self.refresh_track(track)
             if self.on_rated:
                 self.on_rated(track)

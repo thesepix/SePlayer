@@ -33,8 +33,9 @@ except ImportError:
     HAVE_QT = False
 
 from fake_gonic import PASSWORD, USER, FakeGonic
+from test_traktor import make_nml
 
-from seplayer import check, djlists, djtags, fileops, gonic, marks
+from seplayer import check, djlists, djtags, fileops, gonic, marks, traktor
 from seplayer import state as statelib
 from seplayer import tags as taglib
 
@@ -1462,7 +1463,7 @@ class TestFromPhone(QtCase):
     def test_failed_file_is_tried_again(self):
         self.server.lists = {"pl-1": ["Handy Sterne 5", ["tr-1", "tr-2"], USER]}
         write = taglib.write_rating
-        with mock.patch.object(models.taglib, "write_rating", lambda p, s: p != self.files[0] and write(p, s)):
+        with mock.patch.object(models.taglib, "write_rating", lambda p, s, **k: p != self.files[0] and write(p, s, **k)):
             self.open("Aaron")
             self.wait(lambda: self.server.lists["pl-1"][1] == ["tr-1"], msg="beim Abholen")
         self.wait(lambda: not self.win.inbox.running)
@@ -1495,6 +1496,190 @@ class TestFromPhone(QtCase):
             self.win._own_genre(self.win.model.tracks[1:2])
         self.assertEqual(self.meta(1, "genre"), "Footwork")
         self.assertEqual(self.win.state["own_genres"], ["Techno, Schranz", "Footwork"])
+
+
+class TestTraktor(QtCase):
+    """Sterne-Abgleich mit einer erfundenen Traktor-Sammlung."""
+
+    def setUp(self):
+        super().setUp()
+        self.files = [self.path("Aaron", n + ".wav") for n in ("01 - Alpha", "02 - Beta")]
+        self.nml = os.path.join(self.base, "collection.nml")
+        self.opened = False
+        running = mock.patch.object(traktor, "is_running", side_effect=lambda: self.opened)
+        running.start()
+        self.addCleanup(running.stop)
+        self.asked = []
+        ask = mock.patch.object(QMessageBox, "question", side_effect=lambda *a, **k: self.asked.append(a[2]) or QMessageBox.Yes)
+        self.question = ask.start()
+        self.addCleanup(ask.stop)
+
+    def collection(self, *rankings):
+        make_nml(self.nml, list(zip(self.files, rankings, strict=True)))
+
+    def rankings(self):
+        return [e.ranking for e in traktor.Collection(self.nml).entries]
+
+    def stars(self):
+        return [taglib.read_rating(f) for f in self.files]
+
+    def begin(self, *rankings):
+        """Eingeschaltet und einmal abgeglichen."""
+        self.collection(*rankings)
+        self.open("Aaron", **statelib.DEFAULT_STATE, traktor={"on": True, "nml": self.nml})
+        self.sync = self.win.traktor
+        self.sync.start()
+        self.done()
+        self.asked.clear()
+
+    def done(self):
+        self.wait(lambda: not self.sync.busy, msg="beim Abgleichen")
+
+    def look(self):
+        self.sync._tick()
+        self.sync._tick()
+        self.done()
+
+    def test_off_by_default_and_first_run_from_the_settings(self):
+        taglib.write_rating(self.files[0], 4)
+        self.collection(None, 153)
+        self.open("Aaron")
+        self.sync = self.win.traktor
+        self.assertFalse(self.sync.on or self.sync._look.isActive())
+        self.question.side_effect = lambda *a, **k: self.asked.append(a[2]) or QMessageBox.No
+
+        def fill(dialog):
+            t = dialog.traktor
+            self.assertFalse(t.enabled.isChecked() or t.now.isEnabled())
+            t.enabled.setChecked(True)
+            self.assertEqual(t.nml.text(), self.nml)
+            t.nml.setText("")
+            dialog._save()
+            self.assertIn("collection.nml", t.result.text())
+            t.nml.setText(self.nml)
+            dialog._save()
+            return dialog.result()
+        with mock.patch.object(dialogs.PreferencesDialog, "exec", fill), \
+                mock.patch.object(traktor, "find_collection", return_value=self.nml):
+            self.win._open_preferences()
+        self.done()
+        self.assertIn("1× Sterne aus Traktor in die Datei", self.asked[0])
+        self.assertEqual((self.stars(), self.rankings()), ([4, 0], [None, 153]))  # abgelehnt: nichts geändert
+        self.look()
+        self.assertEqual(len(self.asked), 1)  # von selbst fängt der erste Lauf nie an
+        self.question.side_effect = lambda *a, **k: QMessageBox.Yes
+        self.sync.start()
+        self.done()
+        self.assertEqual((self.stars(), self.rankings()), ([4, 3], [204, 153]))
+        self.assertEqual([t["rating"] for t in self.win.model.tracks], [4, 3])
+        self.assertEqual(taglib.read_metadata(self.files[1])["rated"], "")  # unbekannt alt
+        self.assertTrue(self.win.state["traktor"]["on"])
+
+    def test_after_traktor_was_closed(self):
+        self.begin(None, 153)
+        self.opened = True
+        self.collection(255, 153)
+        self.look()
+        self.assertEqual(self.stars(), [0, 3])
+        self.opened = False
+        self.sync._tick()
+        self.assertFalse(self.sync.busy)  # erst wenn die Sammlung zur Ruhe gekommen ist
+        self.look()
+        self.assertEqual((self.stars(), self.asked), ([5, 3], []))
+        self.assertNotEqual(taglib.read_metadata(self.files[0])["rated"], "")  # gerade vergeben
+        self.assertFalse(self.sync._due)
+        self.look()
+        self.assertFalse(self.sync.busy)
+
+    def test_after_rating_here(self):
+        self.begin(153, 153)
+        self.sync._due = None
+        self.win._rate_row(0, 5)
+        self.look()
+        self.assertEqual(self.rankings(), [153, 153])  # noch gebündelt
+        self.sync._due = 0
+        self.opened = True
+        self.look()
+        self.assertEqual(self.rankings(), [153, 153])
+        self.opened = False
+        self.look()
+        self.assertEqual(self.rankings(), [255, 153])
+
+    def test_opened_while_comparing(self):
+        self.begin(153, 153)
+        self.collection(153, 255)
+        plan = traktor.plan
+        with mock.patch.object(traktor, "plan", side_effect=lambda *a: (plan(*a), setattr(self, "opened", True))[0]):
+            self.sync.start()
+            self.done()
+        self.assertEqual(self.stars(), [3, 3])
+        self.assertIn("Neuer Versuch später", self.sync.status)
+
+    def test_conflict_is_reported_and_settled_on_click(self):
+        self.begin(153, 153)
+        self.win._rate_row(0, 1)
+        self.collection(255, 153)
+        self.look()
+        self.assertEqual((self.stars(), self.rankings()), ([1, 3], [255, 153]))
+        self.assertIn("1 auf beiden Seiten verschieden", self.win.foot.text())
+        self.win.traktor.settle = lambda plan: traktor.settle(plan, True)
+        self.sync.start()
+        self.done()
+        self.assertEqual((self.stars(), self.rankings()), ([1, 3], [51, 153]))
+
+    def test_many_removed_stars_need_a_yes(self):
+        self.begin(153, 153)
+        self.collection(0, 0)
+        with mock.patch.object(traktor, "MANY_REMOVED", 1):
+            self.look()
+            self.assertEqual((self.stars(), self.asked), ([3, 3], []))
+            self.assertIn("würden die Sterne verschwinden", self.win.foot.text())
+            self.sync.start()
+            self.done()
+        self.assertEqual((self.stars(), len(self.asked)), ([0, 0], 1))
+
+    def test_file_that_cannot_be_written_and_playing_file(self):
+        self.begin(153, 153)
+        self.collection(255, 255)
+        self.win.play_row(1)
+        write = taglib.write_rating
+        with mock.patch.object(models.taglib, "write_rating", lambda p, s, **k: p != self.files[0] and write(p, s, **k)):
+            self.look()
+        self.assertEqual(self.stars(), [3, 5])
+        self.assertIn("1 Dateien ließen sich nicht ändern", self.sync.status + self.win.foot.text())
+        self.assertEqual(self.win.player.current["rating"], 5)
+        self.sync.start()
+        self.done()
+        self.assertEqual(self.stars(), [5, 5])
+
+    def test_stars_go_to_the_server_and_into_the_round(self):
+        self.begin(153, 153)
+        entry = mock.Mock(done="", old=3)
+        entry._replace = lambda **k: k
+        self.collection(255, 153)
+        with mock.patch.object(self.win.link, "rate") as rate, mock.patch.object(self.win.round, "set") as put, \
+                mock.patch.object(self.win.round.round, "get", return_value=entry), \
+                mock.patch.object(self.win, "_in_round", return_value={}):
+            self.look()
+            self.assertEqual([c.args[0]["rating"] for c in rate.call_args_list], [5])
+            self.assertTrue(put.call_args.args[0][self.files[0]]["done"])  # gerade in Traktor neu bewertet
+            put.reset_mock()
+            self.win._from_traktor(self.files[1], 4, False)
+            put.assert_not_called()  # unbekannt alt: die Runde bleibt offen
+
+    def test_cancel_and_close(self):
+        self.begin(153, 153)
+        with mock.patch.object(traktor, "plan", side_effect=lambda nml, cancelled, progress: self.stop_waiting(cancelled)):
+            self.sync.start()
+            self.assertTrue(self.sync.busy)
+            self.sync.cancel()
+            self.assertFalse(self.sync.busy)
+        self.assertIn("abgebrochen", self.sync.status)
+
+    @staticmethod
+    def stop_waiting(cancelled):
+        while not cancelled():
+            time.sleep(0.005)
 
 
 class TestRound(TestFromPhone):

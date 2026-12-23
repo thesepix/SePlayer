@@ -17,7 +17,7 @@ from PySide6.QtWidgets import (QApplication, QFileDialog, QFrame, QHBoxLayout, Q
                                QMainWindow, QMenu, QMessageBox, QPushButton, QSplitter, QStackedWidget,
                                QSystemTrayIcon, QVBoxLayout, QWidget, QWidgetAction)
 
-from seplayer import djlists, djtags, genres, gonic, inbox, marks, mixplan, rounds
+from seplayer import djlists, djtags, genres, gonic, inbox, marks, mixplan, rounds, traktor
 from seplayer import state as statelib
 from seplayer import tags as taglib
 from seplayer.util import title_from_filename
@@ -42,6 +42,7 @@ from .pages import ArtistPage, LibraryPage, SavedPage, SearchPage, folder_tile
 from .player import Player
 from .stars import StarBar
 from .tracklist import TrackTable
+from .traktorsync import TraktorSync
 from .trayicon import show_in_taskbar
 from .watch import FolderWatch
 from .widgets import CheckMenu, CollectBar, CoverView, DoneBar, IconButton, NowLabel, OfferBar, Slider, TopBar
@@ -577,6 +578,9 @@ class MainWindow(QMainWindow):
         self.inbox.new_folder = lambda: self.state.get("new_folder")
         self.inbox.note.connect(lambda text: self.message(text, 10000))
         self.link.refreshed.connect(self.inbox.kick)
+        self.traktor = TraktorSync(self)
+        self.traktor.write, self.traktor.ask, self.traktor.settle = self._from_traktor, self._ask_traktor, self._settle_traktor
+        self.traktor.note.connect(lambda text, running: self.message(text, 60000 if running else 15000))
         self.link.stars_missing.connect(self._stars_from_server)
         self.link.refreshed.connect(self._look_at_phone)
         self.dj.changed.connect(lambda _scanned: self.djsync.kick())
@@ -649,6 +653,7 @@ class MainWindow(QMainWindow):
         self.djsync.configure(self.link.sync)
         self.inbox.configure(self.link.sync)
         self.round.configure(self.link.sync)
+        self._configure_traktor()
         self._refresh_collection()
         if self.state.get("start_home", True):
             self.show_home()  # der letzte Ordner lädt dahinter, „Bibliothek“ führt zu ihm zurück
@@ -924,6 +929,7 @@ class MainWindow(QMainWindow):
         if not self._rate_round(track):
             return  # die alten Sterne sind wieder da und damit schon gemeldet
         self.link.rate(track)
+        self.traktor.rated()
         new, folder = self.state.get("new_folder"), album_folder(os.path.dirname(track["path"]))
         if new and self.link.sync and os.path.normcase(folder).startswith(os.path.normcase(os.path.normpath(new)) + os.sep):
             self._rated.add(folder)
@@ -1377,6 +1383,48 @@ class MainWindow(QMainWindow):
         for track in edited:
             self.model.refresh_track(track)
         return failed
+
+    def _configure_traktor(self):
+        cfg = self.state.get("traktor")
+        cfg = cfg if isinstance(cfg, dict) else {}
+        self.traktor.configure(cfg.get("on"), cfg.get("nml") or "")
+
+    def _from_traktor(self, path, stars, new):
+        """`new`: seit dem letzten Abgleich in Traktor vergeben, zählt also als heutige Bewertung (auch in der Runde
+        „Neu bewerten“). Sonst sind die Sterne unbekannt alt und bekommen kein Datum."""
+        track = next((t for t in (*self.model.tracks, self.player.current) if t and same_path(t["path"], path)), None)
+        track = track or taglib.read_metadata(path)
+        before, self._phone_writes = self._phone_writes, not new
+        self.model.blockSignals(True)
+        try:
+            return self.model.write_rating(track, stars, confirm=new)
+        finally:
+            self.model.blockSignals(False)
+            self._phone_writes = before
+            self.model.refresh_track(track)
+
+    def _ask_traktor(self, plan, reason):
+        first = reason == "first"
+        text = ("So sieht der erste Abgleich mit Traktor aus:" if first else "Bei diesem Abgleich verschwinden viele Sterne:")
+        text += f"\n\n{plan.summary()}\n\n"
+        if plan.to_nml or plan.scale:
+            text += "Vorher wird Traktors Sammlung gesichert. "
+        return QMessageBox.question(self, "Traktor", text + "Jetzt so abgleichen?" + (
+            " Danach geht es von selbst weiter, immer wenn Traktor zu ist." if first else "")) == QMessageBox.Yes
+
+    def _settle_traktor(self, plan):
+        lines = [f"Datei {'★' * here or '–'}   Traktor {'★' * there or '–'}   {os.path.basename(path)}"
+                 for path, here, there in plan.conflicts]
+        if len(lines) > 14:
+            lines = lines[:14] + [f"… und {len(lines) - 14} weitere"]
+        box = QMessageBox(QMessageBox.Question, "Traktor", "Diese Titel hast du seit dem letzten Abgleich auf beiden Seiten "
+                          "verschieden bewertet. Welche Sterne gelten?\n\n" + "\n".join(lines), parent=self)
+        files = box.addButton("Die in der Datei", QMessageBox.AcceptRole)
+        there = box.addButton("Die in Traktor", QMessageBox.AcceptRole)
+        box.setDefaultButton(box.addButton("So lassen", QMessageBox.RejectRole))
+        box.exec()
+        if box.clickedButton() in (files, there):
+            traktor.settle(plan, box.clickedButton() is files)
 
     def _stars_from_server(self, missing):
         if self._ask_changes("Sterne vom Handy", f"Am Server stehen Sterne für {len(missing)} Titel, die in deinen Dateien "
@@ -2845,9 +2893,11 @@ class MainWindow(QMainWindow):
 
     def _open_preferences(self):
         dialog = PreferencesDialog(self, self.dark, self.state.get("autoload_last", True),
-                                   self.state.get("resume_last", True), gonic.load_config())
+                                   self.state.get("resume_last", True), gonic.load_config(), self.state.get("traktor"))
         dialog.gonic.attach(self.link)
+        dialog.traktor.attach(self.traktor)
         accepted = dialog.exec()
+        self.traktor.changed.disconnect(dialog.traktor._show)
         self.link.upload_changed.disconnect(dialog.gonic._show_upload)
         if accepted:
             if dialog.gonic.changed():
@@ -2862,6 +2912,11 @@ class MainWindow(QMainWindow):
                 self.message("Abgleich mit gonic ist " + ("eingeschaltet" if self.link.sync else "ausgeschaltet"))
             self.state["autoload_last"] = dialog.autoload.isChecked()
             self.state["resume_last"] = dialog.resume.isChecked()
+            if dialog.traktor.changed():
+                self.state["traktor"] = dialog.traktor.config()
+                self._configure_traktor()
+                if self.traktor.fresh:
+                    self.traktor.start()  # vergleicht nur und fragt dann
             if dialog.dark.isChecked() != self.dark:
                 self._set_dark(dialog.dark.isChecked())
             self._persist()
@@ -2979,6 +3034,7 @@ class MainWindow(QMainWindow):
         self.djsync.stop()
         self.inbox.stop()
         self.round.stop()
+        self.traktor.stop()
         self.link.close()
         self.player.stop()
         if self.tray:

@@ -10,7 +10,7 @@ from PySide6.QtWidgets import (QButtonGroup, QCheckBox, QDialog, QDialogButtonBo
                                QGroupBox, QHBoxLayout, QLabel, QLineEdit, QListWidget, QMessageBox,
                                QPushButton, QRadioButton, QTabWidget, QVBoxLayout, QWidget)
 
-from seplayer import check, fileops, gonic
+from seplayer import check, fileops, gonic, traktor
 from seplayer import tags as taglib
 from seplayer.util import format_size, stars_text
 
@@ -534,8 +534,90 @@ class GonicSettings(QGroupBox):
             self.result.setText(text)
 
 
+class TraktorSettings(QGroupBox):
+    """Sterne-Abgleich mit Traktor: an/aus, Sammlung, Stand und „Jetzt abgleichen“."""
+    NOW = "Jetzt abgleichen"
+
+    def __init__(self, cfg):
+        super().__init__("Traktor")
+        self._cfg = {"on": bool(cfg.get("on")), "nml": cfg.get("nml") or ""}
+        self.enabled = QCheckBox("Sterne mit Traktor auf diesem Rechner abgleichen, in beide Richtungen")
+        self.nml = QLineEdit(self._cfg["nml"])
+        self.nml.setPlaceholderText("collection.nml im Traktor-Ordner unter Dokumente")
+        pick = QPushButton("Wählen …")
+        pick.setAutoDefault(False)
+        pick.clicked.connect(self._pick)
+        file = QHBoxLayout()
+        file.addWidget(self.nml, 1)
+        file.addWidget(pick)
+        self.now = QPushButton(self.NOW)
+        self.now.setAutoDefault(False)
+        self.now.clicked.connect(self._start)
+        self.now.setEnabled(False)
+        buttons = QHBoxLayout()
+        buttons.addWidget(self.now)
+        buttons.addStretch(1)
+        self.result = _wrapped("")
+        self.sync = None
+        self.fields = QWidget()
+        form = QFormLayout(self.fields)
+        form.setContentsMargins(0, 0, 0, 0)
+        form.addRow("Sammlung", file)
+        form.addRow(buttons)
+        form.addRow(self.result)
+        lay = QVBoxLayout(self)
+        lay.addWidget(self.enabled)
+        lay.addWidget(self.fields)
+        self.enabled.setChecked(self._cfg["on"])
+        self.fields.setVisible(self._cfg["on"])
+        self.enabled.toggled.connect(self._toggled)
+
+    def _toggled(self, on):
+        self.fields.setVisible(on)
+        if on and not self.nml.text().strip():
+            self.nml.setText(traktor.find_collection())
+            if not self.nml.text():
+                self.result.setText("Auf diesem Rechner ist keine Traktor-Sammlung zu finden. Du kannst sie über „Wählen …“ angeben.")
+
+    def _pick(self):
+        path, _filter = QFileDialog.getOpenFileName(self, "Traktor-Sammlung", os.path.dirname(self.nml.text()),
+                                                    "Traktor-Sammlung (*.nml)")
+        if path:
+            self.nml.setText(os.path.normpath(path))
+
+    def config(self):
+        return {"on": self.enabled.isChecked(), "nml": self.nml.text().strip()}
+
+    def changed(self):
+        return self.config() != self._cfg
+
+    def problem(self):
+        if self.enabled.isChecked() and not os.path.isfile(self.nml.text().strip()):
+            return "Bitte die Traktor-Sammlung (collection.nml) über „Wählen …“ angeben."
+        return ""
+
+    def attach(self, sync):
+        self.sync = sync
+        sync.changed.connect(self._show)
+        self._show()
+
+    def _show(self):
+        self.now.setEnabled(self.sync.on)
+        self.now.setText("Abgleich abbrechen" if self.sync.busy else self.NOW)
+        if self.sync.on:
+            self.result.setText(self.sync.status)
+
+    def _start(self):
+        if self.sync.busy:
+            self.sync.cancel()
+        elif self.changed():
+            self.result.setText("Die Einstellungen sind geändert. Bitte zuerst auf „Speichern“ klicken.")
+        else:
+            self.sync.start()
+
+
 class PreferencesDialog(QDialog):
-    def __init__(self, parent, dark, autoload, resume, gonic_cfg):
+    def __init__(self, parent, dark, autoload, resume, gonic_cfg, traktor_cfg=None):
         super().__init__(parent)
         self.setWindowTitle("Einstellungen")
         self.dark = QRadioButton("Dunkel")
@@ -550,18 +632,35 @@ class PreferencesDialog(QDialog):
         row.addWidget(self.light)
         row.addWidget(self.dark)
         row.addStretch(1)
-        lay = QVBoxLayout(self)
+        general = QWidget()
+        lay = QVBoxLayout(general)
         lay.setSpacing(12)
         lay.addLayout(row)
         lay.addWidget(self.autoload)
         lay.addWidget(self.resume)
+        lay.addStretch(1)
         self.gonic = GonicSettings(gonic_cfg)
-        lay.addWidget(self.gonic)
+        self.traktor = TraktorSettings(traktor_cfg or {})
+        self.tabs = QTabWidget()  # untereinander wäre das Fenster für einen Laptop zu hoch
+        self.tabs.addTab(general, "Allgemein")
+        for box, name in ((self.gonic, "Musikserver"), (self.traktor, "Traktor")):
+            page = QWidget()
+            lay = QVBoxLayout(page)
+            lay.addWidget(box)
+            lay.addStretch(1)
+            self.tabs.addTab(page, name)
+        lay = QVBoxLayout(self)
+        lay.addWidget(self.tabs)
         lay.addWidget(_buttons(self, "Speichern", self._save)[0])
-        self.setMinimumWidth(520)
+        self.setMinimumSize(600, 500)
 
     def _save(self):
         problem = self.gonic.problem() if self.gonic.enabled.isChecked() else ""
         self.gonic.result.setText(problem)  # eingeschaltet, aber unvollständig: gleich sagen, was fehlt
-        if not problem:
+        other = self.traktor.problem()
+        if other:
+            self.traktor.result.setText(other)
+        if problem or other:
+            self.tabs.setCurrentIndex(1 if problem else 2)
+        else:
             self.accept()
