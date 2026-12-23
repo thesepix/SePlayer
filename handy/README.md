@@ -11,6 +11,7 @@ Offline-Musik.
 - `Lists.kt` Playlists: je DJ-Tag eine (Gegenstück am PC: `seplayer/djlists.py`), alle übrigen sind Mix-Pläne
 - `Genres.kt` Genres zum Antippen (Gegenstück am PC: `seplayer/genres.py`). Sterne und Genres gehen über Playlists
   („Handy Sterne 4“, „Handy Genre Techno, Acid“) zum PC, der sie in die Dateien schreibt (`seplayer/inbox.py`)
+- `Round.kt`, `RoundView.kt` „Neu bewerten“: alte Alben noch einmal hören, Stand gemeinsam mit dem PC (`seplayer/rounds.py`)
 - `Parts.kt`, `MainActivity.kt`, `DjView.kt` Oberfläche
 
 Regeln: Ein Album spielt nur sich selbst und hört dann auf. Es gibt genau ein „Weiterhören“. Änderungen gelten sofort

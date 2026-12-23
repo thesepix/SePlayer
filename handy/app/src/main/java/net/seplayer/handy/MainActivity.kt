@@ -106,6 +106,7 @@ sealed class Page {
     data class ArtistPage(val artist: Artist) : Page()
     data class FolderPage(val folder: Folder) : Page()
     data object Settings : Page()
+    data object RoundPage : Page()
 }
 
 object Nav {
@@ -167,6 +168,7 @@ private fun Current(holder: SaveableStateHolder) {
             is Page.ArtistPage -> ArtistView(page.artist)
             is Page.FolderPage -> FolderView(page.folder)
             Page.Settings -> SettingsView()
+            Page.RoundPage -> RoundView()
         }
     }
 }
@@ -193,10 +195,11 @@ private fun Title(text: String, end: @Composable () -> Unit = {}) =
     }
 
 @Composable
-private fun BackTitle(text: String) = Row(Modifier.fillMaxWidth().padding(4.dp, 8.dp),
+fun BackTitle(text: String, end: @Composable () -> Unit = {}) = Row(Modifier.fillMaxWidth().padding(4.dp, 8.dp),
     verticalAlignment = Alignment.CenterVertically) {
     Press(Icons.back, "Zurück") { Nav.back() }
-    Line(text, 20.sp, bold = true, modifier = Modifier.padding(start = 4.dp))
+    Line(text, 20.sp, bold = true, modifier = Modifier.padding(start = 4.dp).weight(1f))
+    end()
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -206,6 +209,7 @@ private fun Start() = PullToRefreshBox(Lib.refreshing, { Lib.refresh() }, Modifi
     LazyColumn(Modifier.fillMaxSize()) {
         item { Title("Start") { Press(Icons.settings, "Einstellungen") { Nav.open(Page.Settings) } } }
         item { Continue() }
+        item { RoundCard() }
         item { Heading("Neu, noch zu bewerten") }
         if (unrated.isEmpty()) item {
             Hint(when {
@@ -301,8 +305,8 @@ private fun ArtistView(artist: Artist) {
             .sortedBy { !it.artist.equals(artist.name, true) }
     }
     LazyColumn(Modifier.fillMaxSize()) {
-        item { BackTitle(artist.name) }
         val list = albums
+        item { BackTitle(artist.name) { if (!list.isNullOrEmpty()) Chip("Neu bewerten", false) { Round.ask(artist.name, list) } } }
         if (list == null) item { Hint("Wird geladen …") }
         else if (list.isEmpty()) item { Hint("Keine Alben gefunden.") }
         else items(list, { it.id }) { a -> AlbumRow(Lib.albums[a.id] ?: a) { Nav.album(a.id) } }
@@ -446,7 +450,7 @@ private fun FolderView(folder: Folder) {
     val listing = Lib.listings[folder.id]
     if (listing != null && listing.folders.isEmpty() && listing.hasSongs) return AlbumView(folder.id)
     LazyColumn(Modifier.fillMaxSize()) {
-        item { BackTitle(folder.name) }
+        item { BackTitle(folder.name) { if (listing != null) Chip("Neu bewerten", false) { Round.ask(folder) } } }
         if (listing == null) item { Hint(if (Lib.online) "Wird geladen …" else "Dieser Ordner war noch nie offen, dafür braucht es eine Verbindung.") }
         if (listing?.hasSongs == true) item {
             ListRow({ Nav.album(folder.id) }) { Line("Titel direkt in diesem Ordner", 16.sp) }
@@ -485,7 +489,15 @@ private fun AlbumView(id: String) {
     val mine = Play.song?.albumId == id
     val discs = album.songs.any { it.disc > 1 }
     LazyColumn(Modifier.fillMaxSize()) {
-        item { Row(Modifier.padding(4.dp)) { Press(Icons.back, "Zurück") { Nav.back() } } }
+        item {
+            BackTitle("") {
+                val again = Round.album(id)
+                Chip(if (again == null) "Neu bewerten" else "Wird neu bewertet", again != null) {
+                    if (again == null) Round.ask(album)
+                    else Round.askLeave(album.title, again.tracks.mapTo(HashSet()) { it.song.id })
+                }
+            }
+        }
         item {
             Row(Modifier.padding(horizontal = 16.dp), verticalAlignment = Alignment.Bottom) {
                 Cover(album.cover, 148.dp)
@@ -653,6 +665,7 @@ private fun Sheets() {
             NameMix(naming) { Nav.naming = null }
         }
     }
+    RoundSheets()
     val done = Lib.justDone
     if (done != null && Nav.rating == null) ModalBottomSheet({ Lib.justDone = null }, containerColor = C.side) {
         Column(Modifier.padding(18.dp, 0.dp, 18.dp, 18.dp)) {

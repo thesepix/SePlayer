@@ -349,6 +349,7 @@ class NavBar(QWidget):
     saved = Signal()
     dj = Signal()
     check = Signal()
+    again = Signal()
 
     def __init__(self):
         super().__init__()
@@ -362,6 +363,7 @@ class NavBar(QWidget):
                                ("library", "Bibliothek", "Alle Ordner"),
                                ("saved", "Gemerkt", "Künstler und Alben mit Herz"),
                                ("dj", "DJ", "Titel nach DJ-Tags"),
+                               ("again", "Neu bewerten", "Alte Alben noch einmal hören und bewerten"),
                                ("check", "Prüfen", "Welche Alben noch Arbeit brauchen")):
             b = QPushButton(text)
             b.setObjectName("nav")

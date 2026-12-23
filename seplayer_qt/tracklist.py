@@ -8,9 +8,9 @@ from PySide6.QtWidgets import (QAbstractItemView, QApplication, QHeaderView, QLi
                                QStyledItemDelegate, QTableView)
 
 from . import theme
-from .models import (COLUMN_IDS, COLUMNS, DEFAULT_VISIBLE, DJ_COL, EDITABLE, RATING_COL, RIGHT_ALIGNED,
-                     TITLE_COL)
-from .stars import paint_stars, stars_from_x, stars_rect
+from .models import (COLUMN_IDS, COLUMNS, DEFAULT_VISIBLE, DJ_COL, EDITABLE, OLD_STARS, RATING_COL,
+                     RIGHT_ALIGNED, TITLE_COL)
+from .stars import STAR_GAP, paint_stars, stars_from_x, stars_rect
 
 ROW_H = 26
 PAD = 10
@@ -79,6 +79,10 @@ class RowDelegate(QStyledItemDelegate):
             paint_stars(p, rect, view.hover_stars, theme.color("star_hover"), off)
         elif rating or hover or selected:  # unbewertet: ruhig bleiben, bis man hinzeigt
             paint_stars(p, rect, rating, theme.color("star"), off)
+        old = index.data(OLD_STARS)
+        if old:  # Strich unter dem früheren Stern
+            step = (rect.width() + STAR_GAP) / 5
+            p.fillRect(QRectF(rect.x() + (old - 1) * step, rect.bottom() + 3, step - STAR_GAP, 2), theme.color("acc"))
 
     def createEditor(self, parent, option, index):
         if index.column() == RATING_COL:

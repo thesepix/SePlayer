@@ -5,10 +5,12 @@ import re
 from .check import _JUNK_GENRE
 
 MAIN = {
-    "Breakcore": ("Dancecore", "Oldschool", "Hardcore", "Drumandbass", "Noise", "Harshnoise", "Jungle", "Speedcore",
-                  "Mashcore", "Raggacore", "Chiptune", "Soundscape", "Experimental", "Metal", "Industrial", "Acid"),
-    "Braindance": ("Glitch", "Acid", "Melancholic", "Techno", "Noise", "Oldschool", "Electro", "Ambient", "Chiptune",
-                   "Downtempo", "Jungle", "Breakcore", "Acoustic", "Uplifting", "Dub", "Shoegaze"),
+    "Breakcore": ("Dancecore", "Oldschool", "Hardcore", "Drumandbass", "Drill and Bass", "Noise", "Harshnoise",
+                  "Jungle", "Speedcore", "Mashcore", "Raggacore", "Chiptune", "Soundscape", "Experimental", "Metal",
+                  "Industrial", "Acid"),
+    "Braindance": ("Glitch", "Acid", "Drill and Bass", "Melancholic", "Techno", "Noise", "Oldschool", "Electro",
+                   "Ambient", "Chiptune", "Downtempo", "Jungle", "Breakcore", "Acoustic", "Uplifting", "Dub", "Shoegaze"),
+    "Drill and Bass": ("Acid", "Glitch", "Melancholic", "Jungle", "Experimental"),
     "Hardcore": ("Thunderdome", "Gabber", "Speedcore", "Terror", "Drumandbass", "Industrial", "Digital", "Experimental"),
     "Jungle": ("Drumandbass", "Oldschool", "Breakbeat", "Liquid"),
     "Noise": ("Harshnoise", "Ambient", "Abstract", "Industrial", "Soundscape", "Drone", "Electro"),

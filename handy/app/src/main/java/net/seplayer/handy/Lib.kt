@@ -49,7 +49,7 @@ private const val STARS = "Handy Sterne "
 private const val GENRE = "Handy Genre "
 
 /** Playlists, über die Sterne und Genres zum PC gehen (seplayer/inbox.py): Er schreibt sie in die Dateien. */
-fun isInbox(name: String) = name.startsWith(STARS) || name.startsWith(GENRE)
+fun isInbox(name: String) = name.startsWith(STARS) || name.startsWith(GENRE) || Round.parse(name.trim()) != null
 
 /** Womit es weitergeht. `from`: wo zuletzt gehört wurde; leer = auf diesem Handy. */
 data class Resume(val songs: List<Song>, val index: Int, val position: Long, val at: Long, val from: String) {
@@ -152,6 +152,7 @@ object Lib {
                 }
             })
         Lists.open()
+        Round.open()
         if (login != null) Offline.schedule(app)
     }
 
@@ -236,6 +237,7 @@ object Lib {
             files.clear()
             given.clear(); genres.clear(); bare = emptyList(); bareAt = 0
             Lists.clear()
+            Round.clear()
             write("resume", JSONObject())
             saveWaiting()
         }
@@ -314,6 +316,7 @@ object Lib {
                 loadNew()
                 loadHearts()
                 Lists.load()
+                Round.load()
                 Offline.start(context)
             } catch (e: Refused) {  // steht in `problem`, sonst bleibt der alte Stand
             } finally {
@@ -423,7 +426,10 @@ object Lib {
     }
 
     // --- Ändern: gilt hier sofort, der Server erfährt es, sobald er erreichbar ist ---
-    fun starsOf(song: Song) = given[song.id] ?: albums[song.albumId]?.songs?.find { it.id == song.id }?.stars ?: song.stars
+    /** Was die App zeigt: nichts, solange der Titel neu zu bewerten ist. */
+    fun starsOf(song: Song) = if (Round.hidden(song.id)) 0 else realStars(song)
+
+    fun realStars(song: Song) = given[song.id] ?: albums[song.albumId]?.songs?.find { it.id == song.id }?.stars ?: song.stars
 
     fun genreOf(song: Song) =
         genres[song.id]?.text ?: albums[song.albumId]?.songs?.find { it.id == song.id }?.genre ?: song.genre
@@ -475,7 +481,8 @@ object Lib {
         }
     }
 
-    fun rate(song: Song, stars: Int) {
+    fun rate(song: Song, wanted: Int) {
+        val stars = Round.rated(song, wanted)
         touched[song.id] = System.currentTimeMillis()
         given[song.id] = stars
         put(Op("inbox", "stars ${song.id}", "$stars", System.currentTimeMillis()), false)  // für die Datei
@@ -532,6 +539,14 @@ object Lib {
         scope.launch { flush() }
     }
 
+    fun putAll(new: List<Op>) {
+        val ids = new.mapTo(HashSet()) { it.kind + it.id }
+        ops.removeAll { it.kind + it.id in ids }
+        ops.addAll(new)
+        saveWaiting()
+        scope.launch { flush() }
+    }
+
     private var flushing = false
 
     suspend fun flush() {
@@ -555,6 +570,7 @@ object Lib {
                             continue
                         }
                     }
+                    if (kind == "again") Round.sent(same.map { it.id.substringAfter(" ") })
                     ops.removeAll(same.toSet())
                     saveWaiting()
                     continue
@@ -576,6 +592,7 @@ object Lib {
 
     /** Titel in die Eingangs-Playlist für diesen Wert legen und aus den übrigen derselben Art nehmen. */
     private fun post(server: Server, kind: String, value: String, ids: List<String>) {
+        if (kind == "again") return Round.post(server, value, ids)
         val prefix = if (kind == "stars") STARS else GENRE
         val name = prefix + value.ifEmpty { "ohne" }
         val lists = server.playlists().filter { it.mine(server) && it.name.startsWith(prefix) }

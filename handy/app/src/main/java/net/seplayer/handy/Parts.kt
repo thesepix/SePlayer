@@ -158,7 +158,7 @@ fun time(seconds: Long) = if (seconds >= 3600) "%d:%02d:%02d".format(seconds / 3
     else "%d:%02d".format(seconds / 60, seconds % 60)
 
 /** „1 von 5 bewertet“ */
-fun ratedText(a: Album) = when {
+fun ratedText(a: Album) = Round.album(a.id)?.let(::againText) ?: when {
     a.songs.isEmpty() -> "${a.count} Titel"
     a.done -> "Fertig bewertet"
     a.rated == 0 -> "${a.songs.size} Titel, noch nicht bewertet"
@@ -201,13 +201,14 @@ fun SmallStars(stars: Int, modifier: Modifier = Modifier) = Row(modifier) {
 }
 
 @Composable
-fun BigStars(song: Song) {
+fun BigStars(song: Song) = Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
     val stars = Lib.starsOf(song)
     Row(Modifier.fillMaxWidth(), Arrangement.Center) {
         for (n in 1..5) Press(Icons.star, "$n Sterne", if (n <= stars) C.star else C.off, 36.dp, 54.dp) {
             Lib.rate(song, if (n == stars) 0 else n)  // noch einmal derselbe Stern: Bewertung weg
         }
     }
+    OldStars(song)
 }
 
 // --- Zeilen ---
@@ -240,7 +241,10 @@ fun SongRow(song: Song, number: String, onRate: (Song) -> Unit, second: String =
         Box(Modifier.clip(RoundedCornerShape(8.dp)).clickable(onClickLabel = "Bewerten") { onRate(song) }
             .padding(start = 12.dp, top = 14.dp, bottom = 14.dp)
             .semantics { contentDescription = "${Lib.starsOf(song)} von 5 Sternen, bewerten" }) {
-            SmallStars(Lib.starsOf(song))
+            Column(horizontalAlignment = Alignment.End) {
+                SmallStars(Lib.starsOf(song))
+                Round.tracks[song.id]?.let { if (it.done.isNotEmpty()) Line("früher ${it.old}", 12.sp, C.dim) }
+            }
         }
         end()
     }
@@ -259,8 +263,10 @@ fun AlbumRow(album: Album, progress: Boolean = true, end: @Composable () -> Unit
                 Line(ratedText(album), 13.sp, modifier = Modifier.weight(1f))
                 if (Lib.offline(album)) Icon(Icons.load, C.accent, 16.dp)
             }
-            if (album.songs.isNotEmpty() && !album.done) {
-                Bar(album.rated / album.songs.size.toFloat(), C.star, Modifier.padding(top = 5.dp))
+            val again = Round.album(album.id)
+            if (again?.day?.isEmpty() ?: (album.songs.isNotEmpty() && !album.done)) {
+                Bar(again?.let { it.done / it.tracks.size.toFloat() } ?: (album.rated / album.songs.size.toFloat()), C.star,
+                    Modifier.padding(top = 5.dp))
             }
         }
     }

@@ -1478,6 +1478,85 @@ class TestFromPhone(QtCase):
         self.assertEqual(self.meta(1, "rating"), 5)
 
 
+class TestRound(TestFromPhone):
+    """„Neu bewerten“: alte Sterne ausgeblendet, Stand am Server."""
+    test_written_shown_and_cleared = test_failed_file_is_tried_again = test_older_stars_of_new_music = None
+
+    def setUp(self):
+        super().setUp()
+        ask = mock.patch.object(QMessageBox, "question", return_value=QMessageBox.Yes)
+        ask.start()
+        self.addCleanup(ask.stop)
+
+    def start(self):
+        for f, stars in zip(self.files, (4, 2)):
+            taglib.write_rating(f, stars)
+        self.open("Aaron")
+        self.win._again_entry(self.path("Aaron"))[1]()
+        self.wait(lambda: self.win.pages.currentWidget() is self.win.again, msg="beim Starten")
+        self.synced()
+
+    def synced(self):
+        self.wait(lambda: not self.win.round.round.waiting and not self.win.round._job, msg="beim Abgleich")
+
+    def names(self):
+        return {v[0]: v[1] for v in self.server.lists.values()}
+
+    def shown(self):
+        return [self.win.model.shown_rating(t) for t in self.win.model.tracks]
+
+    def test_rate_again_and_finish(self):
+        today = time.strftime("%Y-%m-%d")
+        self.start()
+        self.assertEqual(self.names(), {"Neu bewerten, früher 4": ["tr-1"], "Neu bewerten, früher 2": ["tr-2"]})
+        self.assertEqual((self.shown(), self.meta(0, "rating")), ([0, 0], 4))  # nur ausgeblendet
+        self.assertEqual([r.title for r in self.win.again.list.model().rows], ["Noch nicht gehört (1)", "Aaron"])
+        self.go("Aaron")
+        self.win._rate_row(0, 4)  # dieselben Sterne noch einmal: zählt
+        self.synced()
+        self.assertEqual((self.shown(), self.names()["Neu bewertet am " + today]), ([4, 0], ["tr-1"]))
+        self.win._rate_row(1, 5)
+        self.synced()
+        self.win.nav.buttons["again"].click()
+        self.assertEqual(self.win.again.status.text(), "1 von 1 Album fertig")
+        self.assertEqual(self.win.link.playlists, [])  # die Playlists der Runde bleiben unsichtbar
+
+    def test_taking_stars_away_brings_the_old_ones_back(self):
+        self.start()
+        self.go("Aaron")
+        self.win._rate_row(0, 1)
+        self.win._rate_row(0, 0)
+        self.synced()
+        self.assertEqual((self.shown(), self.meta(0, "rating")), ([0, 0], 4))
+        self.assertEqual(sorted(self.names()), ["Neu bewerten, früher 2", "Neu bewerten, früher 4"])
+
+    def test_end_shows_old_stars(self):
+        self.start()
+        self.go("Aaron")
+        self.win._rate_row(1, 5)
+        self.win.nav.buttons["again"].click()
+        self.win.again.end.click()
+        self.synced()
+        self.assertEqual((self.shown(), self.server.lists), ([4, 5], {}))
+
+    def test_rated_on_the_phone(self):
+        self.start()
+        taglib_day = time.strftime("%Y-%m-%d")
+        with mock.patch.object(taglib.time, "strftime", return_value="2020-01-01"):
+            taglib.write_rating(self.files[0], 4)
+        self.win.model.tracks[0]["rated"] = "2020-01-01"
+        self.server.lists["a"] = [f"Neu bewertet am {taglib_day}", ["tr-1"], USER]
+        self.server.lists["b"] = ["Handy Sterne 4", ["tr-1"], USER]
+        self.win.inbox._start()
+        self.win.round._start()
+        self.wait(lambda: "b" not in self.server.lists, msg="beim Abholen")
+        self.synced()
+        self.assertEqual(self.meta(0, "rated"), taglib_day)  # auch dieselben Sterne gelten als neu
+        self.go("Aaron")
+        self.assertEqual(self.shown(), [4, 0])
+        self.assertEqual(self.win.round.albums()[0][0].done, 1)
+
+
 class TestSearch(QtCase):
     """Suche beim Tippen über die ganze Sammlung."""
 

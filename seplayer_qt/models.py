@@ -3,6 +3,7 @@ import contextlib
 import os
 import re
 from concurrent.futures import ThreadPoolExecutor
+from datetime import date
 
 from PySide6.QtCore import (QAbstractTableModel, QModelIndex, QObject, QRunnable,
                             Qt, QThreadPool, Signal)
@@ -32,6 +33,7 @@ COLUMNS = [
 ]
 COLUMN_IDS = [c[0] for c in COLUMNS]
 RATING_COL = COLUMN_IDS.index("rating")
+OLD_STARS = Qt.UserRole + 40  # Sterne vor der Runde „Neu bewerten“
 TITLE_COL = COLUMN_IDS.index("title")
 DJ_COL = COLUMN_IDS.index("dj")
 DEFAULT_VISIBLE = ("nr", "title", "artist", "album", "rating", "duration", "comment", "dj")
@@ -98,6 +100,7 @@ class TrackModel(QAbstractTableModel):
         self.tracks = []
         self._rows = None
         self.playing_path = None
+        self.round_of = lambda path: None  # rounds.Entry, wenn der Titel neu bewertet wird
         self.write_guard = None  # z. B. Player.release_file
         self.on_dj = None        # nach geschriebenen DJ-Tags: on_dj(track)
         self.on_rated = None     # nach jeder geschriebenen Bewertung: on_rated(track)
@@ -126,13 +129,20 @@ class TrackModel(QAbstractTableModel):
         if role == Qt.DisplayRole:
             return _display(track, col)
         if role == Qt.EditRole:
-            return int(track.get("rating") or 0) if col == "rating" else str(track.get(EDITABLE.get(col, col)) or "")
+            return self.shown_rating(track) if col == "rating" else str(track.get(EDITABLE.get(col, col)) or "")
+        if role == OLD_STARS and col == "rating":
+            entry = self.round_of(track["path"])
+            return entry.old if entry and entry.done else 0
         if role == Qt.ToolTipRole:
             if col == "dj":
                 text = djtags.short(djtags.of(track))
                 if text and not track.get("djtags"):
                     text += "\n(aus dem alten Kommentar)"
                 return text or "Klicken, um DJ-Tags zu setzen"
+            if col == "rating":
+                entry = self.round_of(track["path"])
+                return None if not entry else f"Früher {'★' * entry.old or 'ohne Sterne'}" if entry.done else \
+                    "Neu bewerten: Die alten Sterne sind ausgeblendet, bis du neue gibst"
             return track.get("path") if col in ("path", "filename") else _display(track, col) or None
         return None
 
@@ -154,6 +164,11 @@ class TrackModel(QAbstractTableModel):
         return self.write_fields(track, {EDITABLE[col]: value})
 
     # --- eigene API ---
+    def shown_rating(self, track):
+        """0, solange ein Titel der Runde „Neu bewerten“ noch keine neuen Sterne hat."""
+        entry = self.round_of(track["path"])
+        return 0 if entry and not entry.done else int(track.get("rating") or 0)
+
     def _guard(self, track):
         """spielende Datei kurz freigeben (Windows-Dateisperre)"""
         return self.write_guard(track["path"]) if self.write_guard else contextlib.nullcontext()
@@ -162,7 +177,7 @@ class TrackModel(QAbstractTableModel):
         with self._guard(track):
             ok = taglib.write_rating(track["path"], stars)
         if ok:
-            track["rating"] = stars
+            track["rating"], track["rated"] = stars, date.today().isoformat() if stars else ""
             self.refresh_track(track)
             if self.on_rated:
                 self.on_rated(track)
@@ -334,7 +349,8 @@ class TrackView(QAbstractTableModel):
         rows = [i for i, t in enumerate(tracks) if self._accepts(t)] if self._words else list(range(len(tracks)))
         if 0 <= column < len(COLUMNS):
             col = COLUMN_IDS[column]
-            rows.sort(key=lambda i: _sort_key(tracks[i], col), reverse=order == Qt.DescendingOrder)
+            key = self.source.shown_rating if col == "rating" else lambda t: _sort_key(t, col)
+            rows.sort(key=lambda i: key(tracks[i]), reverse=order == Qt.DescendingOrder)
         return rows
 
     def _rearrange(self):

@@ -22,11 +22,12 @@ import androidx.compose.ui.unit.sp
  * Dieselbe Liste wie am PC (seplayer/genres.py). */
 object Genres {
     val main = linkedMapOf(
-        "Breakcore" to listOf("Dancecore", "Oldschool", "Hardcore", "Drumandbass", "Noise", "Harshnoise", "Jungle",
-            "Speedcore", "Mashcore", "Raggacore", "Chiptune", "Soundscape", "Experimental", "Metal", "Industrial",
-            "Acid"),
-        "Braindance" to listOf("Glitch", "Acid", "Melancholic", "Techno", "Noise", "Oldschool", "Electro",
+        "Breakcore" to listOf("Dancecore", "Oldschool", "Hardcore", "Drumandbass", "Drill and Bass", "Noise",
+            "Harshnoise", "Jungle", "Speedcore", "Mashcore", "Raggacore", "Chiptune", "Soundscape", "Experimental",
+            "Metal", "Industrial", "Acid"),
+        "Braindance" to listOf("Glitch", "Acid", "Drill and Bass", "Melancholic", "Techno", "Noise", "Oldschool", "Electro",
             "Ambient", "Chiptune", "Downtempo", "Jungle", "Breakcore", "Acoustic", "Uplifting", "Dub", "Shoegaze"),
+        "Drill and Bass" to listOf("Acid", "Glitch", "Melancholic", "Jungle", "Experimental"),
         "Hardcore" to listOf("Thunderdome", "Gabber", "Speedcore", "Terror", "Drumandbass", "Industrial",
             "Digital", "Experimental"),
         "Jungle" to listOf("Drumandbass", "Oldschool", "Breakbeat", "Liquid"),

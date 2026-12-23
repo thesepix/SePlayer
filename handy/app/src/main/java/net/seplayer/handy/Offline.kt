@@ -52,6 +52,13 @@ object Offline {
             room -= size
             out += album.songs
         }
+        for (album in Round.albums().filter { it.day.isEmpty() }.sortedByDescending { it.done > 0 }) {
+            val songs = album.tracks.map { it.song }
+            val size = songs.sumOf { it.size }
+            if (size > room) continue
+            room -= size
+            out += songs
+        }
         return out.toList()
     }
 
@@ -108,6 +115,7 @@ class OfflineWorker(context: Context, params: WorkerParameters) : CoroutineWorke
                 try {
                     Lib.loadNew()
                     Lists.load()
+                    Round.load()
                 } catch (e: Refused) {
                     return@withContext Result.retry()
                 }

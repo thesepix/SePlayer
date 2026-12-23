@@ -9,6 +9,7 @@ import random
 import subprocess
 import sys
 from ctypes import wintypes
+from datetime import date
 
 from PySide6.QtCore import QByteArray, QEvent, QPersistentModelIndex, QPoint, Qt, QThreadPool, QTimer
 from PySide6.QtGui import QAction, QActionGroup, QIcon, QKeySequence, QShortcut
@@ -16,7 +17,7 @@ from PySide6.QtWidgets import (QApplication, QFileDialog, QFrame, QHBoxLayout, Q
                                QMainWindow, QMenu, QMessageBox, QPushButton, QSplitter, QStackedWidget,
                                QSystemTrayIcon, QVBoxLayout, QWidget, QWidgetAction)
 
-from seplayer import djlists, djtags, genres, gonic, inbox, marks, mixplan
+from seplayer import djlists, djtags, genres, gonic, inbox, marks, mixplan, rounds
 from seplayer import state as statelib
 from seplayer import tags as taglib
 from seplayer.util import title_from_filename
@@ -31,6 +32,7 @@ from .djindex import DjIndex
 from .djview import CommentsDialog
 from .djsync import DjSync, PhoneDialog
 from .phoneinbox import PhoneInbox
+from .roundview import ROW, RoundPage, RoundSync
 from .gonic_link import GonicLink
 from .mixpanel import MixPanel, start_drag
 from .home import HomePage, NavBar, album_of, finished, remember_folder
@@ -252,6 +254,7 @@ class MainWindow(QMainWindow):
         self.collection = Collection(self)
         self.dj = DjIndex(self)
         self.marks, self.checks, self.check = marks.Marks(), CheckIndex(self), CheckPage()
+        self.again, self.round = RoundPage(), RoundSync(self)
         self.plans = mixplan.Plans()
         self.mix = MixPanel(self.plans)
         self._mix_loader = None
@@ -260,7 +263,7 @@ class MainWindow(QMainWindow):
         self.saved, self.artist, self.results, self.home = SavedPage(), ArtistPage(), SearchPage(), HomePage()
         self.albums = self.saved.views["albums"]
         self.pages = QStackedWidget()
-        for page in (self.library, self.saved, self.artist, self.results, self.home, self.check):
+        for page in (self.library, self.saved, self.artist, self.results, self.home, self.check, self.again):
             self.pages.addWidget(page)
         rl.addWidget(self.pages, 1)
         rl.addWidget(self.foot)
@@ -482,6 +485,13 @@ class MainWindow(QMainWindow):
             track["path"], track.get("djtags") or "", track.get("old_comment") or "")
         self.nav.dj.connect(lambda: self.show_dj())
         self.nav.check.connect(self.show_check)
+        self.nav.again.connect(self.show_again)
+        self.again.list.opened.connect(self.show_album)
+        self.again.list.customContextMenuRequested.connect(self._again_menu)
+        self.again.end.clicked.connect(self._end_round)
+        self.round.changed.connect(self._on_round)
+        self.round.note.connect(lambda text: self.message(text, 10000))
+        self.model.round_of = self.round.round.get
         self.tree.mark_of = self._tree_mark
         self.tree.mark_clicked.connect(lambda path: self._mark(path, NEXT[self.marks.get(path)]))
         self.check.mark_of = self.marks.get
@@ -560,7 +570,8 @@ class MainWindow(QMainWindow):
         self.djsync.apply = self._dj_from_phone
         self.djsync.ask = lambda text: QMessageBox.question(self, "DJ-Tags am Handy", text) == QMessageBox.Yes
         self.djsync.note.connect(lambda text, running: text and self.message(text, 60000 if running else 10000))
-        self.link.skip = lambda listed: self.djsync.lists.owns(listed) or inbox.owns(listed)
+        self.link.skip = lambda listed: self.djsync.lists.owns(listed) or inbox.owns(listed) or rounds.owns(listed)
+        self.link.refreshed.connect(self.round.kick)
         self.inbox = PhoneInbox(self)
         self.inbox.apply = self._from_phone
         self.inbox.new_folder = lambda: self.state.get("new_folder")
@@ -585,6 +596,7 @@ class MainWindow(QMainWindow):
         self.done_bar.accepted.connect(lambda path: self._love(path, True))
         self.done_bar.show_folder.connect(lambda path: reveal(path))
         self._rated, self._asked, self._rated_job = set(), set(), None
+        self._phone_writes = False  # gerade schreibt _from_phone
         self._rated_timer = QTimer(self, singleShot=True, interval=700)
         self._rated_timer.timeout.connect(self._check_finished)
 
@@ -636,6 +648,7 @@ class MainWindow(QMainWindow):
         self.link.configure(gonic.load_config())
         self.djsync.configure(self.link.sync)
         self.inbox.configure(self.link.sync)
+        self.round.configure(self.link.sync)
         self._refresh_collection()
         if self.state.get("start_home", True):
             self.show_home()  # der letzte Ordner lädt dahinter, „Bibliothek“ führt zu ihm zurück
@@ -908,6 +921,8 @@ class MainWindow(QMainWindow):
 
     # ---------- Neues fertig bewertet ----------
     def _on_rated(self, track):
+        if not self._rate_round(track):
+            return  # die alten Sterne sind wieder da und damit schon gemeldet
         self.link.rate(track)
         new, folder = self.state.get("new_folder"), album_folder(os.path.dirname(track["path"]))
         if new and self.link.sync and os.path.normcase(folder).startswith(os.path.normcase(os.path.normpath(new)) + os.sep):
@@ -1248,21 +1263,114 @@ class MainWindow(QMainWindow):
             self.message(f"DJ-Tags vom Handy: {len(failed)} Dateien ließen sich nicht ändern, neuer Versuch später", 10000)
         return failed
 
+    # ---------- Neu bewerten ----------
+    def show_again(self):
+        self.pages.setCurrentWidget(self.again)
+        self.again.fill(self.round.albums())
+        self.again.take_focus()
+        self.round.kick()
+        self._update_view()
+
+    def _on_round(self):
+        if self.pages.currentWidget() is self.again:
+            self.again.fill(self.round.albums())
+        self.table.viewport().update()
+        if self.player.current:
+            self.now_stars.set_rating(self.model.shown_rating(self.player.current))
+
+    def _in_round(self, folder):
+        """Titel der Runde in und unter diesem Ordner."""
+        inside = os.path.normcase(os.path.normpath(folder)).rstrip("\\/") + os.sep
+        return {path: entry for key, (path, entry) in self.round.round.tracks.items() if key.startswith(inside)}
+
+    def _again_entry(self, path):
+        if self._in_round(path):
+            return "Nicht mehr neu bewerten", lambda: self._leave_round(path)
+        return "Neu bewerten", lambda: self._start_round(path)
+
+    def _start_round(self, folder):
+        self.message("Sucht die Titel zusammen …", 60000)
+
+        def work(cancelled):
+            return {p: taglib.read_rating(p) for p in scan_folder(folder, True, cancelled) if not cancelled()}
+        self._again_job = Job(work)
+        self._again_job.signals.done.connect(lambda found: self._ask_round(folder, found))
+        QThreadPool.globalInstance().start(self._again_job)
+
+    def _ask_round(self, folder, found):
+        self.message("")
+        if not found:
+            self.message("Hier liegt keine Musik")
+            return
+        albums = len({album_folder(os.path.dirname(p)) for p in found})
+        if QMessageBox.question(self, "Neu bewerten", f"„{display_name(folder)}“ neu bewerten? Das sind {len(found)} Titel auf "
+                                f"{albums} {'Album' if albums == 1 else 'Alben'}.\n\nDie alten Sterne werden ausgeblendet, "
+                                "bis du neue gibst. Gelöscht wird nichts.") == QMessageBox.Yes:
+            self.round.set({p: rounds.Entry(stars) for p, stars in found.items()})
+            self.show_again()
+
+    def _leave_round(self, folder):
+        tracks = self._in_round(folder)
+        if QMessageBox.question(self, "Neu bewerten", f"„{display_name(folder)}“ aus der Runde nehmen? Neue Sterne bleiben, "
+                                "alle übrigen Titel zeigen wieder ihre alten.") == QMessageBox.Yes:
+            self.round.set(dict.fromkeys(tracks))
+
+    def _end_round(self):
+        tracks = [path for path, _entry in self.round.round.tracks.values()]
+        if QMessageBox.question(self, "Runde beenden", "Die Runde beenden? Neue Sterne bleiben, alle übrigen Titel zeigen "
+                                "wieder ihre alten. Die Liste der fertigen Alben verschwindet.") == QMessageBox.Yes:
+            self.round.set(dict.fromkeys(tracks))
+
+    def _again_menu(self, pos):
+        row = self.again.list.indexAt(pos).data(ROW)
+        if row and row.path:
+            m = QMenu(self)
+            m.setAttribute(Qt.WA_DeleteOnClose)
+            m.addAction("In der Bibliothek zeigen", lambda: self.goto_folder(row.path))
+            m.addAction("Nicht mehr neu bewerten", lambda: self._leave_round(row.path))
+            m.popup(self.again.list.viewport().mapToGlobal(pos))
+
+    def _rate_round(self, track):
+        """Bewertung in der Runde vermerken. Sterne wegnehmen heißt dort: doch noch offen, die alten gelten wieder.
+        False, wenn deshalb gerade die alten Sterne geschrieben wurden."""
+        path = track["path"]
+        entry = self.round.round.get(path)
+        if not entry or self._phone_writes:  # vom Handy: das hat die Runde selbst schon geändert
+            return True
+        if track["rating"]:
+            self.round.set({path: entry._replace(done=date.today().isoformat())})
+            folder = album_folder(os.path.dirname(path))
+            tracks = self._in_round(folder)
+            if all(e.done for e in tracks.values()) and not entry.done:
+                self.message(f"„{display_name(folder)}“ ist fertig neu bewertet", 10000)
+            return True
+        if entry.done and entry.old:
+            self._phone_writes = True
+            self.model.write_rating(track, entry.old)
+            self._phone_writes = False
+            self.round.set({path: entry._replace(done="")})
+            return False
+        self.round.set({path: entry._replace(done="")})
+        return True
+
     def _from_phone(self, changes):
         """{Datei: {„rating“/„genre“: Wert}} in die Dateien schreiben; liefert die, bei denen es nicht ging."""
         shown = {t["path"]: t for t in (*self.model.tracks, self.player.current) if t}
-        failed, edited = set(), []
+        failed, edited, today = set(), [], date.today().isoformat()
         self.model.blockSignals(True)
+        self._phone_writes = True
         for path, fields in changes.items():
             track = shown.get(path) or taglib.read_metadata(path)
             ok = True
-            if "rating" in fields and fields["rating"] != track.get("rating"):
+            if "rating" in fields and (
+                    fields["rating"] != track.get("rating") or fields["rating"] and track.get("rated") != today):  # auch bestätigt zählt
                 ok = self.model.write_rating(track, fields["rating"])
             if "genre" in fields and fields["genre"] != track.get("genre"):
                 ok = self.model.write_fields(track, {"genre": fields["genre"]}) and ok
             edited.append(track)
             if not ok:
                 failed.add(path)
+        self._phone_writes = False
         self.model.blockSignals(False)
         for track in edited:
             self.model.refresh_track(track)
@@ -1752,6 +1860,8 @@ class MainWindow(QMainWindow):
             return ("home",)
         if page is self.check:
             return ("check",)
+        if page is self.again:
+            return ("again",)
         if page is self.saved:
             return "saved", self.saved.tab
         if page is self.artist:
@@ -1783,6 +1893,8 @@ class MainWindow(QMainWindow):
             self.show_home()
         elif kind == "check":
             self.show_check()
+        elif kind == "again":
+            self.show_again()
         elif kind == "saved":
             self.saved.show_tab(rest[0])
             self.show_saved()
@@ -1972,7 +2084,7 @@ class MainWindow(QMainWindow):
                         ("Im Dateimanager öffnen", lambda: reveal(album.path)),
                         ("In der Bibliothek zeigen", lambda: self.goto_folder(album.path))]
             if self.link.sync:
-                entries.append(("Zu Playlist hinzufügen", None))
+                entries += [("Zu Playlist hinzufügen", None), self._again_entry(album.path)]
         self._fill_sorted(m, entries, lambda: scan_folder(album.path, True))
         m.popup(pos)
 
@@ -2255,7 +2367,7 @@ class MainWindow(QMainWindow):
                 (marks.OK, "Grün wegnehmen" if now == marks.OK else "Grün markieren: fertig"),
                 (marks.TODO, "Rot wegnehmen" if now == marks.TODO else "Rot markieren: noch offen"))]
         if self.link.sync:
-            entries.append(("Zu Playlist hinzufügen", None))
+            entries += [("Zu Playlist hinzufügen", None), self._again_entry(path)]
         self._fill_sorted(m, entries, lambda: scan_folder(path, True))
         m.popup(view.viewport().mapToGlobal(pos))
 
@@ -2493,7 +2605,8 @@ class MainWindow(QMainWindow):
     def _update_nav(self):
         """Welcher Eintrag links leuchtet. Albumseiten und Playlists gehören zu keinem, außer das Album läuft gerade."""
         page = self.pages.currentWidget()
-        key = {self.home: "start", self.results: "search", self.saved: "saved", self.check: "check"}.get(page)
+        key = {self.home: "start", self.results: "search", self.saved: "saved", self.check: "check",
+               self.again: "again"}.get(page)
         if page is self.library:
             key = "dj" if self._dj else None if self._playlist else "library"
             if self._album:
@@ -2507,7 +2620,8 @@ class MainWindow(QMainWindow):
         page = self.pages.currentWidget()
         if page is not self.library:
             return [(self.artist.name.text() if page is self.artist else
-                     {self.home: "Start", self.saved: "Gemerkt", self.results: "Suche", self.check: "Prüfen"}[page], "")]
+                     {self.home: "Start", self.saved: "Gemerkt", self.results: "Suche", self.check: "Prüfen",
+                      self.again: "Neu bewerten"}[page], "")]
         if self._playlist:
             return [(f"Playlist: {self._playlist.name}", "")]
         if self._dj:
@@ -2535,6 +2649,9 @@ class MainWindow(QMainWindow):
         page = self.pages.currentWidget()
         if page is self.check:
             self.foot.setText("Klick öffnet den Ordner, Klick auf den Punkt links macht ihn grün, rot oder wieder leer")
+            return
+        if page is self.again:
+            self.foot.setText("Klick öffnet das Album. Ein Strich unter einem Stern zeigt, wie viele es früher waren")
             return
         if page is not self.library:
             view = self.saved.views[self.saved.tab] if page is self.saved else self.artist.view if page is self.artist else None
@@ -2580,7 +2697,7 @@ class MainWindow(QMainWindow):
         rest = "  ·  ".join(x for x in (track.get("artist"), track.get("album")) if x)
         self.now.set_text(title, rest)
         self.now_stars.setEnabled(True)
-        self.now_stars.set_rating(track.get("rating"))
+        self.now_stars.set_rating(self.model.shown_rating(track))
         self._update_dj_button()
         self.mix.set_playing(track["path"])
         self.now.setCursor(Qt.PointingHandCursor)
@@ -2714,6 +2831,7 @@ class MainWindow(QMainWindow):
                 self.link.configure(cfg)
                 self.djsync.configure(self.link.sync)
                 self.inbox.configure(self.link.sync)
+                self.round.configure(self.link.sync)
                 self.message("Abgleich mit gonic ist " + ("eingeschaltet" if self.link.sync else "ausgeschaltet"))
             self.state["autoload_last"] = dialog.autoload.isChecked()
             self.state["resume_last"] = dialog.resume.isChecked()
@@ -2833,6 +2951,7 @@ class MainWindow(QMainWindow):
         self.hide()  # das Melden an gonic darf kurz dauern
         self.djsync.stop()
         self.inbox.stop()
+        self.round.stop()
         self.link.close()
         self.player.stop()
         if self.tray:

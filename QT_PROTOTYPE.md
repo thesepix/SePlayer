@@ -25,6 +25,8 @@ Eigener Zustand in `state_qt.json`. Beim ersten Start werden Favoriten, Ordner u
   zwei Jahren vergeben wurden (`SEPLAYER_RATED` in der Datei oder Tag der grünen Markierung), sind nur ein Hinweis und kosten nichts.
 - `seplayer/inbox.py`, `seplayer_qt/phoneinbox.py`: Sterne und Genres vom Handy. Die App legt Titel in Playlists wie
   „Handy Sterne 4“ oder „Handy Genre Braindance, Glitch“, SePlayer schreibt sie in die Dateien und leert die Playlists.
+- `seplayer/rounds.py`, `seplayer_qt/roundview.py`, am Handy `Round.kt`: „Neu bewerten“. Der gemeinsame Stand liegt in
+  Playlists wie „Neu bewerten, früher 4“ und „Neu bewertet am 2026-12-23“; die alten Sterne werden nur ausgeblendet.
 - `seplayer/genres.py`: Genres zum Antippen, Hauptgenre plus Unterart; dieselbe Liste steht in der App (`Genres.kt`).
 - Tray-Icon: Klick = Wiedergabe/Pause; die exe holt es unter Windows 11 selbst aus dem versteckten Bereich (`trayicon.py`).
 - Pfadzeile mit anklickbaren Ebenen, Sterne des laufenden Titels in der Player-Leiste.
