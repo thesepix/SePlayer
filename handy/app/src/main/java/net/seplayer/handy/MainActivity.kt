@@ -11,12 +11,17 @@ import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.drag
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.imePadding
@@ -24,10 +29,13 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.systemBarsPadding
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
@@ -55,7 +63,9 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.KeyboardType
@@ -102,6 +112,7 @@ object Nav {
     var stack by mutableStateOf<List<Page>>(listOf(Page.Tab(0)))
     var player by mutableStateOf(false)
     var rating by mutableStateOf<Song?>(null)
+    var tagging by mutableStateOf<Album?>(null)  // ganzes Album
     var naming by mutableStateOf<Naming?>(null)
     val tab get() = (stack.first() as Page.Tab).n
 
@@ -307,13 +318,117 @@ private fun playInAlbum(song: Song) {
     }
 }
 
+private const val DAY = 86_400_000L
+
 @Composable
 private fun Library() {
+    var part by rememberSaveable { mutableStateOf(0) }
     LaunchedEffect(Unit) { if (Lib.top.isEmpty()) try { Lib.loadTop() } catch (e: Refused) { } }
-    LazyColumn(Modifier.fillMaxSize()) {
-        item { Title("Bibliothek") }
-        if (Lib.top.isEmpty()) item { Hint(if (Lib.online) "Wird geladen …" else "Dafür braucht es einmal eine Verbindung.") }
+    Column(Modifier.fillMaxSize()) {  // bleibt oben stehen
+        Title("Bibliothek")
+        Chips { listOf("Ordner", "Neue Musik", "Ohne Genre").forEachIndexed { n, name -> Chip(name, part == n) { part = n } } }
+        when (part) {
+            0 -> Folders()
+            1 -> NewMusic()
+            else -> Bare()
+        }
+    }
+}
+
+@Composable
+private fun Folders() = Lettered(Lib.top.map { it.name }) { state ->
+    LazyColumn(Modifier.fillMaxSize(), state) {
         items(Lib.top, { it.id }) { FolderRow(it) }
+        if (Lib.top.isEmpty()) item { Hint(if (Lib.online) "Wird geladen …" else "Dafür braucht es einmal eine Verbindung.") }
+    }
+}
+
+@Composable
+private fun TagAlbum(album: Album) = Press(Icons.tag, "Genre und DJ-Tags für ${album.title}", C.dim, 22.dp) {
+    if (album.songs.isNotEmpty()) Nav.tagging = album
+    else Lib.scope.launch {
+        Lib.loadAlbum(album.id)
+        Nav.tagging = Lib.albums[album.id]?.takeIf { it.songs.isNotEmpty() }
+    }
+}
+
+@Composable
+private fun NewMusic() {
+    var want by rememberSaveable { mutableStateOf(0) }
+    val all = Lib.newIds.mapNotNull { Lib.albums[it] }.sortedWith(compareBy({ it.artist.lowercase() }, { it.title.lowercase() }))
+    val filters = listOf<Pair<String, (Album) -> Boolean>>("Alle" to { true }, "Ohne Sterne" to { !it.done },
+        "Ohne Genre" to { Lib.noGenre(it) > 0 },
+        "Ohne DJ-Tag" to { a -> a.songs.any { Lists.text(it.id).isEmpty() } })
+    val shown = all.filter(filters[want].second)
+    Chips { filters.forEachIndexed { n, (name, test) -> Chip("$name ${all.count(test)}", want == n) { want = n } } }
+    Lettered(shown.map { it.artist }) { state ->
+        LazyColumn(Modifier.fillMaxSize(), state) {
+            items(shown, { it.id }) { a -> AlbumRow(a, end = { TagAlbum(a) }) { Nav.album(a.id) } }
+            if (shown.isEmpty()) item {
+                Hint(when {
+                    all.isNotEmpty() -> "Hier fehlt nichts mehr."
+                    Lib.refreshing -> "Wird geladen …"
+                    Lib.newFolder == null -> "Wähle in den Einstellungen den Ordner, in dem deine neue Musik liegt."
+                    else -> "In „${Lib.newFolder?.name}“ liegt gerade nichts."
+                })
+            }
+        }
+    }
+}
+
+/** Alben der ganzen Sammlung ohne Genre. Der Server kann danach nicht suchen, deshalb einmal am Tag alles durchsehen. */
+@Composable
+private fun Bare() {
+    LaunchedEffect(Unit) { if (System.currentTimeMillis() - Lib.bareAt > DAY) Lib.loadBare() }
+    val shown = Lib.bare.map { Lib.albums[it.id]?.takeIf { a -> a.songs.isNotEmpty() } ?: it }
+        .filter { it.songs.isEmpty() || Lib.noGenre(it) > 0 }
+    Row(Modifier.fillMaxWidth().padding(16.dp, 6.dp, 8.dp, 6.dp), verticalAlignment = Alignment.CenterVertically) {
+        Line(when {
+            Lib.bareCount >= 0 -> "Sieht die Sammlung durch: ${Lib.bareCount} Alben …"
+            Lib.bareAt == 0L -> if (Lib.online) "" else "Dafür braucht es einmal eine Verbindung."
+            else -> "${shown.size} Alben ohne Genre"
+        }, 14.sp, C.dim, modifier = Modifier.weight(1f))
+        if (Lib.bareCount < 0) Chip("Neu durchsehen", false) { Lib.loadBare() }
+    }
+    Lettered(shown.map { it.artist }) { state ->
+        LazyColumn(Modifier.fillMaxSize(), state) {
+            items(shown, { it.id }) { a -> AlbumRow(a, progress = false, end = { TagAlbum(a) }) { Nav.album(a.id) } }
+        }
+    }
+}
+
+private fun letter(name: String): String {
+    val c = java.text.Normalizer.normalize(name.trim(), java.text.Normalizer.Form.NFD).firstOrNull()?.uppercaseChar() ?: '#'
+    return if (c in 'A'..'Z') "$c" else "#"
+}
+
+/** Buchstaben am rechten Rand: antippen oder daran entlangfahren springt in der Liste. */
+@Composable
+private fun Lettered(names: List<String>, list: @Composable (LazyListState) -> Unit) {
+    val state = rememberLazyListState()
+    val scope = rememberCoroutineScope()
+    val first = remember(names) {
+        LinkedHashMap<String, Int>().apply { names.forEachIndexed { n, name -> putIfAbsent(letter(name), n) } }.toList()
+    }
+    if (names.size < 30 || first.size < 4) return list(state)
+    Row(Modifier.fillMaxSize()) {
+        Box(Modifier.weight(1f)) { list(state) }
+        Column(Modifier.fillMaxHeight().width(30.dp).padding(vertical = 8.dp).pointerInput(first) {
+            awaitEachGesture {
+                var at = -1
+                fun jump(y: Float) {
+                    val n = (y / size.height * first.size).toInt().coerceIn(first.indices)
+                    if (n != at) scope.launch { state.scrollToItem(first[n].second) }
+                    at = n
+                }
+                val down = awaitFirstDown()
+                down.consume()
+                jump(down.position.y)
+                drag(down.id) { it.consume(); jump(it.position.y) }
+            }
+        }.semantics { contentDescription = "Buchstaben zum Springen" }) {
+            for ((name, _) in first) Box(Modifier.weight(1f).fillMaxWidth(), Alignment.Center) { Line(name, 12.sp, C.accent, true) }
+        }
     }
 }
 
@@ -379,6 +494,8 @@ private fun AlbumView(id: String) {
                     Line(album.artist, 15.sp, lines = 2)
                     Line("${album.songs.size} Titel · ${(album.seconds + 30) / 60} Min.", 13.sp, C.dim)
                     Line(ratedText(album), 13.sp, C.dim)
+                    val genre = Lib.genreOf(album)
+                    if (genre.isNotEmpty()) Line(genre, 16.sp, C.accent, true, 2)
                 }
             }
         }
@@ -396,6 +513,7 @@ private fun AlbumView(id: String) {
                     Lib.heart(album, !album.hearted)
                 }
                 Spacer(Modifier.weight(1f))
+                Press(Icons.tag, "Genre und DJ-Tags für das ganze Album") { Nav.tagging = album }
                 val pinned = id in Lib.pinned
                 Press(Icons.load, if (pinned) "Nicht mehr auf dem Handy behalten" else "Auf dem Handy behalten",
                     if (pinned || Lib.offline(album)) C.accent else C.fg) { Lib.pin(album, !pinned) }
@@ -429,7 +547,8 @@ private fun MiniPlayer() {
             Cover(song.cover, 46.dp)
             Column(Modifier.weight(1f).padding(horizontal = 12.dp)) {
                 Line(song.title, 15.sp, bold = true)
-                Line(if (Play.failed) "Wartet auf Verbindung" else song.artist, 13.sp, C.dim)
+                Line(if (Play.failed) "Wartet auf Verbindung" else
+                    listOf(Genres.shown(Lib.genreOf(song)), song.artist).filter { it.isNotEmpty() }.joinToString(" · "), 13.sp, C.dim)
             }
             Press(if (Play.playing) Icons.pause else Icons.play, if (Play.playing) "Pause" else "Abspielen") { Play.toggle() }
             Press(Icons.next, "Nächster Titel") { Play.next() }
@@ -461,6 +580,12 @@ private fun FullPlayer() {
                 Line(song.title, 22.sp, bold = true, lines = 2, modifier = Modifier.padding(top = 18.dp))
                 Line("${song.artist} · ${Lib.albums[song.albumId]?.title ?: song.album}", 15.sp, C.accent, lines = 2,
                     modifier = Modifier.clickable { Nav.album(song.albumId) }.padding(vertical = 6.dp))
+                val genre = Genres.shown(Lib.genreOf(song))
+                Row(Modifier.clip(RoundedCornerShape(8.dp)).clickable { Nav.rating = song }.padding(vertical = 6.dp),
+                    Arrangement.spacedBy(8.dp), Alignment.CenterVertically) {
+                    Icon(Icons.tag, C.dim, 18.dp)
+                    Line(genre.ifEmpty { "Genre setzen" }, 18.sp, if (genre.isEmpty()) C.dim else C.fg, genre.isNotEmpty())
+                }
                 Slider(drag ?: if (Play.duration > 0) (Play.position / Play.duration.toFloat()).coerceIn(0f, 1f) else 0f,
                     { drag = it }, onValueChangeFinished = {
                         drag?.let { Play.seek((it * Play.duration).toLong()) }
@@ -490,19 +615,37 @@ private fun FullPlayer() {
     }
 }
 
+/** „Fertig“ bleibt unten stehen, der Rest lässt sich verschieben. */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun TagSheet(done: () -> Unit, content: @Composable ColumnScope.() -> Unit) =
+    ModalBottomSheet(done, sheetState = rememberModalBottomSheetState(true), containerColor = C.side) {
+        Column(Modifier.padding(horizontal = 18.dp).imePadding()) {
+            Column(Modifier.weight(1f, false).verticalScroll(rememberScrollState()).padding(bottom = 10.dp), content = content)
+            Wide("Fertig") { done() }
+            Spacer(Modifier.padding(5.dp))
+        }
+    }
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun Sheets() {
     Nav.rating?.let { song ->
-        ModalBottomSheet({ Nav.rating = null }, sheetState = rememberModalBottomSheetState(true), containerColor = C.side) {
-            Column(Modifier.verticalScroll(rememberScrollState()).padding(18.dp, 0.dp, 18.dp, 18.dp)) {
-                Line(song.title, 19.sp, bold = true, lines = 2)
-                Line(song.artist, 14.sp, C.dim)
-                Spacer(Modifier.padding(6.dp))
-                BigStars(song)
-                DjChoices(song)
-                Wide("Fertig") { Nav.rating = null }
-            }
+        TagSheet({ Nav.rating = null }) {
+            Line(song.title, 19.sp, bold = true, lines = 2)
+            Line(song.artist, 14.sp, C.dim)
+            Spacer(Modifier.padding(6.dp))
+            BigStars(song)
+            GenreChoices(listOf(song))
+            DjChoices(listOf(song))
+        }
+    }
+    Nav.tagging?.let { album ->
+        TagSheet({ Nav.tagging = null }) {
+            Line(album.title, 19.sp, bold = true, lines = 2)
+            Line("Gilt für alle ${album.songs.size} Titel", 14.sp, C.dim)
+            GenreChoices(album.songs)
+            DjChoices(album.songs)
         }
     }
     Nav.naming?.let { naming ->

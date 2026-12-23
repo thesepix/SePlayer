@@ -21,6 +21,7 @@ class GonicLink(QObject):
     continued = Signal(str)                 # angenommen: dieser Titel spielt jetzt
     lists_changed = Signal()                # Lieblingsalben oder Playlists neu (auch leer: ausgeschaltet)
     upload_changed = Signal(str, bool)      # Sterne übertragen: Stand als Satz, läuft noch?
+    stars_missing = Signal(object)          # {Datei: Sterne}, die nur der Server hat
     _uploaded = Signal(object, str, bool)   # aus dem Hintergrund: Upload, Stand, läuft noch?
     refreshed = Signal()                    # der Server hat Herzen und Playlists geliefert
     failed = Signal(str)                    # etwas, das der Nutzer wollte, ging nicht
@@ -234,6 +235,8 @@ class GonicLink(QObject):
             if not running:
                 self._upload = None
             self.upload_changed.emit(text, running)
+            if not running and upload.missing:
+                self.stars_missing.emit(upload.missing)
 
     # --- Lieblingsalben und Playlists ---
     def run(self, work, then, changes=False, quiet=False):

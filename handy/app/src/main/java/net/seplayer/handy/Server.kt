@@ -15,12 +15,12 @@ const val CLIENT = "SePlayer-Handy"
 data class Song(
     val id: String, val title: String, val artist: String, val albumId: String, val album: String,
     val track: Int, val disc: Int, val duration: Int, val size: Long, val suffix: String, val cover: String,
-    val stars: Int,
+    val stars: Int, val genre: String = "",
 ) {
     fun json(): JSONObject = JSONObject().put("id", id).put("title", title).put("artist", artist)
         .put("albumId", albumId).put("album", album).put("track", track).put("discNumber", disc)
         .put("duration", duration).put("size", size).put("suffix", suffix).put("coverArt", cover)
-        .put("userRating", stars)
+        .put("userRating", stars).put("genre", genre)
 
     companion object {
         fun of(j: JSONObject) = Song(
@@ -28,29 +28,34 @@ data class Song(
             j.optString("displayArtist").ifEmpty { j.optString("artist") },
             j.optString("albumId").ifEmpty { j.optString("parent") }, j.optString("album"),
             j.optInt("track"), j.optInt("discNumber"), j.optInt("duration"), j.optLong("size"),
-            j.optString("suffix"), j.optString("coverArt"), j.optInt("userRating"),
+            j.optString("suffix"), j.optString("coverArt"), j.optInt("userRating"), genre(j),
         )
     }
 }
 
+/** Mehrere Genres schickt der Server einzeln, in der Datei stehen sie mit Komma. */
+private fun genre(j: JSONObject): String =
+    j.objects("genres").map { it.optString("name") }.filter { it.isNotEmpty() }.distinct().joinToString(", ")
+        .ifEmpty { j.optString("genre") }
+
 /** `songs` ist leer, solange das Album nur aus einer Liste bekannt ist. */
 data class Album(
     val id: String, val title: String, val artist: String, val cover: String, val hearted: Boolean,
-    val count: Int, val songs: List<Song>,
+    val count: Int, val songs: List<Song>, val genre: String = "",
 ) {
     val rated get() = songs.count { it.stars > 0 }
     val done get() = songs.isNotEmpty() && rated == songs.size
     val seconds get() = songs.sumOf { it.duration }
 
     fun json(): JSONObject = JSONObject().put("id", id).put("name", title).put("artist", artist)
-        .put("coverArt", cover).put("songCount", count).put("song", JSONArray(songs.map { it.json() }))
+        .put("coverArt", cover).put("songCount", count).put("genre", genre).put("song", JSONArray(songs.map { it.json() }))
         .apply { if (hearted) put("starred", "1") }
 
     companion object {
         fun of(j: JSONObject) = Album(
             j.optString("id"), j.optString("name").ifEmpty { j.optString("title") },
             j.optString("displayArtist").ifEmpty { j.optString("artist") }, j.optString("coverArt"),
-            j.has("starred"), j.optInt("songCount"), j.objects("song").map(Song::of),
+            j.has("starred"), j.optInt("songCount"), j.objects("song").map(Song::of), genre(j),
         )
     }
 }
@@ -143,6 +148,10 @@ class Server(val login: Login, private val timeout: Int = 15_000) {
     }
 
     fun album(id: String) = Album.of(call("getAlbum", "id" to id).getJSONObject("album"))
+
+    /** Alle Alben ohne Titel, je Aufruf höchstens 500. */
+    fun albums(offset: Int) = (call("getAlbumList2", "type" to "alphabeticalByName", "size" to "500", "offset" to "$offset")
+        .optJSONObject("albumList2") ?: JSONObject()).objects("album").map(Album::of)
 
     /** Neueste Herzen zuerst. */
     fun hearts() = (call("getStarred2").optJSONObject("starred2") ?: JSONObject()).objects("album")

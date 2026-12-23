@@ -16,7 +16,7 @@ from PySide6.QtWidgets import (QApplication, QFileDialog, QFrame, QHBoxLayout, Q
                                QMainWindow, QMenu, QMessageBox, QPushButton, QSplitter, QStackedWidget,
                                QSystemTrayIcon, QVBoxLayout, QWidget, QWidgetAction)
 
-from seplayer import djlists, djtags, gonic, marks, mixplan
+from seplayer import djlists, djtags, genres, gonic, inbox, marks, mixplan
 from seplayer import state as statelib
 from seplayer import tags as taglib
 from seplayer.util import title_from_filename
@@ -30,6 +30,7 @@ from .dialogs import ConvertDialog, OrganizeDialog, PreferencesDialog, Propertie
 from .djindex import DjIndex
 from .djview import CommentsDialog
 from .djsync import DjSync, PhoneDialog
+from .phoneinbox import PhoneInbox
 from .gonic_link import GonicLink
 from .mixpanel import MixPanel, start_drag
 from .home import HomePage, NavBar, album_of, finished, remember_folder
@@ -484,7 +485,7 @@ class MainWindow(QMainWindow):
         self.tree.mark_of = self._tree_mark
         self.tree.mark_clicked.connect(lambda path: self._mark(path, NEXT[self.marks.get(path)]))
         self.check.mark_of = self.marks.get
-        self.checks.confirmed = self.marks.confirmed
+        self.checks.verdict = self.marks.verdict
         self.check.list.opened.connect(self._open_checked)
         self.check.list.mark.connect(lambda path: self._mark(path, NEXT[self.marks.get(path)]))
         self.check.again.connect(lambda: self._refresh_checks(force=True))
@@ -496,14 +497,10 @@ class MainWindow(QMainWindow):
         self.model.track_edited.connect(lambda _track: self._check_timer.start())
         bar = self.library.check
         bar.marked.connect(lambda mark: self._mark(self._check_target(), mark))
-        bar.pick.connect(self._select_paths)
         bar.cover.connect(lambda: self._make_cover())
-        bar.numbers.connect(self._numbers_from_names)
-        bar.names.connect(self._names_from_tags)
-        bar.adverts.connect(self._clear_adverts)
-        bar.stars.connect(self._confirm_stars)
-        bar.trash.connect(self._trash_others)
-        bar.djtags.connect(self._write_old_djtags)
+        bar.repair.connect(self._repair)
+        bar.other.connect(self._overrule)
+        bar.undo.connect(lambda kind: self._set_fine(kind, False))
         self.library.dj.chosen.connect(self.show_dj)
         self.library.dj.comments.clicked.connect(self._show_old_comments)
         self.library.dj.plan.clicked.connect(self._show_mix)
@@ -563,7 +560,13 @@ class MainWindow(QMainWindow):
         self.djsync.apply = self._dj_from_phone
         self.djsync.ask = lambda text: QMessageBox.question(self, "DJ-Tags am Handy", text) == QMessageBox.Yes
         self.djsync.note.connect(lambda text, running: text and self.message(text, 60000 if running else 10000))
-        self.link.skip = self.djsync.lists.owns
+        self.link.skip = lambda listed: self.djsync.lists.owns(listed) or inbox.owns(listed)
+        self.inbox = PhoneInbox(self)
+        self.inbox.apply = self._from_phone
+        self.inbox.new_folder = lambda: self.state.get("new_folder")
+        self.inbox.note.connect(lambda text: self.message(text, 10000))
+        self.link.refreshed.connect(self.inbox.kick)
+        self.link.stars_missing.connect(self._stars_from_server)
         self.link.refreshed.connect(self._look_at_phone)
         self.dj.changed.connect(lambda _scanned: self.djsync.kick())
         self.library.dj.phone.clicked.connect(self._choose_phone_tags)
@@ -632,6 +635,7 @@ class MainWindow(QMainWindow):
         self.tree.setFocus()
         self.link.configure(gonic.load_config())
         self.djsync.configure(self.link.sync)
+        self.inbox.configure(self.link.sync)
         self._refresh_collection()
         if self.state.get("start_home", True):
             self.show_home()  # der letzte Ordner lädt dahinter, „Bibliothek“ führt zu ihm zurück
@@ -729,6 +733,56 @@ class MainWindow(QMainWindow):
         if path:
             self._mark(path, None if self.marks.get(path) == mark else mark)
 
+    def _repair(self, finding, pos):
+        """Hinweis angeklickt: gleich die passende Reparatur, als Dialog oder als kleines Menü."""
+        kind, result = finding.kind, self.library.check.result
+        old_tags = any(not result.files[p]["djtags"] and djtags.effective("", result.files[p]["old_comment"])
+                       for p in finding.paths if p in result.files)
+        dialog = {"cover": self._make_cover, "name": self._names_from_tags, "kommentar": self._clear_adverts,
+                  "dateien": self._trash_others, "nummer": self._numbers_from_names if from_names(result) else None,
+                  "dj": self._write_old_djtags if old_tags else None}.get(kind)
+        if dialog:
+            dialog()
+            return
+        tracks = [self._track_of(p) for p in finding.paths]
+        if kind == "tags":
+            self._select_paths(finding.paths)
+            self._open_properties(tracks)
+            return
+        if kind == "genre":
+            m = self._genre_menu(tracks)
+        elif kind == "dj":
+            m = self._dj_menu(tracks)
+        else:
+            m = QMenu(self)
+            if kind == "sterne":
+                for stars in range(5, 0, -1):
+                    m.addAction("★" * stars, lambda s=stars: self._rate_tracks(tracks, s))
+            elif kind in ("alt", "datum"):
+                m.addAction("Sterne bestätigen: stimmen noch", lambda: self._confirm_stars(tracks))
+        self._add_overrule(m, finding)
+        m.setAttribute(Qt.WA_DeleteOnClose)
+        m.popup(pos)
+
+    def _overrule(self, finding, pos):
+        m = QMenu(self)
+        m.setAttribute(Qt.WA_DeleteOnClose)
+        self._add_overrule(m, finding)
+        m.popup(pos)
+
+    def _add_overrule(self, m, finding):
+        if m.actions():
+            m.addSeparator()
+        if finding.paths and finding.kind != "dateien":
+            m.addAction("Titel in der Liste zeigen", lambda: self._select_paths(finding.paths))
+        m.addAction("Passt so, hier nicht mehr melden", lambda: self._set_fine(finding.kind, True))
+
+    def _set_fine(self, kind, on):
+        result = self.library.check.result
+        self.marks.set_fine(result.path, kind, on, result.sign)
+        self.checks.look(result.path)
+        self.message("Wird bei diesem Album nicht mehr gemeldet" if on else "Wird wieder gemeldet")
+
     def _select_paths(self, paths):
         self.table.select_paths(paths, paths[0] if paths else None, 0)
         self.table.take_focus()
@@ -767,10 +821,8 @@ class MainWindow(QMainWindow):
             done = sum(self.model.write_fields(self._track_of(p), {"comment": ""}) for p in paths)
             self.message(f"{done} Kommentare geleert")
 
-    def _confirm_stars(self):
+    def _confirm_stars(self, tracks):
         """Dieselben Sterne mit dem heutigen Datum."""
-        paths = next((f.paths for f in self.library.check.result.findings if f.kind == "alt"), [])
-        tracks = [self._track_of(p) for p in paths]
         done = sum(self.model.write_rating(t, t["rating"]) for t in tracks)
         self.message(f"{done} Bewertungen bestätigt")
         self._check_timer.start()
@@ -1195,6 +1247,61 @@ class MainWindow(QMainWindow):
         if failed:
             self.message(f"DJ-Tags vom Handy: {len(failed)} Dateien ließen sich nicht ändern, neuer Versuch später", 10000)
         return failed
+
+    def _from_phone(self, changes):
+        """{Datei: {„rating“/„genre“: Wert}} in die Dateien schreiben; liefert die, bei denen es nicht ging."""
+        shown = {t["path"]: t for t in (*self.model.tracks, self.player.current) if t}
+        failed, edited = set(), []
+        self.model.blockSignals(True)
+        for path, fields in changes.items():
+            track = shown.get(path) or taglib.read_metadata(path)
+            ok = True
+            if "rating" in fields and fields["rating"] != track.get("rating"):
+                ok = self.model.write_rating(track, fields["rating"])
+            if "genre" in fields and fields["genre"] != track.get("genre"):
+                ok = self.model.write_fields(track, {"genre": fields["genre"]}) and ok
+            edited.append(track)
+            if not ok:
+                failed.add(path)
+        self.model.blockSignals(False)
+        for track in edited:
+            self.model.refresh_track(track)
+        return failed
+
+    def _stars_from_server(self, missing):
+        if self._ask_changes("Sterne vom Handy", f"Am Server stehen Sterne für {len(missing)} Titel, die in deinen Dateien "
+                             "noch keine haben, meist vom Handy. In die Dateien schreiben?",
+                             [f"{'★' * stars}  {os.path.basename(path)}" for path, stars in missing.items()]):
+            failed = self._from_phone({path: {"rating": stars} for path, stars in missing.items()})
+            self.message(f"{len(missing) - len(failed)} Bewertungen in die Dateien geschrieben", 10000)
+
+    def _genre_menu(self, tracks):
+        """Hauptgenre und Unterart zum Anklicken. Noch einmal dasselbe nimmt es wieder weg."""
+        m = QMenu("Genre", self)
+
+        def put(main, sub=""):
+            now = {genres.choose(t.get("genre"), main, sub) for t in tracks}
+            text = now.pop() if len(now) == 1 else ", ".join(filter(None, (main, sub)))
+            done = sum(self.model.write_fields(t, {"genre": text}) for t in tracks)
+            self.message(f"Genre „{text or 'ohne'}“ bei {done} Titel{'n' if done != 1 else ''}")
+        have = [genres.split(t.get("genre")) for t in tracks]
+        for main, subs in genres.MAIN.items():
+            on = all(g[:1] == [main] for g in have)
+            if not subs:
+                a = m.addAction(main, lambda main=main: put(main))
+                a.setCheckable(True)
+                a.setChecked(on)
+                continue
+            menu = m.addMenu(main)
+            menu.menuAction().setCheckable(True)
+            menu.menuAction().setChecked(on)
+            for sub in ("", *subs):
+                a = menu.addAction(sub or f"nur {main}", lambda main=main, sub=sub: put(main, sub))
+                a.setCheckable(True)
+                a.setChecked(all(g == [main, *filter(None, [sub])] for g in have))
+                if not sub:
+                    menu.addSeparator()
+        return m
 
     def _new_dj_genre(self, tracks):
         text, ok = QInputDialog.getText(self, "Neues Genre", "Name, zum Beispiel „Braindance Techno“:")
@@ -2182,7 +2289,9 @@ class MainWindow(QMainWindow):
             self.model.write_rating(self._track_at(row), stars)
 
     def rate_selection(self, stars):
-        tracks = self.selected_tracks()
+        self._rate_tracks(self.selected_tracks(), stars)
+
+    def _rate_tracks(self, tracks, stars):
         failed = []
         self.model.blockSignals(True)  # bei vielen Dateien EINE Meldung statt eines Dialogs je Datei
         for t in tracks:
@@ -2248,6 +2357,10 @@ class MainWindow(QMainWindow):
         dj.setParent(m, dj.windowFlags())
         dj.setTitle("DJ-Tags" + n)
         actions.append(dj.menuAction())
+        genre = self._genre_menu(tracks)
+        genre.setParent(m, genre.windowFlags())
+        genre.setTitle("Genre" + n)
+        actions.append(genre.menuAction())
         if self.link.sync:
             paths = [t["path"] for t in tracks]
             sub = self._add_playlist_menu(m, lambda: paths)
@@ -2260,8 +2373,8 @@ class MainWindow(QMainWindow):
         m.addActions(sorted(actions, key=lambda a: a.text().casefold()))  # alphabetisch (Nutzerwunsch)
         m.popup(self.table.viewport().mapToGlobal(pos))
 
-    def _open_properties(self):
-        tracks = self.selected_tracks()
+    def _open_properties(self, tracks=None):
+        tracks = tracks or self.selected_tracks()
         if tracks:
             folders = {album_folder(os.path.dirname(t["path"])) for t in tracks}
             make = (lambda: self._make_cover(next(iter(folders)))) if len(folders) == 1 else None
@@ -2600,6 +2713,7 @@ class MainWindow(QMainWindow):
                     QMessageBox.warning(self, "Einstellungen", "Die Einstellungen für gonic ließen sich nicht speichern.")
                 self.link.configure(cfg)
                 self.djsync.configure(self.link.sync)
+                self.inbox.configure(self.link.sync)
                 self.message("Abgleich mit gonic ist " + ("eingeschaltet" if self.link.sync else "ausgeschaltet"))
             self.state["autoload_last"] = dialog.autoload.isChecked()
             self.state["resume_last"] = dialog.resume.isChecked()
@@ -2718,6 +2832,7 @@ class MainWindow(QMainWindow):
             self._loader.cancelled = True
         self.hide()  # das Melden an gonic darf kurz dauern
         self.djsync.stop()
+        self.inbox.stop()
         self.link.close()
         self.player.stop()
         if self.tray:

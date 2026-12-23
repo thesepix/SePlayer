@@ -74,7 +74,7 @@ class TestRules(unittest.TestCase):
         old = (today - timedelta(days=800)).isoformat()
         fresh = (today - timedelta(days=700)).isoformat()
         self.assertEqual(found(fresh), ([], 100))
-        self.assertEqual(found(old), (["alt"], 90))
+        self.assertEqual(found(old), (["alt"], 100))
         self.assertEqual(found(old, fresh), ([], 100))    # später grün markiert
         self.assertEqual(found(""), (["datum"], 100))     # nur ein Hinweis
 

@@ -389,7 +389,7 @@ class ConvertDialog(QDialog):
 class GonicSettings(QGroupBox):
     """Zugang zum Musikserver. Das Passwort wird nur in Salt+Token umgerechnet und nie gespeichert."""
     _tested = Signal(int, str)
-    UPLOAD = "Alle Sterne zum Server übertragen"
+    UPLOAD = "Alle Sterne mit dem Server abgleichen"
 
     def __init__(self, cfg):
         super().__init__("Musikserver gonic")
@@ -415,8 +415,8 @@ class GonicSettings(QGroupBox):
         self.test.clicked.connect(self._test)
         self.upload = QPushButton(self.UPLOAD)
         self.upload.setAutoDefault(False)
-        self.upload.setToolTip("Damit auch das Handy die Sterne aus deinen Dateien zeigt. Die Dateien bleiben unverändert,\n"
-                               "und wo am Server schon andere Sterne stehen, bleiben diese. Neue meldet SePlayer von selbst.")
+        self.upload.setToolTip("Damit auch das Handy die Sterne aus deinen Dateien zeigt. Wo am Server schon andere Sterne stehen,\n"
+                               "bleiben diese. Fehlen in deinen Dateien Sterne vom Handy, wirst du am Ende gefragt.")
         self.upload.clicked.connect(self._start_upload)
         self.link = None
         self.upload.setEnabled(False)

@@ -20,9 +20,9 @@ class Marks:
         try:
             with open(self._file(), encoding="utf-8") as fh:
                 for m in json.load(fh)["marks"]:
-                    if m["mark"] in (OK, TODO):
+                    if m["mark"] in (OK, TODO) or m.get("fine"):
                         self._marks[_key(m["path"])] = {"path": m["path"], "mark": m["mark"], "sign": m.get("sign") or "",
-                                                    "at": m.get("at") or ""}
+                                                    "at": m.get("at") or "", "fine": list(m.get("fine") or ())}
         except FileNotFoundError:
             pass
         except (OSError, ValueError, KeyError, TypeError, AttributeError):
@@ -50,10 +50,25 @@ class Marks:
         entry = self._marks.get(_key(path))
         return entry["at"] if entry and entry["mark"] == OK else ""
 
+    def fine(self, path):
+        """Bereiche (check.KINDS), bei denen der Nutzer hier „Passt so“ gesagt hat."""
+        return tuple(self._marks.get(_key(path), {}).get("fine", ()))
+
+    def set_fine(self, path, kind, on, sign=""):
+        fine = [k for k in self.fine(path) if k != kind] + [kind] * bool(on)
+        old = self._marks.get(_key(path)) or {"mark": None, "at": "", "sign": ""}
+        self._put(path, old["mark"], sign or old["sign"], old["at"], fine)
+
+    def verdict(self, path):
+        """Was der Nutzer zu diesem Ordner gesagt hat, für die Prüfung."""
+        return self.confirmed(path), self.fine(path)
+
     def set(self, path, mark, sign=""):
-        if mark:
-            self._marks[_key(path)] = {"path": os.path.normpath(path), "mark": mark, "sign": sign,
-                                       "at": time.strftime("%Y-%m-%d")}
+        self._put(path, mark, sign, time.strftime("%Y-%m-%d"), list(self.fine(path)))
+
+    def _put(self, path, mark, sign, at, fine):
+        if mark or fine:
+            self._marks[_key(path)] = {"path": os.path.normpath(path), "mark": mark, "sign": sign, "at": at, "fine": fine}
         else:
             self._marks.pop(_key(path), None)
         self._count()

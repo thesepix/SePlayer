@@ -4,11 +4,11 @@ import os
 from collections import Counter
 
 from PySide6.QtCore import QAbstractListModel, QModelIndex, QRectF, QSize, Qt, Signal
-from PySide6.QtGui import QFont, QPainter, QPen
+from PySide6.QtGui import QCursor, QFont, QPainter, QPen
 from PySide6.QtWidgets import (QAbstractButton, QFrame, QHBoxLayout, QLabel, QListView, QMenu, QPushButton, QSizePolicy,
                                QStyledItemDelegate, QVBoxLayout, QWidget)
 
-from seplayer import check, djtags
+from seplayer import check
 from seplayer.marks import OK, TODO
 
 from . import theme
@@ -118,14 +118,10 @@ class ScoreRing(QWidget):
 
 class CheckBar(QFrame):
     marked = Signal(object)        # OK, TODO oder None
-    pick = Signal(list)            # Fehler angeklickt: diese Titel in der Liste markieren
     cover = Signal()
-    numbers = Signal()
-    names = Signal()
-    adverts = Signal()
-    djtags = Signal()
-    trash = Signal()
-    stars = Signal()
+    repair = Signal(object, object)  # Hinweis angeklickt: Finding, Stelle am Bildschirm für ein Menü
+    other = Signal(object, object)   # dasselbe mit der rechten Maustaste
+    undo = Signal(str)               # doch wieder melden: Bereich
 
     def __init__(self):
         super().__init__()
@@ -140,11 +136,10 @@ class CheckBar(QFrame):
         self.text.setTextFormat(Qt.RichText)
         self.text.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
         self.text.linkActivated.connect(self._on_link)
-        self.fix = QPushButton("Beheben")
-        self.fix.setObjectName("small")
-        self.fix.setFocusPolicy(Qt.NoFocus)
-        self.fix.setMenu(QMenu(self.fix))
-        self.fix.menu().aboutToShow.connect(self._fill_menu)
+        self._link = ""
+        self.text.linkHovered.connect(self._on_hover)
+        self.text.setContextMenuPolicy(Qt.CustomContextMenu)
+        self.text.customContextMenuRequested.connect(lambda _pos: self._on_link(self._link, True))
         lay = QHBoxLayout(self)
         lay.setContentsMargins(12, 6, 10, 6)
         lay.setSpacing(8)
@@ -154,16 +149,18 @@ class CheckBar(QFrame):
         lay.addWidget(self.bad)
         lay.addSpacing(6)
         lay.addWidget(self.text, 1)
-        lay.addWidget(self.fix)
         self.hide()
 
-    def _on_link(self, link):
-        if link == "cover":
+    def _on_hover(self, link):
+        self._link = link
+
+    def _on_link(self, link, right=False):
+        if link.isdecimal():
+            (self.other if right else self.repair).emit(self.result.findings[int(link)], QCursor.pos())
+        elif link == "cover":
             self.cover.emit()
-        elif self.result.findings[int(link)].kind == "dateien":
-            self.trash.emit()
-        else:
-            self.pick.emit(self.result.findings[int(link)].paths)
+        elif link:
+            self.undo.emit(link.removeprefix("fine:"))
 
     def show_mark(self, mark):
         self.good.setChecked(mark == OK)
@@ -174,45 +171,23 @@ class CheckBar(QFrame):
         self.score.show_result(result)
         if result is None:
             self.text.setText(f"<span style='color:{theme.colors['dim']}'>Wird geprüft …</span>")
-            self.fix.hide()
             return
         parts = []
         for n, f in enumerate(result.findings):
             col = theme.colors["dim" if f.kind in check.HINTS else "warn"]
             text = html.escape(f.text).replace(" ", "&nbsp;")
-            link = n if f.paths else "cover" if f.kind == "cover" else None  # fehlende Cover.jpg: gleich machen
-            parts.append(f"<span style='color:{col}'>{text}</span>" if link is None
-                         else f"<a href='{link}' style='color:{col}'>{text}</a>")
+            parts.append(f"<a href='{n}' title='Klick: beheben. Rechte Maustaste: „Passt so“' style='color:{col}'>{text}</a>")
         good = theme.colors["good"]
-        if not any(f.kind == "cover" for f in result.findings):  # der Nutzer will sehen, dass es passt
+        fine = list(dict.fromkeys(f.kind for f in result.fine))
+        for kind in fine:
+            parts.append(f"<a href='fine:{kind}' title='Klick: doch wieder melden' style='color:{theme.colors['dim']}; "
+                         f"text-decoration:none'>{check.KINDS.get(kind, 'Datum').replace(' ', '&nbsp;')}:&nbsp;passt&nbsp;so</a>")
+        if "cover" not in fine and not any(f.kind == "cover" for f in result.findings):  # der Nutzer will sehen, dass es passt
             parts.insert(0, f"<a href='cover' title='Cover.jpg mit 500×500 liegt im Ordner und steckt in jeder Datei. "
                             f"Klick: anderes Cover nehmen' style='color:{good}; text-decoration:none'>✓&nbsp;Cover&nbsp;passt</a>")
         if not result.errors():
             parts.insert(0, f"<span style='color:{good}'>Keine&nbsp;Fehler&nbsp;gefunden</span>")
         self.text.setText(" &nbsp;·&nbsp; ".join(parts))
-        self.fix.setVisible(bool(self.repairs()))
-
-    def repairs(self):
-        """[(Text, Signal)]: was sich an diesem Album reparieren lässt."""
-        if not self.result:
-            return []
-        kinds = {f.kind for f in self.result.findings}
-        old_tags = any(not f["djtags"] and djtags.effective("", f["old_comment"]) for f in self.result.files.values())
-        return [(text, signal) for text, signal, wanted in (
-            ("Cover machen …", self.cover, "cover" in kinds),
-            ("Dateien nach den Tags umbenennen …", self.names, "name" in kinds),
-            ("DJ-Tags aus alten Kommentaren schreiben …", self.djtags, old_tags),
-            ("Herumliegende Dateien löschen …", self.trash, "dateien" in kinds),
-            ("Sterne bestätigen: stimmen noch", self.stars, "alt" in kinds),
-            ("Titelnummern aus den Dateinamen übernehmen …", self.numbers, bool(from_names(self.result))),
-            ("Werbung aus den Kommentaren löschen …", self.adverts, "kommentar" in kinds)) if wanted]
-
-    def _fill_menu(self):
-        """Erst beim Aufklappen füllen: So verschwindet kein Eintrag unter der Maus, wenn gerade neu geprüft wird."""
-        menu = self.fix.menu()
-        menu.clear()
-        for text, signal in self.repairs():
-            menu.addAction(text, signal.emit)  # das Signal selbst nimmt Qt hier stillschweigend nicht an
 
 
 def from_names(result):
@@ -297,7 +272,7 @@ class _RowDelegate(QStyledItemDelegate):
         if above != ".":
             p.drawText(QRectF(x + used, box.y() + 5, w - used, 19), Qt.AlignVCenter,
                        fm.elidedText(above, Qt.ElideMiddle, int(w - used)))
-        errors = r.errors() if view.kind != "dj" else r.findings
+        errors = r.errors() if view.kind not in check.HINTS else [f for f in r.findings if f.kind == view.kind]
         p.setPen(theme.color("warn" if errors else "good"))
         text = "  ·  ".join(f.text for f in errors) or "Keine Fehler gefunden"
         p.drawText(QRectF(x, box.y() + 24, w, 19), Qt.AlignVCenter, fm.elidedText(text, Qt.ElideRight, int(w)))

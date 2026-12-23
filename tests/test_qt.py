@@ -22,7 +22,7 @@ try:
     from PySide6.QtGui import QDragEnterEvent, QDropEvent
     from PySide6.QtTest import QTest
     from PySide6.QtWidgets import QApplication, QMessageBox
-    from seplayer_qt import albums, checkview, covermaker, dialogs, djsync, djview, mixpanel, models, watch, window
+    from seplayer_qt import albums, covermaker, dialogs, djsync, djview, mixpanel, models, watch, window
     from seplayer_qt.library import PATH
     from seplayer_qt.models import COLUMN_IDS, RATING_COL, TITLE_COL
     from seplayer_qt.stars import STAR_GAP, STAR_SIZE, stars_rect
@@ -34,7 +34,7 @@ except ImportError:
 
 from fake_gonic import PASSWORD, USER, FakeGonic
 
-from seplayer import check, djlists, djtags, fileops, gonic
+from seplayer import check, djlists, djtags, fileops, gonic, marks
 from seplayer import state as statelib
 from seplayer import tags as taglib
 
@@ -1434,6 +1434,50 @@ class TestDjPhone(QtCase):
         self.assertEqual(plan.paths, [self.files[2], self.files[0], self.files[1]])
 
 
+class TestFromPhone(QtCase):
+    """Sterne und Genres vom Handy landen in den Dateien."""
+
+    def setUp(self):
+        super().setUp()
+        self.files = [self.path("Aaron", n + ".wav") for n in ("01 - Alpha", "02 - Beta")]
+        self.server = FakeGonic([os.path.relpath(f, self.base).replace(os.sep, "/") for f in self.files])
+        self.addCleanup(self.server.close)
+        salt, token = gonic.make_token(PASSWORD)
+        gonic.save_config({"enabled": True, "url": self.server.url, "user": USER, "salt": salt, "token": token,
+                           "music_dir": self.base})
+
+    def meta(self, n, key):
+        return taglib.read_metadata(self.files[n])[key]
+
+    def test_written_shown_and_cleared(self):
+        self.server.lists = {"pl-1": ["Handy Genre Braindance, Glitch", ["tr-1", "tr-2"], USER],
+                             "pl-2": ["Handy Sterne 4", ["tr-2"], USER], "pl-3": ["Mix", ["tr-1"], USER]}
+        self.open("Aaron")
+        self.wait(lambda: list(self.server.lists) == ["pl-3"], msg="beim Abholen")
+        self.assertEqual([self.meta(n, "genre") for n in (0, 1)], ["Braindance, Glitch"] * 2)
+        self.assertEqual((self.meta(0, "rating"), self.meta(1, "rating")), (0, 4))
+        self.assertEqual([t["genre"] for t in self.win.model.tracks], ["Braindance, Glitch"] * 2)
+        self.wait(lambda: [p.name for p in self.win.link.playlists] == ["Mix"], msg="bei den Playlists")
+
+    def test_failed_file_is_tried_again(self):
+        self.server.lists = {"pl-1": ["Handy Sterne 5", ["tr-1", "tr-2"], USER]}
+        write = taglib.write_rating
+        with mock.patch.object(models.taglib, "write_rating", lambda p, s: p != self.files[0] and write(p, s)):
+            self.open("Aaron")
+            self.wait(lambda: self.server.lists["pl-1"][1] == ["tr-1"], msg="beim Abholen")
+        self.wait(lambda: not self.win.inbox.running)
+        self.win.inbox._start()
+        self.wait(lambda: not self.server.lists, msg="beim zweiten Versuch")
+        self.assertEqual(self.meta(0, "rating"), 5)
+
+    def test_older_stars_of_new_music(self):
+        self.server.ratings = {"tr-1": 3, "tr-2": 2}
+        taglib.write_rating(self.files[1], 5)  # hier schon bewertet: bleibt
+        self.open("Aaron", **statelib.DEFAULT_STATE, new_folder=self.path("Aaron"))
+        self.wait(lambda: self.meta(0, "rating") == 3, msg="beim Nachtragen")
+        self.assertEqual(self.meta(1, "rating"), 5)
+
+
 class TestSearch(QtCase):
     """Suche beim Tippen über die ganze Sammlung."""
 
@@ -2230,10 +2274,18 @@ class TestCheck(QtCase):
     def bar(self):
         return self.win.library.check
 
-    def repair(self, text):
-        """„Beheben“ aufklappen und den Eintrag wirklich anklicken."""
-        menu = self.bar().fix.menu()
-        menu.popup(self.bar().mapToGlobal(QPoint(0, 0)))
+    def hint(self, kind, right=False):
+        """Einen Hinweis in der Leiste anklicken; liefert das Menü, falls eines aufgeht."""
+        n = next(i for i, f in enumerate(self.bar().result.findings) if f.kind == kind)
+        if right:
+            self.bar().text.linkHovered.emit(str(n))
+            self.bar().text.customContextMenuRequested.emit(QPoint(1, 1))
+        else:
+            self.bar().text.linkActivated.emit(str(n))
+        self.settle(5)
+        return QApplication.activePopupWidget()
+
+    def click(self, menu, text):
         action = next(a for a in menu.actions() if text in a.text())
         QTest.mouseClick(menu, Qt.LeftButton, Qt.NoModifier, menu.actionGeometry(action).center())
         self.settle(5)
@@ -2256,8 +2308,7 @@ class TestCheck(QtCase):
         taglib.write_rating(os.path.join(self.album, "02 - Beta.wav"), 4)
         self.open("Music", "Album1")
         self.assertIn("sterne", self.checked())
-        n = next(i for i, f in enumerate(self.bar().result.findings) if f.kind == "sterne")
-        self.bar().text.linkActivated.emit(str(n))
+        self.click(self.hint("sterne", right=True), "Titel in der Liste")
         self.assertEqual([t["filename"] for t in self.win.selected_tracks()], ["01 - Alpha.wav"])
 
     def test_bar_follows_edits(self):
@@ -2298,7 +2349,7 @@ class TestCheck(QtCase):
         taglib.write_metadata(path, {"track": ""})
         self.open("Music", "Album1")
         self.assertIn("nummer", self.checked())
-        self.repair("Titelnummern")
+        self.hint("nummer")
         self.assertEqual(taglib.read_metadata(path)["track"], "2")
         self.question.assert_called_once()
 
@@ -2308,7 +2359,7 @@ class TestCheck(QtCase):
         self.open("Music", "Album1")
         self.checked()
         self.assertEqual(taglib.read_metadata(path)["djtags"], "")
-        self.repair("DJ-Tags")
+        self.hint("dj")
         self.assertEqual(taglib.read_metadata(path)["djtags"], djtags.effective("", "Breakcore All"))
         self.assertEqual(taglib.read_metadata(path)["comment"], "Breakcore All")
         track = next(t for t in self.win.model.tracks if t["path"] == path)
@@ -2321,7 +2372,6 @@ class TestCheck(QtCase):
         self.open("Music", "Album1")
         self.assertIn("cover", self.checked())
         self.assertNotIn("Cover&nbsp;passt", self.bar().text.text())
-        self.assertIn("Cover machen …", [text for text, _s in self.bar().repairs()])
         trashed = []
 
         def trash(path):
@@ -2336,7 +2386,7 @@ class TestCheck(QtCase):
 
         with mock.patch.object(covermaker.CoverDialog, "exec", run), \
                 mock.patch.object(covermaker.QFile, "moveToTrash", side_effect=trash):
-            self.repair("Cover machen")
+            self.hint("cover")
         self.assertEqual(trashed, ["Cover.jpg", "front.png"])
         cover = check.read_cover_file(self.album)
         self.assertEqual((cover["name"], cover["side"], check.cover_problem(cover)), ("Cover.jpg", (500, 500), ""))
@@ -2345,7 +2395,6 @@ class TestCheck(QtCase):
         self.settle(400)
         self.assertNotIn("cover", self.checked())
         self.assertIn("Cover&nbsp;passt", self.bar().text.text())
-        self.assertNotIn("Cover machen …", [text for text, _s in self.bar().repairs()])
         self.assertFalse([n for n in os.listdir(self.album) if n.endswith(".neu")])
 
     def test_click_on_loose_files_trashes_the_ticked_ones(self):
@@ -2408,7 +2457,7 @@ class TestCheck(QtCase):
         self.win._mark(self.album, None)
         self.settle(100)
         self.assertIn("alt", self.checked())
-        self.repair("bestätigen")
+        self.click(self.hint("alt"), "bestätigen")
         self.assertEqual(taglib.read_metadata(path)["rated"], time.strftime("%Y-%m-%d"))
         self.assertEqual(taglib.read_metadata(path)["rating"], 4)
         self.settle(400)
@@ -2496,10 +2545,10 @@ class TestCheck(QtCase):
         taglib.write_metadata(path, {"comment": "Visit https://band.bandcamp.com"})
         self.open("Music", "Album1")
         self.checked()
-        self.repair("Werbung")
+        self.hint("kommentar")
         self.assertEqual(taglib.read_metadata(path)["comment"], "")
         with mock.patch.object(dialogs.OrganizeDialog, "exec", lambda d: d.rename()):
-            self.repair("umbenennen")
+            self.hint("name")
         self.loaded()
         self.assertEqual(sorted(os.listdir(self.album)), ["01 - Band - Alpha.wav", "02 - Band - Beta.wav"])
 
@@ -2508,13 +2557,43 @@ class TestCheck(QtCase):
         self.image("cover.jpg", 2000, 2000)
         self.assertEqual([s[0] for s in covermaker.sources(self.album, [])], ["cover.jpg", "anderes.jpg"])
 
-    def test_no_repair_button_without_anything_to_repair(self):
-        from seplayer_qt.checkindex import Result
-        bar = checkview.CheckBar()
-        f = {"track": "1", "djtags": "", "old_comment": "", "comment": ""}
-        for kinds, hidden in ((["sterne", "dj"], True), (["cover"], False), (["name"], False)):
-            bar.show_result(Result("x", [check.Finding(k, k) for k in kinds], "", 1, {"x/01 - A - B.mp3": f}))
-            self.assertEqual(bar.fix.isHidden(), hidden, kinds)
+    def test_hint_can_be_overruled(self):
+        self.open("Music", "Album1")
+        self.checked()
+        before = self.bar().score.points
+        self.click(self.hint("sterne"), "Passt so")
+        self.settle(100)
+        self.assertNotIn("sterne", self.checked())
+        self.assertEqual(self.bar().score.points, before + 20)
+        self.assertIn("Sterne:&nbsp;passt&nbsp;so", self.bar().text.text())
+        self.win._mark(self.album, "ok")  # eine Markierung ändert daran nichts
+        self.win._mark(self.album, None)
+        self.assertEqual(marks.Marks().fine(self.album), ("sterne",))
+        self.bar().text.linkActivated.emit("fine:sterne")
+        self.settle(100)
+        self.assertIn("sterne", self.checked())
+
+    def test_stars_and_genre_from_the_hint(self):
+        self.open("Music", "Album1")
+        self.checked()
+        self.click(self.hint("sterne"), "★★★★")
+        self.assertNotIn("sterne", self.checked())
+        menu = self.hint("genre")
+        sub = next(a for a in menu.actions() if a.text() == "Braindance").menu()
+        next(a for a in sub.actions() if a.text() == "Glitch").trigger()
+        menu.close()
+        self.settle(400)
+        self.assertNotIn("genre", self.checked())
+        for n in ("01 - Alpha", "02 - Beta"):
+            self.assertEqual(taglib.read_metadata(os.path.join(self.album, n + ".wav"))["genre"], "Braindance, Glitch")
+
+    def test_missing_tags_open_the_properties(self):
+        self.open("Music", "Album1")
+        self.checked()
+        shown = []
+        with mock.patch.object(dialogs.PropertiesDialog, "exec", lambda dialog: shown.append(len(dialog.tracks))):
+            self.hint("tags")
+        self.assertEqual(shown, [2])
 
     def test_bar_can_be_switched_off(self):
         self.open("Music", "Album1")

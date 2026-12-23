@@ -123,6 +123,7 @@ object Icons {
     val check = lines("M5 12.5l4.5 4.5L19 7.5", width = 2.2f)
     val remove = lines("M6.5 6.5l11 11M17.5 6.5l-11 11")
     val grip = lines("M5 8h14M5 12h14M5 16h14")
+    val tag = lines("M4 4h7.5l8.5 8.5-7.5 7.5L4 11.5z", "M7.6 8a.4.4 0 1 0 .8 0a.4.4 0 1 0 -.8 0")
     val star = solid("M12 3.2l2.7 5.6 6.1.8-4.5 4.2 1.1 6.1L12 17l-5.400 2.900 1.100-6.100L3.200 9.600l6.100-.8z")
 }
 
@@ -226,7 +227,15 @@ fun SongRow(song: Song, number: String, onRate: (Song) -> Unit, second: String =
         if (number.isNotEmpty()) Line(number, color = if (current) C.accent else C.dim, modifier = Modifier.width(32.dp))
         Column(Modifier.weight(1f)) {
             Line(song.title, 16.sp, if (current) C.accent else if (there) C.fg else C.off, current)
-            Line(listOf(second, dj).filter { it.isNotEmpty() }.joinToString(" · "), 13.sp, C.dim)
+            val genre = Genres.shown(Lib.genreOf(song))
+            if (genre.isEmpty()) Line(listOf(second, dj).filter { it.isNotEmpty() }.joinToString(" · "), 13.sp, C.dim)
+            else {
+                if (second.isNotEmpty()) Line(second, 13.sp, C.dim)
+                Row {
+                    Line(genre, 13.sp, C.accent)
+                    if (dj.isNotEmpty()) Line(" · DJ $dj", 13.sp, C.dim)
+                }
+            }
         }
         Box(Modifier.clip(RoundedCornerShape(8.dp)).clickable(onClickLabel = "Bewerten") { onRate(song) }
             .padding(start = 12.dp, top = 14.dp, bottom = 14.dp)
@@ -238,11 +247,13 @@ fun SongRow(song: Song, number: String, onRate: (Song) -> Unit, second: String =
 }
 
 @Composable
-fun AlbumRow(album: Album, progress: Boolean = true, onClick: () -> Unit) = ListRow(onClick) {
+fun AlbumRow(album: Album, progress: Boolean = true, end: @Composable () -> Unit = {}, onClick: () -> Unit) = ListRow(onClick) {
     Cover(album.cover, 64.dp)
     Column(Modifier.padding(start = 12.dp).weight(1f)) {
         Line(album.title, 16.sp, bold = true)
         Line(album.artist, 14.sp, C.dim)
+        val genre = Lib.genreOf(album)
+        if (genre.isNotEmpty()) Line(genre, 13.sp, C.accent)
         if (progress) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Line(ratedText(album), 13.sp, modifier = Modifier.weight(1f))
@@ -253,6 +264,7 @@ fun AlbumRow(album: Album, progress: Boolean = true, onClick: () -> Unit) = List
             }
         }
     }
+    end()
 }
 
 @Composable

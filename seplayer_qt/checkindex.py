@@ -5,7 +5,7 @@ import os
 import sqlite3
 import time
 from concurrent.futures import ThreadPoolExecutor
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from functools import cached_property
 
 from PySide6.QtCore import QObject, QRunnable, QThreadPool, Signal
@@ -29,6 +29,7 @@ class Result:
     sign: str
     count: int             # Titel im Album
     files: dict            # {Pfad: Angaben}
+    fine: list = field(default_factory=list)  # Fehler, zu denen der Nutzer „Passt so“ gesagt hat
 
     @cached_property
     def score(self):
@@ -38,12 +39,14 @@ class Result:
         return [f for f in self.findings if f.kind not in check.HINTS]
 
 
-def _result(folder, files, others, confirmed=""):
+def _result(folder, files, others, verdict=("", ())):
     covers = {d: check.read_cover_file(d) for d in {folder, *(os.path.dirname(p) for p in files)}}
-    return Result(folder, check.findings(folder, files, others, covers, confirmed), check.sign(files), len(files), files)
+    found = check.findings(folder, files, others, covers, verdict[0])
+    return Result(folder, [f for f in found if f.kind not in verdict[1]], check.sign(files), len(files), files,
+                  [f for f in found if f.kind in verdict[1]])
 
 
-def check_album(folder, known, confirmed=""):
+def check_album(folder, known, verdict=("", ())):
     """Ein Album frisch von der Platte; `known`: {Pfad: ((Zeit, Größe), Angaben)} spart das Lesen."""
     files, others = {}, {}
     for d in [folder, *(s for s in subfolders(folder) if is_cd(s))]:
@@ -56,7 +59,7 @@ def check_album(folder, known, confirmed=""):
             if not old or old[0] != audio[path]:
                 old = known[path] = (audio[path], check.read(path))
             files[path] = old[1]
-    return _result(folder, files, others, confirmed)
+    return _result(folder, files, others, verdict)
 
 
 def _connect():
@@ -75,22 +78,22 @@ class _Signals(QObject):
 
 
 class _Album(QRunnable):
-    def __init__(self, folder, known, confirmed):
+    def __init__(self, folder, known, verdict):
         super().__init__()
         self.setAutoDelete(False)
         self.folder, self.known, self.signals = folder, known, _Signals()
-        self.confirmed = confirmed
+        self.verdict = verdict
 
     def run(self):
-        self.signals.done.emit(check_album(self.folder, self.known, self.confirmed))
+        self.signals.done.emit(check_album(self.folder, self.known, self.verdict))
 
 
 class _Scan(QRunnable):
-    def __init__(self, root, known, saved, stored, confirmed):
+    def __init__(self, root, known, saved, stored, verdict):
         super().__init__()
         self.setAutoDelete(False)
         self.root, self.known, self.cancelled = os.path.normpath(root), known, False
-        self.confirmed = confirmed
+        self.verdict = verdict
         self.saved = saved     # {Pfad: (Zeit, Größe)}, wie es in der Datenbank steht
         self.stored = stored   # Datenbank noch laden?
         self.signals = _Signals()
@@ -159,7 +162,7 @@ class _Scan(QRunnable):
                 files = {p: self.known[p][1] for d in sorted(parts, key=str.casefold)
                          for p in sorted(folders[d][0], key=str.casefold)}
                 out[folder] = _result(folder, files, {d: folders[d][1] for d in {folder, *parts} if d in folders},
-                                      self.confirmed(folder))
+                                      self.verdict(folder))
             return out
         finally:
             if db:
@@ -190,7 +193,7 @@ class CheckIndex(QObject):
     def __init__(self, parent=None):
         super().__init__(parent)
         self.results, self.ready, self.state = {}, False, (0, 0)
-        self.confirmed = lambda folder: ""  # wann der Nutzer das Album grün markiert hat; setzt das Fenster
+        self.verdict = lambda folder: ("", ())  # Marks.verdict; setzt das Fenster
         self._known, self._saved, self._root, self._read_at = {}, {}, None, 0.0
         self._scan, self._job, self._next = None, None, None
 
@@ -203,7 +206,7 @@ class CheckIndex(QObject):
         if self._job:
             self._next = folder
             return
-        self._job = _Album(folder, self._known, self.confirmed(folder))
+        self._job = _Album(folder, self._known, self.verdict(folder))
         self._job.signals.done.connect(self._on_album)
         QThreadPool.globalInstance().start(self._job)
 
@@ -226,7 +229,7 @@ class CheckIndex(QObject):
             return
         self.stop()
         self._root, self.state = root, (0, 0)
-        self._scan = _Scan(root, self._known, self._saved, not self.ready, self.confirmed)
+        self._scan = _Scan(root, self._known, self._saved, not self.ready, self.verdict)
         self._scan.signals.progress.connect(self._on_progress)
         self._scan.signals.done.connect(self._on_done)
         QThreadPool.globalInstance().start(self._scan)

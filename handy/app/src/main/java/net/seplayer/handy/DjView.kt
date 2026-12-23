@@ -58,7 +58,7 @@ fun Chip(text: String, on: Boolean, onClick: () -> Unit) =
     }
 
 @Composable
-private fun Chips(content: @Composable () -> Unit) =
+fun Chips(content: @Composable () -> Unit) =
     Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(16.dp, 5.dp),
         Arrangement.spacedBy(8.dp)) { content() }
 
@@ -272,9 +272,9 @@ private fun MixView(head: @Composable () -> Unit) {
     }
 }
 
-/** DJ-Tags und Mix im Blatt eines Titels. */
+/** DJ-Tags und Mix im Blatt eines Titels; für ein ganzes Album nur die Tags. */
 @Composable
-fun ColumnScope.DjChoices(song: Song) {
+fun ColumnScope.DjChoices(songs: List<Song>) {
     if (Lists.groups.isEmpty()) {
         if (Lists.asked) Line(SWITCH_ON, 14.sp, C.dim, lines = 6, modifier = Modifier.padding(vertical = 8.dp))
         return
@@ -282,14 +282,17 @@ fun ColumnScope.DjChoices(song: Song) {
     for (group in Lists.groups) {
         val tags = Lists.choices(group)
         if (tags.isEmpty()) continue
-        Line(group, 14.sp, C.dim, modifier = Modifier.padding(top = 10.dp, bottom = 6.dp))
+        Line("DJ $group", 13.sp, C.dim, modifier = Modifier.padding(top = 14.dp, bottom = 6.dp))
         Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), Arrangement.spacedBy(8.dp)) {
             for (tag in tags) {
-                val on = Lists.has(tag, song.id)
-                Chip(tag.sub.ifEmpty { "Dabei" }, on) { Lists.set(song, tag, !on) }
+                val on = songs.all { Lists.has(tag, it.id) }
+                Chip(tag.sub.ifEmpty { "Dabei" }, on) {
+                    for (s in songs) if (Lists.has(tag, s.id) == on) Lists.set(s, tag, !on)
+                }
             }
         }
     }
+    val song = songs.singleOrNull() ?: return
     val mix = Lists.mix
     val there = mix != null && song.id in mix.ids
     Box(Modifier.padding(top = 12.dp)) {

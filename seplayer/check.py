@@ -20,8 +20,8 @@ COVER_MAX_KB = 100
 KINDS = {"cover": "Cover", "nummer": "Nummern", "name": "Dateinamen", "tags": "Tags", "genre": "Genre", "kommentar": "Werbung",
          "sterne": "Sterne", "alt": "Alte Sterne", "dateien": "Andere Dateien", "dj": "Ohne DJ-Tag"}
 # nur Hinweise, keine Fehler: nicht jede Musik ist fürs Auflegen; wann alte Sterne vergeben wurden, weiß niemand mehr
-HINTS = {"dj", "datum"}
-STALE_YEARS = 2  # Entscheidung des Nutzers
+HINTS = {"dj", "alt", "datum"}  # alte Sterne kosten nichts: Der Nutzer will nur manche auffrischen
+STALE_YEARS = 2
 # So viel zählt jeder Bereich, zusammen 100. Betrifft ein Fehler nur einen Teil der Titel, kostet er nur diesen Teil.
 POINTS = {"cover": 20, "sterne": 20, "tags": 20, "nummer": 10, "name": 10, "genre": 10, "kommentar": 5, "dateien": 5}
 
@@ -269,10 +269,6 @@ def score(found, count):
     for kind, most in POINTS.items():
         mine = [f for f in found if f.kind == kind]
         share = len({p for f in mine for p in f.paths}) / max(count, 1)
-        if kind == "sterne":  # veraltet ist halb so schlimm wie gar nicht bewertet
-            old = [f for f in found if f.kind == "alt"]
-            share += sum(len(f.paths) for f in old) / max(count, 1) / 2
-            mine = mine + old
         if kind == "cover":  # die Cover.jpg selbst zählt halb, das Einbetten die andere Hälfte
             share = share / 2 + (0.5 if any(not f.paths for f in mine) else 0)
         elif kind == "tags":  # mehrere Felder: fehlt nur das Jahr, sind die übrigen Tags noch etwas wert

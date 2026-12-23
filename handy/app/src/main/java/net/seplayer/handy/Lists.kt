@@ -131,7 +131,7 @@ object Lists {
 
     /** Null, wenn es den Namen schon gibt oder er für DJ-Tags steht. */
     fun create(name: String): String? {
-        if (name.isBlank() || "$name ".startsWith(DJ, true) || all.any { it.name.equals(name, true) }) return null
+        if (name.isBlank() || "$name ".startsWith(DJ, true) || isInbox("$name ") || all.any { it.name.equals(name, true) }) return null
         val id = LOCAL + System.currentTimeMillis()
         all = all + SongList(id, name, "", emptyList())
         choose(id)
@@ -212,7 +212,7 @@ object Lists {
 
     suspend fun load(): Unit = loading.withLock {
         reading?.join()
-        val found = Lib.ask { server -> server.playlists().filter { it.mine(server) } } ?: return
+        val found = Lib.ask { server -> server.playlists().filter { it.mine(server) && !isInbox(it.name) } } ?: return
         val fresh = HashMap<String, Pair<Long, SongList>>()
         fun same(p: ListInfo) = all.find { it.id == p.id }?.let { mine ->
             mine.state == p.state || now(p.id, p.state) == mine.songs.map { it.id }

@@ -17,12 +17,15 @@ Eigener Zustand in `state_qt.json`. Beim ersten Start werden Favoriten, Ordner u
   das Herz an, je Album einmal pro Programmstart. Verschoben wird nichts, „Ordner zeigen“ öffnet nur den Dateimanager.
 - Prüfen und Ampel (test13): Regeln in `seplayer/check.py` (Nummern, Dateinamen, Tags, Werbung, Sterne, fremde Dateien,
   Cover.jpg 500×500 bis 100 KB und in jeder Datei eingebettet; fehlende DJ-Tags sind nur ein Hinweis). Leiste über der
-  Titelliste mit „Beheben“, Seite „Prüfen“ für die ganze Sammlung (Zwischenspeicher `check_index.sqlite`). Grün/Rot setzt
+  Titelliste (Klick auf einen Hinweis behebt ihn, rechte Maustaste: „Passt so“, gemerkt je Album), Seite „Prüfen“ für die ganze Sammlung (Zwischenspeicher `check_index.sqlite`). Grün/Rot setzt
   nur der Nutzer (Punkt im Baum, Strg+G/Strg+R); gespeichert in `folder_marks.json`, umbenannte oder verschobene Ordner
   werden an den Titellängen wiedererkannt. Cover entstehen in `covermaker.py`, Ersetztes kommt in den Papierkorb.
 - Album-Punkte (test18): `check.POINTS` verteilt 100 Punkte auf Cover, Sterne, Tags, Nummern, Dateinamen, Genre, Werbung und
   andere Dateien; Anzeige als Kreis in der Prüfleiste und auf „Prüfen“. Sterne, die vor mehr als
-  zwei Jahren vergeben wurden (`SEPLAYER_RATED` in der Datei oder Tag der grünen Markierung), kosten halbe Punkte.
+  zwei Jahren vergeben wurden (`SEPLAYER_RATED` in der Datei oder Tag der grünen Markierung), sind nur ein Hinweis und kosten nichts.
+- `seplayer/inbox.py`, `seplayer_qt/phoneinbox.py`: Sterne und Genres vom Handy. Die App legt Titel in Playlists wie
+  „Handy Sterne 4“ oder „Handy Genre Braindance, Glitch“, SePlayer schreibt sie in die Dateien und leert die Playlists.
+- `seplayer/genres.py`: Genres zum Antippen, Hauptgenre plus Unterart; dieselbe Liste steht in der App (`Genres.kt`).
 - Tray-Icon: Klick = Wiedergabe/Pause; die exe holt es unter Windows 11 selbst aus dem versteckten Bereich (`trayicon.py`).
 - Pfadzeile mit anklickbaren Ebenen, Sterne des laufenden Titels in der Player-Leiste.
 - Wiedergabe über QtMultimedia statt pygame (auch M4A/WMA).

@@ -418,6 +418,7 @@ class Upload:
         self.waiting = False   # Server hat gerade nicht geantwortet, gleich neuer Versuch
         self.checked = self.sent = self.same = self.kept = self.unknown = self.refused = self.failed = 0
         self.skipped = []      # Titel, die auch die Suche nicht geliefert hat
+        self.missing = {}      # Datei -> Sterne, die nur der Server hat, etwa vom Handy
         self.searching = False # gerade Titel einzeln suchen
 
     def run(self):
@@ -507,8 +508,11 @@ class Upload:
 
     def _song(self, entry, songs):
         stars = taglib.read_rating(entry.path)
+        found = pick(songs, entry.name)
         if stars:
-            self._rate(stars, pick(songs, entry.name))
+            self._rate(stars, found)
+        elif found and found[1]:
+            self.missing[entry.path] = found[1]
 
     def _rate(self, stars, found):
         song, there = found or (None, 0)

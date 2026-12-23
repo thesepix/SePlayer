@@ -41,6 +41,16 @@ data class Op(val kind: String, val id: String, val value: String, val at: Long)
 
 data class Listen(val id: String, val at: Long, val tries: Int = 0, val next: Long = 0)
 
+/** Hier gesetztes Genre. Es gilt, bis der Server etwas anderes meldet als bisher (`was`): Dann hat der PC es in die
+ * Datei geschrieben und der Server sie neu gelesen. */
+data class OwnGenre(val text: String, val was: String)
+
+private const val STARS = "Handy Sterne "
+private const val GENRE = "Handy Genre "
+
+/** Playlists, über die Sterne und Genres zum PC gehen (seplayer/inbox.py): Er schreibt sie in die Dateien. */
+fun isInbox(name: String) = name.startsWith(STARS) || name.startsWith(GENRE)
+
 /** Womit es weitergeht. `from`: wo zuletzt gehört wurde; leer = auf diesem Handy. */
 data class Resume(val songs: List<Song>, val index: Int, val position: Long, val at: Long, val from: String) {
     val phone get() = from.isEmpty()
@@ -72,6 +82,11 @@ object Lib {
     var refreshing by mutableStateOf(false)
     val ops = mutableStateListOf<Op>()
     val listens = mutableStateListOf<Listen>()
+    val genres = mutableStateMapOf<String, OwnGenre>()
+    var recentGenres by mutableStateOf<List<String>>(emptyList())
+    var bare by mutableStateOf<List<Album>>(emptyList())  // Alben der Sammlung ohne Genre
+    var bareAt by mutableStateOf(0L)
+    var bareCount by mutableStateOf(-1)               // so viele Alben sind durchgesehen; -1: läuft nicht
     val given = mutableStateMapOf<String, Int>()      // hier vergebene Sterne, bis der Server sie bestätigt
 
     /** Wird gerufen, sobald wieder ein Netz da ist (der Player macht dann weiter). */
@@ -95,6 +110,7 @@ object Lib {
             if (j.has("newId")) newFolder = Folder(j.getString("newId"), j.optString("newName"))
             autoOffline = j.optBoolean("autoOffline", true)
             limitGb = j.optInt("limitGb", 5)
+            recentGenres = strings(j, "genres")
         }
         readObject("library")?.let { j ->
             j.objects("albums").map(Album::of).forEach { albums[it.id] = it }
@@ -102,6 +118,9 @@ object Lib {
             newIds = strings(j, "new")
             hearts = j.objects("hearts").map(Album::of)
             pinned = strings(j, "pinned").toSet()
+            bare = j.objects("bare").map(Album::of)
+            bareAt = j.optLong("bareAt")
+            j.objects("genres").forEach { genres[it.getString("id")] = OwnGenre(it.getString("text"), it.optString("was")) }
             j.objects("listings").forEach {
                 listings[it.getString("id")] = Listing(folders(it, "folders"), it.optBoolean("songs"))
             }
@@ -173,7 +192,7 @@ object Lib {
     private fun json(list: List<Folder>) = JSONArray(list.map { JSONObject().put("id", it.id).put("name", it.name) })
 
     fun saveSettings() {
-        val j = JSONObject().put("autoOffline", autoOffline).put("limitGb", limitGb)
+        val j = JSONObject().put("autoOffline", autoOffline).put("limitGb", limitGb).put("genres", JSONArray(recentGenres))
         login?.let { j.put("server", it.server).put("user", it.user).put("salt", it.salt).put("token", it.token) }
         newFolder?.let { j.put("newId", it.id).put("newName", it.name) }
         write("settings", j)
@@ -189,7 +208,10 @@ object Lib {
             val lists = listings.map { (id, l) ->
                 JSONObject().put("id", id).put("folders", json(l.folders)).put("songs", l.hasSongs)
             }
-            write("library", JSONObject().put("albums", JSONArray(albums.values.map { it.json() }))
+            val own = genres.map { (id, g) -> JSONObject().put("id", id).put("text", g.text).put("was", g.was) }
+            write("library", JSONObject().put("genres", JSONArray(own)).put("bareAt", bareAt)
+                .put("bare", JSONArray(bare.map { it.json() }))
+                .put("albums", JSONArray(albums.values.map { it.json() }))
                 .put("top", json(top)).put("new", JSONArray(newIds)).put("pinned", JSONArray(pinned.toList()))
                 .put("hearts", JSONArray(hearts.map { it.json() })).put("listings", JSONArray(lists)))
         }
@@ -212,7 +234,7 @@ object Lib {
             newFolder = null; resume = null
             withContext(Dispatchers.IO) { for (dir in listOf(music, covers)) dir.listFiles()?.forEach { it.delete() } }
             files.clear()
-            given.clear()
+            given.clear(); genres.clear(); bare = emptyList(); bareAt = 0
             Lists.clear()
             write("resume", JSONObject())
             saveWaiting()
@@ -248,7 +270,10 @@ object Lib {
             songs = fresh.songs.map { if (mine(it.id)) it.copy(stars = known[it.id] ?: it.stars) else it },
         )
         albums[album.id] = album
-        for (s in fresh.songs) if (!mine(s.id)) given.remove(s.id)
+        for (s in fresh.songs) {
+            if (!mine(s.id)) given.remove(s.id)
+            genres[s.id]?.let { if (s.genre == it.text || s.genre != it.was) genres.remove(s.id) }
+        }
         return album
     }
 
@@ -400,9 +425,60 @@ object Lib {
     // --- Ändern: gilt hier sofort, der Server erfährt es, sobald er erreichbar ist ---
     fun starsOf(song: Song) = given[song.id] ?: albums[song.albumId]?.songs?.find { it.id == song.id }?.stars ?: song.stars
 
+    fun genreOf(song: Song) =
+        genres[song.id]?.text ?: albums[song.albumId]?.songs?.find { it.id == song.id }?.genre ?: song.genre
+
+    /** Was die meisten Titel haben. */
+    fun genreOf(album: Album) = Genres.shown(if (album.songs.isEmpty()) album.genre else
+        album.songs.map(::genreOf).filter { it.isNotEmpty() }.groupingBy { it }.eachCount().maxByOrNull { it.value }?.key ?: "")
+
+    fun setGenre(songs: List<Song>, text: String) {
+        val now = System.currentTimeMillis()
+        for (s in songs) {
+            val was = genres[s.id]?.was ?: albums[s.albumId]?.songs?.find { it.id == s.id }?.genre ?: s.genre
+            genres[s.id] = OwnGenre(text, was)
+            put(Op("inbox", "genre ${s.id}", text, now), false)
+        }
+        if (text.isNotEmpty()) {
+            // „Breakcore“ und gleich danach „Breakcore, Noise“ ist ein Handgriff
+            val old = recentGenres.filter { it != text && !(text.startsWith("$it,") && it == recentGenres.first()) }
+            recentGenres = (listOf(text) + old).take(6)
+        }
+        saveSettings()
+        saveWaiting()
+        saveLibrary()
+        scope.launch { flush() }
+    }
+
+    fun noGenre(album: Album) = album.songs.count { Genres.split(genreOf(it)).isEmpty() }
+
+    /** Sieht einmal alle Alben des Servers durch und merkt sich die ohne Genre. */
+    fun loadBare() {
+        if (bareCount >= 0 || login == null) return
+        bareCount = 0
+        scope.launch {
+            try {
+                val found = LinkedHashMap<String, Album>()
+                while (true) {
+                    val page = ask { it.patient().albums(bareCount) } ?: return@launch
+                    page.filter { Genres.split(it.genre).isEmpty() }.forEach { found[it.id] = it }
+                    bareCount += page.size
+                    if (page.size < 500) break
+                }
+                bare = found.values.sortedWith(compareBy({ it.artist.lowercase() }, { it.title.lowercase() }))
+                bareAt = System.currentTimeMillis()
+                saveLibrary()
+            } catch (e: Refused) {  // der alte Stand bleibt
+            } finally {
+                bareCount = -1
+            }
+        }
+    }
+
     fun rate(song: Song, stars: Int) {
         touched[song.id] = System.currentTimeMillis()
         given[song.id] = stars
+        put(Op("inbox", "stars ${song.id}", "$stars", System.currentTimeMillis()), false)  // für die Datei
         put(Op("rate", song.id, "$stars", System.currentTimeMillis()))
         val old = albums[song.albumId]
         if (old == null) {
@@ -448,9 +524,10 @@ object Lib {
     }
 
     // --- Nachreichen ---
-    fun put(op: Op) {
+    fun put(op: Op, now: Boolean = true) {
         ops.removeAll { it.kind == op.kind && (it.id == op.id || op.kind == "queue") }
         ops.add(op)
+        if (!now) return
         saveWaiting()
         scope.launch { flush() }
     }
@@ -461,9 +538,27 @@ object Lib {
         scope.launch { flushListens() }
         if (flushing) return
         flushing = true
+        var single = false
         try {
             while (ops.isNotEmpty()) {
                 val op = ops.first()
+                if (op.kind == "inbox") {  // ein ganzes Album auf einmal
+                    val kind = op.id.substringBefore(" ")
+                    val same = if (single) listOf(op) else
+                        ops.filter { it.kind == "inbox" && it.value == op.value && it.id.substringBefore(" ") == kind }
+                    try {
+                        ask { post(it, kind, op.value, same.map { o -> o.id.substringAfter(" ") }) } ?: return
+                    } catch (e: Refused) {
+                        if (e.code == 40) return
+                        if (same.size > 1) {  // einen davon kennt der Server nicht mehr: dann einzeln
+                            single = true
+                            continue
+                        }
+                    }
+                    ops.removeAll(same.toSet())
+                    saveWaiting()
+                    continue
+                }
                 try {
                     val made = ask { send(it, op) } ?: return
                     if (made.isNotEmpty()) Lists.created(op.id, made)
@@ -477,6 +572,29 @@ object Lib {
         } finally {
             flushing = false
         }
+    }
+
+    /** Titel in die Eingangs-Playlist für diesen Wert legen und aus den übrigen derselben Art nehmen. */
+    private fun post(server: Server, kind: String, value: String, ids: List<String>) {
+        val prefix = if (kind == "stars") STARS else GENRE
+        val name = prefix + value.ifEmpty { "ohne" }
+        val lists = server.playlists().filter { it.mine(server) && it.name.startsWith(prefix) }
+        for (list in lists) if (list.name != name) {
+            val have = server.playlist(list.id).second.map { it.id }
+            val rest = have - ids.toSet()
+            if (rest.size == have.size) continue
+            if (rest.isEmpty()) server.call("deletePlaylist", "id" to list.id)
+            else server.call("createPlaylist", listOf("playlistId" to list.id, "name" to list.name) + rest.map { "songId" to it })
+        }
+        val there = lists.find { it.name == name }
+        if (there != null) try {
+            val new = ids - server.playlist(there.id).second.map { it.id }.toSet()
+            if (new.isNotEmpty()) server.call("updatePlaylist", listOf("playlistId" to there.id) + new.map { "songIdToAdd" to it })
+            return
+        } catch (e: Refused) {  // der PC hat sie gerade geleert
+            if (server.playlists().any { it.id == there.id }) throw e
+        }
+        server.call("createPlaylist", listOf("name" to name) + ids.map { "songId" to it })
     }
 
     /** Liefert die ID einer neu angelegten Playlist, sonst nichts. */

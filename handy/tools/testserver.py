@@ -4,7 +4,8 @@
 
 Im nachgebauten Handy heißt die Adresse http://10.0.2.2:4747, Benutzer „tester“, Passwort „geheim“.
 Unter /log steht, was die App gemeldet hat, unter /lists, was in den Playlists steht; /set?queue=pc tut so, als hätte der PC weitergespielt, /set?slow=20 bremst
-„gehört“, /set?drop=<Playlist>:<Titel-ID> nimmt am PC etwas aus einer Playlist und /set?rate=<Titel-ID>:<Sterne> bewertet am PC."""
+„gehört“, /set?drop=<Playlist>:<Titel-ID> nimmt am PC etwas aus einer Playlist /set?rate=<Titel-ID>:<Sterne>
+bewertet am PC, /set?genre=<Titel-ID>:<Genre> ändert dort das Genre."""
 import hashlib
 import io
 import json
@@ -29,6 +30,9 @@ ALBUMS = [  # Ordner, Künstler, Titel, Sterne je Titel
     ("Einzelalbum", "Betonfieber", "Amen im Stiegenhaus", [5, 5]),
     ("Plattenkiste/Große Kiste", "Verschiedene", "Große Kiste", [n % 6 for n in range(600)]),
 ]
+ALBUMS += [(f"{chr(65 + n % 26)}-Band {n}", f"{chr(65 + n % 26)}-Band {n}", f"Platte {n}", [0, 3]) for n in range(60)]
+GENRES = {"Hidden Garden EP": "Braindance, Glitch", "Kopfkino": "Breakcore", "Glas und Kupfer": "Techno, Acid",
+          "Große Kiste": "Other"}
 SECONDS = 24
 dirs, songs, albums, stars, hearts, log = {}, {}, {}, {}, {}, []
 state = {"queue": None, "slow": 0.0}
@@ -44,7 +48,7 @@ for folder, artist, title, given in ALBUMS:
         stars[key] = s
         songs[key] = {"id": key, "title": f"Titel {n} von {title}", "displayArtist": artist, "albumId": here,
                       "album": title, "track": n, "discNumber": 1, "duration": SECONDS, "suffix": "wav",
-                      "coverArt": here, "path": f"{folder}/{n:02} Titel.wav"}
+                      "coverArt": here, "path": f"{folder}/{n:02} Titel.wav", "genre": GENRES.get(title, "")}
 
 
 def tone(key):
@@ -78,13 +82,21 @@ playlists = {f"pl-{n}": {"name": name, "songs": ids, "changed": str(n)} for n, (
 pictures = {k: picture(k) for k in albums}
 
 
+def with_genre(out, text):
+    """Wie gonic: ohne Genre fehlen die Felder, sonst steht das erste noch einmal einzeln da."""
+    out = {k: v for k, v in out.items() if k != "genre"}
+    parts = [p.strip() for p in text.split(",") if p.strip()]
+    return {**out, "genre": parts[0], "genres": [{"name": p} for p in parts]} if parts else out
+
+
 def song(key):
-    out = {**songs[key], "size": SIZE}
+    out = with_genre({**songs[key], "size": SIZE}, songs[key]["genre"])
     return {**out, "userRating": stars[key]} if stars[key] else out  # wie gonic: 0 fehlt
 
 
 def album(key, full=False):
     out = {**albums[key], **({"starred": hearts[key]} if key in hearts else {})}
+    out = with_genre(out, next(s["genre"] for s in songs.values() if s["albumId"] == key))
     return {**out, "song": [song(s) for s, v in songs.items() if v["albumId"] == key]} if full else out
 
 
@@ -117,6 +129,9 @@ def answer(name, p):
         if one("id") in albums:
             return {"album": album(one("id"), True)}
         return {"album": {"id": one("id"), "name": "", "song": []}} if one("id") in dirs.values() else error(70, "nicht da")
+    if name == "getAlbumList2":
+        at = int(one("offset", "0"))
+        return {"albumList2": {"album": [album(k) for k in sorted(albums, key=lambda k: albums[k]["name"])][at:at + int(one("size"))]}}
     if name == "getStarred2":
         return {"starred2": {"album": [album(k) for k in hearts]}}
     if name == "search3":
@@ -150,10 +165,12 @@ def answer(name, p):
         state["queue"] = {"entry": p["id"], "current": one("current"), "position": int(one("position", "0")),
                           "changedBy": one("c"), "changed": datetime.now(timezone.utc).isoformat()}
     elif name == "createPlaylist":
-        key = one("playlistId") or f"pl-{len(playlists) + 1}"
+        key = one("playlistId") or f"pl-{time.time_ns()}"
         old = playlists.get(key, {})
         playlists[key] = {"name": one("name", old.get("name")), "songs": p.get("songId", []), "changed": str(time.time())}
         return {"playlist": playlist(key, True)}
+    elif name == "deletePlaylist":
+        playlists.pop(one("id"), None)
     elif name == "updatePlaylist":
         if one("playlistId") not in playlists:
             return error(0, "find playlist")
@@ -195,6 +212,9 @@ class Handler(BaseHTTPRequestHandler):
             if "rate" in p:
                 key, _, n = p["rate"][0].partition(":")
                 stars[key] = int(n)
+            if "genre" in p:
+                key, _, text = p["genre"][0].partition(":")
+                songs[key]["genre"] = text
             if "drop" in p:
                 key, _, one = p["drop"][0].partition(":")
                 playlists[key]["songs"].remove(one)
