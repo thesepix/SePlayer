@@ -116,6 +116,7 @@ object Nav {
     var tagging by mutableStateOf<Album?>(null)  // ganzes Album
     var naming by mutableStateOf<Naming?>(null)
     var dj by mutableStateOf<Song?>(null)        // nur die DJ-Tags
+    var genre by mutableStateOf<Song?>(null)     // nur das Genre
     var part by mutableStateOf(0)                // Ordner, Neue Musik, Ohne Genre
     val tab get() = (stack.first() as Page.Tab).n
 
@@ -607,22 +608,7 @@ private fun FullPlayer() {
                 Named("Künstler", song.artist, C.fg, Modifier.padding(top = 8.dp, bottom = 3.dp))
                 Named("Album", Lib.albums[song.albumId]?.title ?: song.album, C.accent,
                     Modifier.clickable { Nav.album(song.albumId) }.padding(top = 3.dp, bottom = 8.dp))
-                val genre = Genres.shown(Lib.genreOf(song))
-                val dj = Lists.text(song.id)
-                Row(Modifier.fillMaxWidth(), Arrangement.spacedBy(10.dp), Alignment.CenterVertically) {
-                    Row(Modifier.weight(1f).clip(RoundedCornerShape(8.dp)).clickable { Nav.rating = song }.padding(vertical = 8.dp),
-                        Arrangement.spacedBy(8.dp), Alignment.CenterVertically) {
-                        Icon(Icons.tag, C.dim, 18.dp)
-                        Line(genre.ifEmpty { "Genre setzen" }, 18.sp, if (genre.isEmpty()) C.dim else C.fg, genre.isNotEmpty(), 2)
-                    }
-                    Row(Modifier.widthIn(max = 170.dp).clip(RoundedCornerShape(20.dp)).background(if (dj.isEmpty()) C.bar else C.accent)
-                        .clickable(onClickLabel = "DJ-Tags setzen", role = Role.Button) { Nav.dj = song }.padding(14.dp, 9.dp),
-                        Arrangement.spacedBy(8.dp), Alignment.CenterVertically) {
-                        val color = if (dj.isEmpty()) C.fg else C.on
-                        Icon(Icons.dj, color, 18.dp)
-                        Line(dj.ifEmpty { "DJ" }, 15.sp, color, true, 2)
-                    }
-                }
+                TagRow(song)
                 Slider(drag ?: if (Play.duration > 0) (Play.position / Play.duration.toFloat()).coerceIn(0f, 1f) else 0f,
                     { drag = it }, onValueChangeFinished = {
                         drag?.let { Play.seek((it * Play.duration).toLong()) }
@@ -659,6 +645,25 @@ private fun Named(what: String, name: String, color: androidx.compose.ui.graphic
         Line(what, 14.sp, C.dim, modifier = Modifier.width(72.dp).alignByBaseline())
         Line(name, 16.sp, color, lines = 2, modifier = Modifier.weight(1f).alignByBaseline())
     }
+
+/** Links das Genre, rechts die DJ-Tags; jedes öffnet nur sein eigenes Fenster. */
+@Composable
+private fun TagRow(song: Song) = Row(Modifier.fillMaxWidth(), Arrangement.spacedBy(10.dp), Alignment.CenterVertically) {
+    val genre = Genres.shown(Lib.genreOf(song))
+    val dj = Lists.text(song.id)
+    Row(Modifier.weight(1f).clip(RoundedCornerShape(8.dp)).clickable(role = Role.Button) { Nav.rating = null; Nav.genre = song }
+        .padding(vertical = 8.dp), Arrangement.spacedBy(8.dp), Alignment.CenterVertically) {
+        Icon(Icons.tag, C.dim, 18.dp)
+        Line(genre.ifEmpty { "Genre setzen" }, 18.sp, if (genre.isEmpty()) C.dim else C.fg, genre.isNotEmpty(), 2)
+    }
+    Row(Modifier.widthIn(max = 170.dp).clip(RoundedCornerShape(20.dp)).background(if (dj.isEmpty()) C.bar else C.accent)
+        .clickable(onClickLabel = "DJ-Tags setzen", role = Role.Button) { Nav.rating = null; Nav.dj = song }.padding(14.dp, 9.dp),
+        Arrangement.spacedBy(8.dp), Alignment.CenterVertically) {
+        val color = if (dj.isEmpty()) C.fg else C.on
+        Icon(Icons.dj, color, 18.dp)
+        Line(dj.ifEmpty { "DJ" }, 15.sp, color, true, 2)
+    }
+}
 
 /** DJ-Tags ohne Umweg über die Genres, für den Titel oder gleich für sein ganzes Album. */
 @Composable
@@ -697,17 +702,27 @@ private fun Sheets() {
             Line(song.artist, 14.sp, C.dim)
             Spacer(Modifier.padding(6.dp))
             BigStars(song)
+            Spacer(Modifier.padding(4.dp))
+            TagRow(song)
+        }
+    }
+    Nav.genre?.let { song ->
+        TagSheet({ Nav.genre = null }) {
+            Line("Genre für „${song.title}“", 16.sp, C.dim, lines = 2)
             GenreChoices(listOf(song))
-            DjChoices(listOf(song))
         }
     }
     Nav.dj?.let { DjSheet(it) }
     Nav.tagging?.let { album ->
         TagSheet({ Nav.tagging = null }) {
+            var dj by remember { mutableStateOf(false) }
             Line(album.title, 19.sp, bold = true, lines = 2)
             Line("Gilt für alle ${album.songs.size} Titel", 14.sp, C.dim)
-            GenreChoices(album.songs)
-            DjChoices(album.songs)
+            Row(Modifier.padding(top = 12.dp), Arrangement.spacedBy(8.dp)) {
+                Chip("Genre", !dj) { dj = false }
+                Chip("DJ-Tags", dj) { dj = true }
+            }
+            if (dj) DjChoices(album.songs) else GenreChoices(album.songs)
         }
     }
     Nav.naming?.let { naming ->

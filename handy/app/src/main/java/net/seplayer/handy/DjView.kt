@@ -284,7 +284,7 @@ fun ColumnScope.DjChoices(songs: List<Song>) {
     for (group in Lists.groups) {
         val tags = Lists.choices(group)
         if (tags.isEmpty()) continue
-        Line("DJ $group", 13.sp, C.dim, modifier = Modifier.padding(top = 14.dp, bottom = 6.dp))
+        Line("DJ $group", 18.sp, bold = true, modifier = Modifier.padding(top = 18.dp, bottom = 8.dp))
         Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), Arrangement.spacedBy(8.dp)) {
             for (tag in tags) {
                 val on = songs.all { Lists.has(tag, it.id) }

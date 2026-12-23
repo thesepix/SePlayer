@@ -1,11 +1,17 @@
 package net.seplayer.handy
 
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.OutlinedTextField
@@ -18,9 +24,12 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.unit.dp
@@ -103,61 +112,76 @@ private fun OwnGenre(example: String, take: (String) -> Unit) {
         keyboardActions = KeyboardActions { done() })
 }
 
-/** Auswahl für einen oder mehrere Titel. */
+@Composable
+private fun Step(text: String) =
+    Line(text, 20.sp, bold = true, lines = 2, modifier = Modifier.padding(top = 18.dp, bottom = 10.dp))
+
+/** Auswahl für einen oder mehrere Titel: erst das Hauptgenre, dann das Untergenre, nie beides auf einmal offen. */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun GenreChoices(songs: List<Song>) {
     val all = songs.map { Genres.split(Lib.genreOf(it)) }.distinct()
     val now = all.singleOrNull() ?: emptyList()
     val head = all.map { it.firstOrNull() }.distinct().singleOrNull()
-    var typing by remember { mutableStateOf("") }  // „main“ oder „sub“
+    var picking by remember { mutableStateOf(head == null) }  // Hauptgenre wird gerade gewählt
+    var typing by remember { mutableStateOf(false) }
     val recent = remember { Lib.recentGenres }  // bleibt stehen, sonst rutscht beim Antippen alles weg
+    val main = head == null || picking
     fun set(text: String) = Lib.setGenre(songs, text)
     fun own(text: String, under: String) {
-        typing = ""
+        typing = false
         val made = Genres.typed(text, under).joinToString(", ")
         if (made.isEmpty()) return
         Lib.keepGenre(made)
         set(made)
+        picking = false
     }
-    Column(Modifier.fillMaxWidth()) {
-        Line(if (all.size > 1) "Genre: verschieden" else if (now.isEmpty()) "Genre: noch keines" else "Genre: ${now.joinToString(" · ")}",
-            16.sp, if (now.isEmpty()) C.dim else C.accent, true, 2, Modifier.padding(top = 14.dp, bottom = 8.dp))
-        val row = Modifier.fillMaxWidth()
-        val gap = Arrangement.spacedBy(8.dp)
-        if (recent.isNotEmpty()) {
-            Line("Zuletzt", 13.sp, C.dim, modifier = Modifier.padding(bottom = 6.dp))
-            FlowRow(row, gap, gap) {
-                for (text in recent) {
-                    val on = all.size == 1 && now == Genres.split(text)
-                    Chip(Genres.shown(text), on) { if (!on) set(text) }
-                }
+    val row = Modifier.fillMaxWidth()
+    val gap = Arrangement.spacedBy(8.dp)
+    Column(row) {
+        if (recent.isNotEmpty()) Row(row.padding(top = 12.dp).horizontalScroll(rememberScrollState()), gap,
+            Alignment.CenterVertically) {
+            Line("Wie zuletzt", 15.sp, bold = true)
+            for (text in recent) {
+                val on = all.size == 1 && now == Genres.split(text)
+                Line(Genres.shown(text), 13.sp, if (on) C.accent else C.fg, on, modifier = Modifier.clip(CircleShape)
+                    .border(1.dp, if (on) C.accent else C.off, CircleShape)
+                    .clickable(role = Role.Button) { if (!on) set(text); picking = false; typing = false }.padding(12.dp, 9.dp))
             }
-            Line("Hauptgenre", 13.sp, C.dim, modifier = Modifier.padding(top = 12.dp, bottom = 6.dp))
         }
+        if (all.size > 1) Line("Die Titel haben verschiedene Genres. Deine Wahl gilt für alle.", 14.sp, C.dim, lines = 2,
+            modifier = Modifier.padding(top = 12.dp))
+        Step("1. Hauptgenre")
+        if (main) {
+            FlowRow(row, gap, gap) {
+                val mains = Genres.mains()
+                for (name in if (head == null || head in mains) mains else listOf(head) + mains) {  // steht so schon in den Dateien
+                    Chip(name, name == head, if (name in Genres.main || name !in mains) null else ({ Lib.dropGenre(name) })) {
+                        if (name != head) set(name)  // dasselbe noch einmal lässt das Untergenre stehen
+                        picking = false
+                        typing = false
+                    }
+                }
+                Chip("Anderes …", typing) { typing = !typing }
+                if (all.any { it.isNotEmpty() }) Chip("Kein Genre", false) { set(""); picking = true; typing = false }
+            }
+            if (typing) OwnGenre("Footwork") { own(it, "") }
+            return@Column
+        }
+        Row(row, gap) {
+            Chip(head!!, true) { picking = true; typing = false }
+            Chip("Ändern", false) { picking = true; typing = false }
+        }
+        Step("2. Untergenre von $head")
+        val sub = now.getOrNull(1)
+        val known = Genres.subs(head!!)
         FlowRow(row, gap, gap) {
-            val mains = Genres.mains()
-            if (head != null && head !in mains) Chip(head, true) { set("") }  // steht so schon in den Dateien
-            for (name in mains) {
-                Chip(name, name == head, if (name in Genres.main) null else ({ Lib.dropGenre(name) })) {
-                    set(Genres.choose(if (name == head) listOf(name) else now, name))
-                }
+            for (name in if (sub == null || sub in known) known else listOf(sub) + known) {
+                val mine = "$head, $name" in Lib.ownGenres
+                Chip(name, name == sub, if (mine) ({ Lib.dropGenre("$head, $name") }) else null) { set(Genres.choose(now, head, name)) }
             }
-            Chip("Anderes …", typing == "main") { typing = if (typing == "main") "" else "main" }
+            Chip("Anderes …", typing) { typing = !typing }
         }
-        if (typing == "main") OwnGenre("Footwork") { own(it, "") }
-        if (head != null) {
-            val sub = now.getOrNull(1)
-            val known = Genres.subs(head)
-            Line("Unterart von $head", 13.sp, C.dim, modifier = Modifier.padding(top = 12.dp, bottom = 6.dp))
-            FlowRow(row, gap, gap) {
-                for (name in if (sub == null || sub in known) known else listOf(sub) + known) {
-                    val mine = "$head, $name" in Lib.ownGenres
-                    Chip(name, name == sub, if (mine) ({ Lib.dropGenre("$head, $name") }) else null) { set(Genres.choose(now, head, name)) }
-                }
-                Chip("Andere …", typing == "sub") { typing = if (typing == "sub") "" else "sub" }
-            }
-            if (typing == "sub") key(head) { OwnGenre("Schranz") { own(it, head) } }
-        }
+        if (typing) key(head) { OwnGenre("Schranz") { own(it, head) } }
     }
 }
