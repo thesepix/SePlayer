@@ -354,6 +354,7 @@ class NavBar(QWidget):
     missing = Signal()
     smart = Signal()
     stats = Signal()
+    facts = Signal()
 
     def __init__(self):
         super().__init__()
@@ -371,7 +372,8 @@ class NavBar(QWidget):
                                ("again", "Neu bewerten", "Alte Alben noch einmal hören und bewerten"),
                                ("missing", "Fehlende Alben", "Was dir von deinen Künstlern fehlt und was neu erschienen ist"),
                                ("stats", "Statistik", "Was du wie oft gehört hast"),
-                               ("check", "Prüfen", "Welche Alben noch Arbeit brauchen")):
+                               ("check", "Prüfen", "Welche Alben noch Arbeit brauchen"),
+                               ("facts", "Jahre und Nummern", "Wo Jahr oder Titelnummern anders sind als bei MusicBrainz")):
             b = QPushButton(text)
             b.setObjectName("nav")
             b.setToolTip(tip)

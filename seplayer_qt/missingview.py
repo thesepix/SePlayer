@@ -10,7 +10,7 @@ from PySide6.QtGui import QFont, QPainter
 from PySide6.QtWidgets import (QButtonGroup, QFrame, QHBoxLayout, QLabel, QLineEdit, QListView, QPushButton, QStyledItemDelegate,
                                QVBoxLayout, QWidget)
 
-from seplayer import discogs, missing
+from seplayer import compare, discogs, missing
 
 from . import theme
 
@@ -37,6 +37,19 @@ def _entry(artist, found, more=None):
     return Entry(artist, bool((found and found.id) or (more and more.id)), *missing.split(artist, releases), twin)
 
 
+def _release(album, entry):
+    return compare.release_of(album, entry.artist.name, [r for r in (*entry.have, *entry.lost) if not r.id.startswith("d:")])
+
+
+def _fact(folder, files, album, entry, editions):
+    """Was nicht passt; None: alles gut oder noch nicht nachgesehen."""
+    release = _release(album, entry)
+    if not release or release.id not in editions:
+        return None
+    fact = compare.compare(folder, files, release, editions[release.id], entry.artist.name, album)
+    return fact if fact.year or fact.numbers else None
+
+
 class Finder(QObject):
     """Ein Hintergrund-Thread: erst vergleichen, was schon bekannt ist, dann fällige Künstler nachsehen."""
     changed = Signal()
@@ -48,6 +61,8 @@ class Finder(QObject):
         self.state, self.problem = ({}, 0), ""    # {Quelle: nachgesehen}, insgesamt
         self.token = discogs.load_token()
         self.online = False                       # darf nachgesehen werden?
+        self.facts, self.compared = {}, (0, 0)    # {Ordner: compare.Fact}, (verglichene Alben, zuzuordnende)
+        self._editions = {}
         self._artists, self._run, self._first = {}, None, deque()
         self._wake = threading.Event()
         self._back.connect(self._on_back)
@@ -91,6 +106,18 @@ class Finder(QObject):
         self._first.append(key)
         if not self._run:
             self._start()
+
+    def look(self, folder, files):
+        """Ein Album wurde gerade frisch gelesen: stimmt es jetzt?"""
+        which = compare.album_of(folder, files)
+        entry = self.entries.get(which[0]) if which else None
+        fact = _fact(folder, files, which[1], entry, self._editions) if entry else None
+        if (fact or folder in self.facts) and fact != self.facts.get(folder):
+            if fact:
+                self.facts[folder] = fact
+            else:
+                self.facts.pop(folder, None)
+            self.changed.emit()
 
     def stop(self):
         self._run = None
@@ -148,6 +175,36 @@ class Finder(QObject):
                     if key in everyone:
                         entries[key] = entry(key)
                 tell("all", (everyone, entries))
+                editions = {i: [compare.Edition(*e) for e in found] for i, found in store.editions().items()}
+                self._editions = editions
+                by_artist, facts, jobs, sure = {}, {}, deque(), {}
+                for folder, files in albums.items():
+                    which = compare.album_of(folder, files)
+                    if which:
+                        by_artist.setdefault(which[0], []).append((folder, which[1]))
+
+                def judge(folder, album, of):
+                    fact = _fact(folder, albums[folder], album, of, editions)
+                    if fact:
+                        facts[folder] = fact
+
+                def assign(key):
+                    """Seine Alben zuordnen; was noch nie nachgesehen wurde, kommt in die Warteschlange."""
+                    for folder, album in by_artist.get(key, ()):
+                        release = _release(album, entries[key])
+                        if release:
+                            if release.id not in sure and release.id not in editions:
+                                jobs.append(release.id)
+                            sure.setdefault(release.id, []).append((folder, album, key))
+                            judge(folder, album, entries[key])
+
+                def told():
+                    tell("facts", (dict(facts), (len(sure.keys() & editions.keys()), len(sure))))
+                for key in list(entries):
+                    if stopped():
+                        return
+                    assign(key)
+                told()
                 mine = missing.favourites(everyone)
                 wait = lambda s: wake.wait(s)
                 services = {MB: missing.MusicBrainz(stopped, wait)} if online else {}
@@ -165,10 +222,32 @@ class Finder(QObject):
                         for s in services if key in everyone else ():
                             todo[s] = deque([key, *(k for k in todo[s] if k != key)])
                     now = time.monotonic()
-                    ready = [s for s in services if todo[s] and rest.get(s, 0) <= now]
+                    ready = [s for s in services if (todo[s] or s == MB and jobs) and rest.get(s, 0) <= now]
                     if not ready:
                         break
                     for s in ready:
+                        if not todo[s]:  # alle Künstler nachgesehen: jetzt Jahre und Titelnummern
+                            album = jobs.popleft()
+                            try:
+                                found = compare.editions(services[MB].editions(album))
+                            except (missing.Offline, missing.Busy) as exc:
+                                if stopped():
+                                    return
+                                jobs.append(album)
+                                failed[s] += 1
+                                if failed[s] >= PAUSE_AFTER or isinstance(exc, missing.Offline):
+                                    rest[s] = time.monotonic() + LATER_MS / 1000
+                                    failed[s], problems[s] = 0, f"{exc}, es geht später von selbst weiter"
+                            else:
+                                failed[s] = 0
+                                problems.pop(s, None)
+                                editions[album] = found
+                                store.save_editions(album, [(e.year, e.discs) for e in found])
+                                for folder, name, key in sure[album]:
+                                    judge(folder, name, entries[key])
+                                told()
+                            state()
+                            continue
                         key = todo[s].popleft()
                         try:
                             found = services[s].look_up(everyone[key], known[s].get(key),
@@ -188,7 +267,11 @@ class Finder(QObject):
                             problems.pop(s, None)
                             known[s][key] = found
                             store.save(key, found, s)
-                            tell("one", (key, entry(key)))
+                            fresh = key not in entries
+                            entries[key] = entry(key)
+                            tell("one", (key, entries[key]))
+                            if s == MB and fresh:
+                                assign(key)
                         state()
                         if stopped() or first:
                             break
@@ -204,9 +287,11 @@ class Finder(QObject):
         if run is not self._run:
             return
         if what == "all":
-            self._artists, self.entries = value
+            self._artists, self.entries = value[0], dict(value[1])
         elif what == "one":
             self.entries[value[0]] = value[1]
+        elif what == "facts":
+            self.facts, self.compared = value
         elif what == "state":
             *self.state, self.problem = value
         else:

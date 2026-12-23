@@ -38,6 +38,7 @@ from .roundview import ROW, RoundPage, RoundSync
 from .gonic_link import GonicLink
 from .missingview import Finder, MissingPage
 from .mixpanel import MixPanel, start_drag
+from .factsview import FactsPage
 from .home import RECENT_MAX, HomePage, NavBar, album_of, finished, remember_folder
 from .library import KIND, LIST_ID, PATH, FolderTree, PlaylistList, display_name, has_subfolders, same_path, subfolders
 from .models import COLUMN_IDS, COLUMNS, TrackModel, TrackView, album_order, format_time, load_async, scan_folder
@@ -268,6 +269,7 @@ class MainWindow(QMainWindow):
         self.finder = Finder(self)
         self.lost = MissingPage(self.finder)
         self.history = History(self.state.get("listenbrainz_user") or "", self)
+        self.facts = FactsPage(self.finder)
         self.stats, self.smart = StatsPage(self.history), SmartPage()
         self._smart_paths, self._smart_want = {}, None  # zuletzt gezeigte Titel je Liste; Liste, die auf die Sammlung wartet
         self.plans = mixplan.Plans()
@@ -279,7 +281,7 @@ class MainWindow(QMainWindow):
         self.albums = self.saved.views["albums"]
         self.pages = QStackedWidget()
         for page in (self.library, self.saved, self.artist, self.results, self.home, self.check, self.again, self.lost,
-                     self.stats, self.smart):
+                     self.stats, self.smart, self.facts):
             self.pages.addWidget(page)
         rl.addWidget(self.pages, 1)
         rl.addWidget(self.foot)
@@ -559,6 +561,11 @@ class MainWindow(QMainWindow):
         self.nav.library.connect(self._show_library)
         self.nav.stats.connect(self.show_stats)
         self.nav.smart.connect(self.show_smart)
+        self.nav.facts.connect(self.show_facts)
+        self.facts.toggled.connect(self._toggle_missing)
+        self.facts.list.opened.connect(lambda row: self._open_checked(row.key[1]))
+        self.facts.list.linked.connect(self._settle_fact)
+        self.facts.list.menu.connect(self._facts_menu)
         self.history.named.connect(self._on_listenbrainz)
         self.stats.connect_asked.connect(self._ask_listenbrainz)
         self.stats.list.opened.connect(self._open_heard)
@@ -739,6 +746,7 @@ class MainWindow(QMainWindow):
         bar, target = self.library.check, self._check_target()
         if self.marks.adopt({result.path: result.sign}):
             self._marks_changed()
+        self.finder.look(result.path, result.files)
         if target and same_path(target, result.path) and not self._loader:
             bar.show_result(result)
             bar.show_mark(self.marks.get(target))
@@ -969,7 +977,7 @@ class MainWindow(QMainWindow):
             self._marks_changed()
         self.check.set_results(self.checks.results, self._check_root())
         self._check_status()
-        self.lost.ready = True
+        self.lost.ready = self.facts.ready = True
         want, self._smart_want = self._smart_want, None
         if want and self.pages.currentWidget() is self.smart:
             self.show_smart_list(*want)
@@ -1044,6 +1052,36 @@ class MainWindow(QMainWindow):
         m.addAction("Künstler öffnen" if self.stats.tab == "artists" else "Album öffnen", lambda: self._open_heard(row))
         m.popup(pos)
 
+    # ---------- Jahre und Nummern ----------
+    def show_facts(self):
+        self.pages.setCurrentWidget(self.facts)
+        self.facts.root = bool(self._check_root())
+        self._refresh_checks()
+        self.facts.fill()
+        self.facts.take_focus()
+        self._update_view()
+
+    def _settle_fact(self, row):
+        """„Passt so“ oder wieder zurück."""
+        kind, folder = row.key
+        fact = self.finder.facts.get(folder)
+        if fact:
+            back = self.facts.tab == "fine"
+            self.finder.choose(f"{kind}:{fact.id}", None if back else missing.HAVE)
+            self.message(f"„{fact.album}“ wird wieder angezeigt" if back else f"„{fact.album}“ bleibt, wie es ist")
+
+    def _facts_menu(self, row, pos):
+        fact = self.finder.facts.get(row.key[1])
+        if not fact:
+            return
+        m = QMenu(self)
+        m.setAttribute(Qt.WA_DeleteOnClose)
+        m.addAction("Album öffnen", lambda: self._open_checked(fact.folder))
+        m.addAction("Bei MusicBrainz ansehen", lambda: QDesktopServices.openUrl(
+            QUrl(f"https://musicbrainz.org/release-group/{fact.id}")))
+        m.addAction(row.right, lambda: self._settle_fact(row))
+        m.popup(pos)
+
     # ---------- Schlaue Listen und Radio ----------
     def show_smart(self):
         self.pages.setCurrentWidget(self.smart)
@@ -1116,6 +1154,7 @@ class MainWindow(QMainWindow):
         self.state["missing_on"] = on = not self.finder.online
         self.finder.set_online(on)
         self.lost.fill()
+        self.facts.fill()
 
     def _missing_of_artist(self):
         name = os.path.basename(self.artist.path)
@@ -2199,6 +2238,8 @@ class MainWindow(QMainWindow):
             return ("stats",)
         if page is self.smart:
             return ("smart",)
+        if page is self.facts:
+            return ("facts",)
         if page is self.saved:
             return "saved", self.saved.tab
         if page is self.artist:
@@ -2238,6 +2279,8 @@ class MainWindow(QMainWindow):
             self.show_stats()
         elif kind == "smart":
             self.show_smart()
+        elif kind == "facts":
+            self.show_facts()
         elif kind == "saved":
             self.saved.show_tab(rest[0])
             self.show_saved()
@@ -2983,7 +3026,8 @@ class MainWindow(QMainWindow):
         """Welcher Eintrag links leuchtet. Albumseiten und Playlists gehören zu keinem, außer das Album läuft gerade."""
         page = self.pages.currentWidget()
         key = {self.home: "start", self.results: "search", self.saved: "saved", self.check: "check",
-               self.again: "again", self.lost: "missing", self.stats: "stats", self.smart: "smart"}.get(page)
+               self.again: "again", self.lost: "missing", self.stats: "stats", self.smart: "smart",
+               self.facts: "facts"}.get(page)
         if page is self.library:
             key = "dj" if self._dj else "library" if not self._playlist else \
                 "smart" if self._playlist.id.startswith(SMART) else None
@@ -3000,7 +3044,7 @@ class MainWindow(QMainWindow):
             return [(self.artist.name.text() if page is self.artist else
                      {self.home: "Start", self.saved: "Gemerkt", self.results: "Suche", self.check: "Prüfen",
                       self.again: "Neu bewerten", self.lost: "Fehlende Alben", self.stats: "Statistik",
-                      self.smart: "Schlaue Listen"}[page], "")]
+                      self.smart: "Schlaue Listen", self.facts: "Jahre und Nummern"}[page], "")]
         if self._playlist:
             return [(f"{'Schlaue Liste' if self._playlist.id.startswith(SMART) else 'Playlist'}: {self._playlist.name}", "")]
         if self._dj:
@@ -3037,6 +3081,9 @@ class MainWindow(QMainWindow):
             return
         if page is self.stats:
             self.foot.setText("Gezählt wird ein Titel, wenn du ihn mindestens zur Hälfte oder vier Minuten gehört hast")
+            return
+        if page is self.facts:
+            self.foot.setText("Klick öffnet das Album. SePlayer ändert hier nichts von selbst. „Passt so“ blendet den Hinweis aus")
             return
         if page is self.smart:
             self.foot.setText("Klick zeigt die Titel, der Knopf links spielt sie sofort. Rechtsklick: ändern")

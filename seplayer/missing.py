@@ -224,6 +224,10 @@ class MusicBrainz(Service):
                 break
         return out
 
+    def editions(self, release_id):
+        """Rohe Antwort: alle offiziellen Ausgaben mit ihren Titeln."""
+        return self._get("release", inc="recordings media", status="official", limit=PAGE, **{"release-group": release_id})
+
     def look_up(self, artist, known=None, elsewhere=()):
         """Found. Viele Namen gibt es mehrfach: Es zählt nur, wer mindestens ein Album gemacht hat, das hier liegt."""
         name = artist.name.replace("\\", " ").replace('"', " ")
@@ -250,6 +254,7 @@ class Store:
         self.db = sqlite3.connect(os.path.join(statelib.config_dir(), DB_FILE), timeout=5)
         for table in TABLES.values():
             self.db.execute(f"CREATE TABLE IF NOT EXISTS {table} (key TEXT PRIMARY KEY, day TEXT, id TEXT, releases TEXT)")
+        self.db.execute("CREATE TABLE IF NOT EXISTS editions (id TEXT PRIMARY KEY, found TEXT)")
         self.db.execute("CREATE TABLE IF NOT EXISTS choices (id TEXT PRIMARY KEY, what TEXT)")
 
     def found(self, source="MusicBrainz"):
@@ -261,6 +266,14 @@ class Store:
         with self.db:
             self.db.execute(f"INSERT OR REPLACE INTO {TABLES[source]} VALUES (?,?,?,?)",
                             (key, found.day, found.id, json.dumps(rows, ensure_ascii=False)))
+
+    def editions(self):
+        """{ID der Veröffentlichung: [(Jahr, [[Titel, …], …]), …]}"""
+        return {i: json.loads(found) for i, found in self.db.execute("SELECT * FROM editions")}
+
+    def save_editions(self, release_id, found):
+        with self.db:
+            self.db.execute("INSERT OR REPLACE INTO editions VALUES (?,?)", (release_id, json.dumps(found, ensure_ascii=False)))
 
     def choices(self):
         """{ID der Veröffentlichung oder „artist:“ + Schlüssel: HAVE oder NO}"""

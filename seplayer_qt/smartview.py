@@ -96,7 +96,6 @@ class SmartPage(QWidget):
         line.addWidget(about, 1)
         self.about = QLabel("Diese Listen füllen sich selbst und sind bei jedem Öffnen neu.")
         self.about.setObjectName("hint")
-        self.about.setWordWrap(True)
         head = QFrame()
         head.setObjectName("pagehead")
         head.setMinimumWidth(10)
@@ -115,8 +114,8 @@ class SmartPage(QWidget):
         self.fill()
 
     def set_history(self, known):
-        self.about.setText("Diese Listen füllen sich selbst und sind bei jedem Öffnen neu." + (
-            "" if known else " Was du bisher gehört hast, weiß SePlayer noch nicht: verbinde dafür ListenBrainz unter „Statistik“."))
+        self.about.setText("Diese Listen füllen sich selbst und sind bei jedem Öffnen neu." if known else
+                           "Damit „lange nicht gehört“ stimmt, verbinde unter „Statistik“ einmal ListenBrainz.")
 
     def rules(self):
         return [*self.own, *smart.PRESETS]

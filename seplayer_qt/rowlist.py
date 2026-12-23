@@ -51,8 +51,12 @@ class _Paint(QStyledItemDelegate):
         elif r.share is not None:
             p.drawText(left, Qt.AlignCenter, str(index.row() + 1))
         right = p.fontMetrics().horizontalAdvance(r.right) + 30
-        x, w = box.x() + 56, box.width() - 56 - right - 10
+        room = 56 if view.playable or r.share is not None else 20
+        x, w = box.x() + room, box.width() - room - right - 10
+        if view.link:
+            p.setPen(theme.color("acc"))
         p.drawText(box.adjusted(0, 0, -20, 0), Qt.AlignVCenter | Qt.AlignRight, r.right)
+        p.setPen(dim)
         cut = lambda t: p.fontMetrics().elidedText(t, Qt.ElideRight, int(w))
         p.drawText(QRectF(x, box.y() + 25, w, 19), Qt.AlignVCenter, cut(r.sub))
         bold = QFont(option.font)
@@ -71,11 +75,12 @@ class _Paint(QStyledItemDelegate):
 class RowList(QListView):
     opened = Signal(object)         # Row
     played = Signal(object)
+    linked = Signal(object)         # Klick auf den Text rechts, nur mit `link`
     menu = Signal(object, object)   # Row, Stelle am Bildschirm
 
     def __init__(self, name):
         super().__init__()
-        self.hover, self.playable = -1, True
+        self.hover, self.playable, self.link = -1, True, False
         self.setObjectName("checklist")
         self.setModel(_Rows(self))
         self.setItemDelegate(_Paint(self))
@@ -102,6 +107,14 @@ class RowList(QListView):
         box = self.visualRect(index)
         return QRectF(box.x() + 8, box.y(), 42, box.height())
 
+    def link_rect(self, index):
+        box = self.visualRect(index)
+        width = self.fontMetrics().horizontalAdvance(index.data(ROW).right) + 34
+        return QRectF(box.right() - width, box.y(), width, box.height())
+
+    def _on_link(self, index, pos):
+        return self.link and index.isValid() and self.link_rect(index).contains(pos)
+
     def _ask(self, pos):
         index = self.indexAt(pos)
         if index.isValid():
@@ -112,6 +125,7 @@ class RowList(QListView):
         self.hover = index.row()
         on_play = self.playable and index.isValid() and self.play_rect(index).contains(event.position())
         self.viewport().setToolTip("Abspielen" if on_play else "")
+        self.viewport().setCursor(Qt.PointingHandCursor if self._on_link(index, event.position()) else Qt.ArrowCursor)
         self.viewport().update()
         super().mouseMoveEvent(event)
 
@@ -124,6 +138,9 @@ class RowList(QListView):
         super().mouseReleaseEvent(event)
         index = self.indexAt(event.position().toPoint())
         if event.button() == Qt.LeftButton and index.isValid():
+            if self._on_link(index, event.position()):
+                self.linked.emit(index.data(ROW))
+                return
             on_play = self.playable and self.play_rect(index).contains(event.position())
             (self.played if on_play else self.opened).emit(index.data(ROW))
 

@@ -11,6 +11,7 @@ from seplayer import missing
 class FakeMusicBrainz:
     def __init__(self):
         self.artists = []     # (ID, Name, [(ID, Titel, Art, Zusätze, Datum)])
+        self.editions = {}    # {ID der Veröffentlichung: [(Datum, [[Titel, …], …])]}
         self.busy = 0         # so viele Anfragen lang überlastet
         self.offline = False
         self.calls = []
@@ -37,7 +38,10 @@ class FakeMusicBrainz:
         if self.busy:
             self.busy -= 1
             raise urllib.error.HTTPError(request.full_url, 503, "busy", {}, None)
-        if url.path.endswith("release-group"):
+        if url.path.endswith("/release"):
+            data = {"releases": [{"date": day, "media": [{"tracks": [{"title": t} for t in disc]} for disc in discs]}
+                                 for day, discs in self.editions.get(params["release-group"], ())]}
+        elif url.path.endswith("release-group"):
             groups = next(r for i, _n, r in self.artists if i == params["artist"])
             at = int(params["offset"])
             data = {"release-groups": [{"id": i, "title": t, "primary-type": k, "secondary-types": x, "first-release-date": d}

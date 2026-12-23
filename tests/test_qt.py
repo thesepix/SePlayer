@@ -1521,6 +1521,41 @@ class TestMissing(QtCase):
         next(a for a in menu.actions() if a.text() == text).trigger()
         menu.close()
 
+    def test_years_and_numbers(self):
+        self.fake.artists[0][2].append(("r5", "Album2", "Album", [], "1999"))
+        self.fake.editions = {"r1": [("2001-01-01", [["Beta", "Alpha"]])], "r5": [("1999", [["Alpha", "Beta"]])]}
+        for name in ("01 - Alpha.wav", "02 - Beta.wav"):
+            taglib.write_metadata(self.path("Music", "Album1", name), {"year": "2001"})
+            taglib.write_metadata(self.path("Music", "Album2", name), {"year": "2005"})
+        self.start()
+        self.win.nav.buttons["facts"].click()
+        page = self.win.facts
+        self.assertIn("ändert dabei nichts", page.empty.text())
+        page.go.click()
+        rows = lambda: [(r.title, r.sub) for r in page.list.rows()]
+        self.wait(lambda: rows() and not self.win.finder.running, msg="auf den Vergleich")
+        self.assertEqual(rows(), [("Band – Album2", "Bei dir 2005, laut MusicBrainz 1999")])
+        self.assertIn("2 von 2", page.status.text())
+        page.show_tab("number")
+        self.assertEqual(rows(), [("Band – Album1", "„Alpha“ ist bei dir 1, dort 2; „Beta“ ist bei dir 2, dort 1")])
+        view = page.list
+        QTest.mouseClick(view.viewport(), Qt.LeftButton, pos=view.link_rect(view.model().index(0, 0)).center().toPoint())
+        self.assertEqual(rows(), [])
+        page.show_tab("fine")
+        self.assertEqual(len(rows()), 1)
+        page.show_tab("year")
+        QTest.mouseClick(view.viewport(), Qt.LeftButton, pos=QPoint(60, 20))
+        self.loaded()
+        self.assertEqual(self.win._folder, self.path("Music", "Album2"))
+        for t in list(self.win.model.tracks):  # berichtigt: der Hinweis verschwindet von selbst
+            self.win.model.write_fields(t, {"year": "1999"})
+        self.wait(lambda: self.path("Music", "Album2") not in self.win.finder.facts, msg="auf das Verschwinden")
+        calls = len(self.fake.calls)
+        self.win.finder.configure({r.path: r.files for r in self.win.checks.results.values()}, True)
+        self.wait(lambda: not self.win.finder.running)
+        self.assertEqual(len(self.fake.calls), calls)  # schon Bekanntes wird nicht noch einmal gefragt
+        self.assertEqual(list(self.win.finder.facts), [self.path("Music", "Album1")])
+
     def test_nothing_is_asked_without_permission(self):
         self.start()
         self.assertEqual(self.fake.calls, [])
@@ -1559,7 +1594,7 @@ class TestMissing(QtCase):
             store.choose("r5", missing.NO)
         self.start(missing_on=True)
         self.wait(lambda: self.titles() == ["Band", "Lost"])
-        self.assertEqual(self.fake.calls, [])  # noch frisch genug
+        self.assertEqual([c for c in self.fake.calls if c[0] != "release"], [])  # noch frisch genug
 
     def test_busy_server_is_said_and_tried_later(self):
         self.fake.busy = 999
