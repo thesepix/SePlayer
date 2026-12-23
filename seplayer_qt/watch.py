@@ -169,7 +169,7 @@ class FolderWatch(QObject):
         self._job = None
         if self._stopped:
             return
-        wait = self.EVERY_MS
+        wait, rest = self.EVERY_MS, 20  # langsames Laufwerk: seltener schauen
         if not self._ready():
             wait = self.SOON_MS  # inzwischen wird bearbeitet: verwerfen, der nächste Durchgang findet es wieder
         else:
@@ -181,5 +181,5 @@ class FolderWatch(QObject):
                 if job.files is not None:
                     self.files_changed.emit(job.files, job.fresh)
             if not job.settled:
-                wait = self.SOON_MS
-        self._timer.start(max(wait, round(job.took * 20000)))  # langsames Laufwerk: seltener schauen
+                wait, rest = self.SOON_MS, 1  # Neues ist schon bemerkt, darauf wartet der Nutzer
+        self._timer.start(max(wait, round(job.took * 1000 * rest)))

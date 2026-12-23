@@ -646,7 +646,7 @@ class NewerStarsDialog(QDialog):
 
 
 class PreferencesDialog(QDialog):
-    def __init__(self, parent, dark, autoload, resume, gonic_cfg, traktor_cfg=None):
+    def __init__(self, parent, dark, autoload, resume, gonic_cfg, traktor_cfg=None, level=True):
         super().__init__(parent)
         self.setWindowTitle("Einstellungen")
         self.dark = QRadioButton("Dunkel")
@@ -656,6 +656,12 @@ class PreferencesDialog(QDialog):
         self.autoload.setChecked(autoload)
         self.resume = QCheckBox("Beim Start die letzte Wiedergabe fortsetzen (Titel und Stelle)")
         self.resume.setChecked(resume)
+        self.level = QCheckBox("Alle Titel gleich laut abspielen")
+        self.level.setChecked(level)
+        about = QLabel("Laute Titel werden leiser, leise lauter. An deinen Dateien ändert sich nichts.")
+        about.setObjectName("hint")
+        about.setWordWrap(True)
+        about.setContentsMargins(26, 0, 0, 0)
         row = QHBoxLayout()
         row.addWidget(QLabel("Farbschema"))
         row.addWidget(self.light)
@@ -667,6 +673,8 @@ class PreferencesDialog(QDialog):
         lay.addLayout(row)
         lay.addWidget(self.autoload)
         lay.addWidget(self.resume)
+        lay.addWidget(self.level)
+        lay.addWidget(about)
         lay.addStretch(1)
         self.gonic = GonicSettings(gonic_cfg)
         self.traktor = TraktorSettings(traktor_cfg or {})

@@ -33,6 +33,7 @@ except ImportError:
     HAVE_QT = False
 
 from fake_gonic import PASSWORD, USER, FakeGonic
+from test_loudness import tone
 from test_traktor import make_nml
 
 from seplayer import check, djlists, djtags, fileops, gonic, marks, traktor
@@ -1311,6 +1312,40 @@ class TestMixPlan(QtCase):
         self.assertFalse(self.table.isColumnHidden(comment))
 
 
+class TestSameLoudness(QtCase):
+    def heard(self, level):
+        """Was aus den Boxen kommt: Pegel der Datei mal eingestellte Lautstärke."""
+        return level * self.win.player.audio.volume()
+
+    def test_loud_and_quiet_track(self):
+        tone(self.path("Aaron", "01 - Alpha.wav"), 0.8)
+        tone(self.path("Aaron", "02 - Beta.wav"), 0.2)
+        self.open("Aaron")
+        p = self.win.player
+        self.assertTrue(p.level)
+        self.win.volume.setValue(50)
+        self.win.play_row(0)
+        self.wait(lambda: len(p._known) == 2, msg="auf die Messung")  # der nächste ist schon mit dabei
+        self.wait(lambda: p._gain == p._goal, msg="auf das Nachregeln")
+        loud = self.heard(0.8)
+        p.next()
+        self.assertAlmostEqual(self.heard(0.2), loud, delta=0.01)  # sofort, ohne Nachregeln
+        self.win.volume.setValue(100)
+        self.assertLessEqual(p.audio.volume(), 1.0)
+        p.set_level(False)
+        self.assertEqual(p.audio.volume(), 1.0)
+        self.win.volume.setValue(50)
+        self.assertAlmostEqual(p.audio.volume(), 0.5, places=3)
+
+    def test_rename_while_measuring(self):
+        self.open("Aaron")
+        p, old = self.win.player, self.path("Aaron", "02 - Beta.wav")
+        self.win.play_row(0)
+        with p.release_file(old):
+            os.rename(old, old + ".neu.wav")
+        self.assertTrue(os.path.exists(old + ".neu.wav"))
+
+
 class TestDjPhone(QtCase):
     """DJ-Tags am Handy setzen und wegnehmen, über Playlists am nachgebauten Server."""
 
@@ -1999,6 +2034,15 @@ class TestWatch(QtCase):
         self.settle(200)
         shutil.copytree(self.path("Aaron"), self.path("Music", "Album3"))
         self.wait(lambda: len(self.titles()) == 6)
+
+    def test_slow_drive_does_not_delay_what_is_already_noticed(self):
+        self.open("Aaron")
+        look = self.win.watch
+        for settled, most in ((True, 60000), (False, 2000)):
+            job = mock.Mock(gen=-1, folders={}, tree={}, took=2.0, settled=settled)
+            look._on_done(job)
+            self.assertEqual(look._timer.interval() <= 2000, not settled)
+            self.assertLessEqual(look._timer.interval(), most)
 
     def test_waits_while_editing_and_keeps_list_of_missing_drive(self):
         self.open("Aaron")

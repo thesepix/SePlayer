@@ -5,11 +5,63 @@ Ordner (wie bisher), Loop aus/alle/einer, Track-Ende -> nächster Titel.
 """
 import contextlib
 import os
+import threading
 
-from PySide6.QtCore import QObject, QUrl, Signal
+from PySide6.QtCore import QObject, QTimer, QUrl, Signal
 from PySide6.QtMultimedia import QAudioOutput, QMediaDevices, QMediaPlayer
 
+from seplayer import loudness
+
+AHEAD = 3  # so viele nächste Titel werden schon gemessen
 LOOP_MODES = ("off", "all", "one")
+
+
+class Leveler(QObject):
+    """Misst im Hintergrund, wie laut die nächsten Titel sind. Fragen dürfen sich überholen: es zählt die letzte."""
+    measured = Signal(str, object)  # Pfad, LUFS oder None
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self._cond, self._todo, self._closed = threading.Condition(), [], False
+        self.meter = loudness.Loudness()
+        self._thread = None
+
+    def want(self, tracks):
+        with self._cond:
+            self._todo = [(t["path"], t.get("duration") or 0) for t in tracks]
+            self._cond.notify()
+        if tracks and self._thread is None:
+            self._thread = threading.Thread(target=self._run, name="loudness", daemon=True)
+            self._thread.start()
+
+    def _run(self):
+        while True:
+            with self._cond:
+                self._cond.wait_for(lambda: self._todo or self._closed)
+                if self._closed:
+                    break
+                path, seconds = self._todo.pop(0)
+            done, lufs = self.meter.get(path, seconds)
+            try:
+                if done:  # sonst abgebrochen: beim nächsten Abspielen neu
+                    self.measured.emit(path, lufs)
+            except RuntimeError:
+                break  # Programm inzwischen beendet
+        self.meter.close()
+
+    def free(self, path):
+        """Datei wird gleich beschrieben oder umbenannt."""
+        with self._cond:
+            self._todo = [t for t in self._todo if os.path.normcase(t[0]) != os.path.normcase(path)]
+        self.meter.free(path)
+
+    def close(self):
+        with self._cond:
+            self._closed = True
+            self._cond.notify()
+        self.meter.free()
+        if self._thread:
+            self._thread.join(3)
 
 
 class Player(QObject):
@@ -21,8 +73,14 @@ class Player(QObject):
     user_played = Signal()              # der Nutzer hat selbst etwas gestartet (nicht: automatisch fortgesetzt)
     queue_finished = Signal(object)     # letzter Titel lief bis zum Ende
 
-    def __init__(self, parent=None, volume=0.7):
+    def __init__(self, parent=None, volume=0.7, level=False):
         super().__init__(parent)
+        self._volume, self._gain, self._goal = volume, 1.0, 1.0
+        self.level, self._known = level, {}  # gleich laut? {Pfad: LUFS} dieser Sitzung
+        self.leveler = Leveler(self)
+        self.leveler.measured.connect(self._on_measured)
+        self._glide = QTimer(self, interval=40)  # sanft nachregeln, wenn die Messung erst beim Spielen fertig wird
+        self._glide.timeout.connect(self._glide_step)
         self.audio = QAudioOutput(self)
         self.audio.setVolume(volume)
         self._avoid_deadlock()
@@ -93,6 +151,7 @@ class Player(QObject):
         track = self.queue[index]
         self._pending_seek = start if start > 0 else None
         self._pending_pause = paused
+        self._level_track(track)
         self.mp.setSource(QUrl.fromLocalFile(track["path"]))
         if paused:
             self.mp.pause()
@@ -159,7 +218,51 @@ class Player(QObject):
             self.user_played.emit()
 
     def set_volume(self, value):
-        self.audio.setVolume(max(0.0, min(1.0, value)))
+        self._volume = max(0.0, min(1.0, value))
+        self._apply_volume()
+
+    # --- alle Titel gleich laut ---
+    def set_level(self, on):
+        if on != self.level:
+            self.level = on
+            if self.current:
+                self._level_track(self.current)
+            else:
+                self._gain = self._goal = 1.0
+                self._apply_volume()
+
+    def _apply_volume(self):
+        self.audio.setVolume(min(1.0, self._volume * self._gain))
+
+    def _level_track(self, track):
+        """Vor dem ersten Ton: bekannte Lautheit einstellen, sonst die übliche, bis die Messung da ist."""
+        self._glide.stop()
+        self._gain = self._goal = loudness.factor(self._known.get(track["path"])) if self.level else 1.0
+        self._apply_volume()
+        if self.level:
+            coming = self.queue[self.index:self.index + 1 + AHEAD]
+            if self.loop_mode == "all" and len(coming) <= AHEAD:
+                coming = coming + self.queue[:1]
+            self.leveler.want([t for t in coming if t["path"] not in self._known])
+        else:
+            self.leveler.want([])
+
+    def _on_measured(self, path, lufs):
+        self._known[path] = lufs
+        if self.level and self.current and self.current["path"] == path:
+            self._goal = loudness.factor(lufs)
+            if self.is_playing():
+                self._glide.start()
+            else:
+                self._gain = self._goal
+                self._apply_volume()
+
+    def _glide_step(self):
+        self._gain += (self._goal - self._gain) * 0.25
+        if abs(self._goal - self._gain) < 0.01:
+            self._gain = self._goal
+            self._glide.stop()
+        self._apply_volume()
 
     def cycle_loop(self):
         self.loop_mode = LOOP_MODES[(LOOP_MODES.index(self.loop_mode) + 1) % len(LOOP_MODES)]
@@ -169,6 +272,7 @@ class Player(QObject):
     def release_file(self, path, new_path=None):
         """Wie engine.free_file: spielende Datei kurz freigeben (Windows-Sperre beim Umbenennen/
         Tag-Schreiben), danach am (neuen) Pfad an derselben Stelle weiterspielen."""
+        self.leveler.free(path)
         cur = self.current
         active = cur is not None and os.path.normcase(os.path.abspath(cur["path"])) == \
             os.path.normcase(os.path.abspath(path))

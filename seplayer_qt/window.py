@@ -151,7 +151,8 @@ class MainWindow(QMainWindow):
         self._here, self._trail = None, []  # gezeigte Seite und der Weg dorthin (Zurück)
         self.favorites = []  # Ordner mit Herz, die nur SePlayer kennt
 
-        self.player = Player(self, volume=_number(self.state.get("volume"), 70) / 100.0)
+        self.player = Player(self, volume=_number(self.state.get("volume"), 70) / 100.0,
+                             level=self.state.get("same_loudness", True))
         if self.state.get("loop_mode") in ("off", "all", "one"):
             self.player.loop_mode = self.state["loop_mode"]
         self._build_ui()
@@ -2932,7 +2933,8 @@ class MainWindow(QMainWindow):
 
     def _open_preferences(self):
         dialog = PreferencesDialog(self, self.dark, self.state.get("autoload_last", True),
-                                   self.state.get("resume_last", True), gonic.load_config(), self.state.get("traktor"))
+                                   self.state.get("resume_last", True), gonic.load_config(), self.state.get("traktor"),
+                                   self.player.level)
         dialog.gonic.attach(self.link)
         dialog.traktor.attach(self.traktor)
         accepted = dialog.exec()
@@ -2951,6 +2953,8 @@ class MainWindow(QMainWindow):
                 self.message("Abgleich mit gonic ist " + ("eingeschaltet" if self.link.sync else "ausgeschaltet"))
             self.state["autoload_last"] = dialog.autoload.isChecked()
             self.state["resume_last"] = dialog.resume.isChecked()
+            self.state["same_loudness"] = dialog.level.isChecked()
+            self.player.set_level(dialog.level.isChecked())
             if dialog.traktor.changed():
                 self.state["traktor"] = dialog.traktor.config()
                 self._configure_traktor()
@@ -3076,6 +3080,7 @@ class MainWindow(QMainWindow):
         self.traktor.stop()
         self.link.close()
         self.player.stop()
+        self.player.leveler.close()
         if self.tray:
             self.tray.hide()  # kein Geister-Icon
         event.accept()
