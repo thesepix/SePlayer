@@ -15,6 +15,7 @@ import tempfile
 import time
 from collections import Counter
 from dataclasses import dataclass, field
+from datetime import date
 
 from . import state as statelib
 from . import tags as taglib
@@ -49,6 +50,16 @@ class Entry:
     ranking: int | None
     info: tuple | None  # Anfang und Ende von <INFO …> im Text
     end: int
+    imported: tuple = ()  # (Jahr, Monat, Tag)
+
+
+def _day(text):
+    """„2026/1/9“ oder „2026-01-09“ -> (2026, 1, 9); () bei Unfug."""
+    try:
+        year, month, day = map(int, re.split("[-/]", text[:10]))
+        return year, month, day
+    except ValueError:
+        return ()
 
 
 def _attrs(text):
@@ -78,14 +89,16 @@ class Collection:
             a = _attrs(place[1]) if place else {}
             if "FILE" not in a:
                 continue  # etwa Streaming-Titel
-            info, ranking = _INFO.search(m[0]), None
+            info, ranking, about = _INFO.search(m[0]), None, {}
             if info:
+                about = _attrs(info[1])
                 try:
-                    ranking = int(float(_attrs(info[1])["RANKING"]))
+                    ranking = int(float(about["RANKING"]))
                 except (KeyError, ValueError):
                     pass
             self.entries.append(Entry(a.get("VOLUME", "") + a.get("DIR", "").replace("/:", os.sep) + a["FILE"], ranking,
-                                      (m.start() + info.start(), m.start() + info.end()) if info else None, m.end()))
+                                      (m.start() + info.start(), m.start() + info.end()) if info else None, m.end(),
+                                      _day(about.get("IMPORT_DATE", ""))))
 
     def by_path(self):
         """Eine Datei kann mehrmals in der Sammlung stehen."""
@@ -254,6 +267,9 @@ class Plan:
     agreed: dict = field(default_factory=dict)    # Datei -> Sterne, die danach auf beiden Seiten stehen
     conflicts: list = field(default_factory=list)  # (Datei, Sterne dort, Sterne in Traktor)
     both: int = 0                                 # erster Lauf: verschieden bewertet, die Datei hat gewonnen
+    echo: int = 0                                 # davon in `to_file`: Traktor hat die Sterne schon selbst hineingeschrieben
+    last: tuple = ()                              # Tag des letzten Abgleichs
+    newer: list = field(default_factory=list)     # siehe `newer_in_traktor`
     removed: int = 0                              # so oft verschwinden Sterne ganz
 
     @property
@@ -265,7 +281,8 @@ class Plan:
         out = [f"{number(sum(c.values()))} Titel in Traktor, {number(c[SAME])} schon gleich."]
         for n, text in ((len(self.to_nml), "× Sterne aus der Datei nach Traktor"
                          + (f" (davon {number(self.both)} verschieden bewertet, die Datei gilt)" if self.both else "")),
-                        (len(self.to_file), "× Sterne aus Traktor in die Datei"),
+                        (len(self.to_file) - self.echo, "× Sterne aus Traktor in die Datei"),
+                        (self.echo, "× hat Traktor die Sterne schon in die Datei geschrieben, Datum und Musikserver folgen"),
                         (len(self.scale), "× nur den Zahlenwert in Traktor richtigstellen, die Sterne bleiben"),
                         (self.removed, "× verschwinden dabei Sterne ganz, weil du sie auf einer Seite weggenommen hast"),
                         (len(self.conflicts), "× auf beiden Seiten verschieden geändert: bleibt, wie es ist"),
@@ -288,6 +305,7 @@ def plan(nml, cancelled=lambda: False, progress=lambda done, total: None):
         known = memory.all()
         mine = memory.info("nml") == _key(nml)  # sonst gehören die gemerkten Sterne zu einer anderen Sammlung
         out = Plan(nml, songs.signature, not mine)
+        out.last = _day(memory.info("last")) if mine else ()
         tracks = songs.by_path()
         try:
             for n, (path, entries) in enumerate(tracks.items()):
@@ -325,11 +343,16 @@ def _compare(out, path, entries, known, mine, fresh):
         out.conflicts.append((path, here, there))
         return what
     out.agreed[path] = stars
+    # neu in der Sammlung und gerade erst bearbeitet (sonst etwa ein wiedergefundener Titel mit alten Sternen)
+    fresh_here = base is None and out.last and max(entries[0].imported, time.localtime(now[0] / 1e9)[:3]) >= out.last
+    if what == SAME and stars != (base or 0) and (base is not None or fresh_here) and _day(taglib.read_marks(path)[0]) <= out.last:
+        out.to_file[path] = stars, True
+        out.echo += 1
     if what == TO_NML:
         out.to_nml[path] = stars
         out.both += base is None and there > 0
     elif what == TO_FILE:
-        out.to_file[path] = stars, base is not None
+        out.to_file[path] = stars, base is not None or bool(fresh_here)
     elif stars and any(e.ranking != taglib.STARS_TO_TRAKTOR[stars] for e in entries):
         what, out.scale[path] = SCALE, stars
     out.removed += what in (TO_NML, TO_FILE) and not stars
@@ -349,6 +372,53 @@ def settle(plan, files_win):
         plan.counts[TO_NML if files_win else TO_FILE] += 1
         plan.removed += not stars
     plan.conflicts = []
+
+
+def newer_in_traktor(plan):
+    """Beim allerersten Abgleich galt die Datei. Oft hatte aber der Nutzer später in Traktor bewertet, und ein älteres
+    Sternfeld in der Datei hat gewonnen. Aus der Sicherung von damals: [(Datei, Sterne jetzt, in Traktor, ziemlich sicher?)].
+    Titel, deren Datei nach dem Eintrag in Traktor geändert wurde, bleiben draußen. Leer, wenn schon entschieden."""
+    saved = sorted(glob.glob(os.path.join(glob.escape(os.path.join(statelib.config_dir(), BACKUP_DIR)), "collection-*.nml.gz")))
+    with Memory() as memory:
+        if plan.first or not saved or memory.info("newer"):
+            return []
+    with tempfile.TemporaryDirectory(prefix="seplayer_nml_") as tmp:
+        copy = os.path.join(tmp, "collection.nml")
+        with gzip.open(saved[0], "rb") as src, open(copy, "wb") as dst:
+            shutil.copyfileobj(src, dst, 1 << 20)
+        old = Collection(copy)
+    out, then = [], os.path.getmtime(saved[0])
+    for path, entries in old.by_path().items():
+        here, raw = plan.agreed.get(path), next((e.ranking for e in entries if e.ranking), 0)
+        there = taglib.stars_from_255(raw)
+        if not here or not there or here == there or path in plan.to_file or path in plan.to_nml:
+            continue
+        if plan.seen[path][0] / 1e9 > then:  # seitdem schon neu bewertet
+            continue
+        start = old.text.rfind("<ENTRY", 0, entries[0].end)
+        edited = _day(_attrs(old.text[start:old.text.find(">", start)]).get("MODIFIED_DATE", ""))
+        written = time.localtime(plan.seen[path][0] / 1e9)[:3]
+        if not edited:
+            continue
+        days = (date(*edited) - date(*written)).days
+        if days >= -1:  # am selben Tag: dann schreibt Traktor selbst in die Datei
+            sure = days > 1 or taglib.read_marks(path)[1] == there or raw in (51, 102, 153, 204)
+            out.append((path, here, there, sure))
+    return out
+
+
+def use_newer(plan, paths):
+    """Für diese Dateien die Sterne aus Traktor nehmen."""
+    for path, _here, there, _sure in plan.newer:
+        if path in paths:
+            plan.to_file[path], plan.to_nml[path], plan.agreed[path] = (there, False), there, there
+            plan.scale.pop(path, None)
+
+
+def newer_decided():
+    with Memory() as memory:
+        memory.db.execute("INSERT OR REPLACE INTO info VALUES ('newer', 'ja')")
+        memory.db.commit()
 
 
 # ---------- Schreiben ----------

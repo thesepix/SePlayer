@@ -6,6 +6,7 @@ import os
 import shutil
 import sys
 import tempfile
+import time
 import unittest
 import wave
 from unittest import mock
@@ -25,7 +26,7 @@ def make_song(path, stars=0):
     return path
 
 
-def make_nml(path, songs):
+def make_nml(path, songs, edited="2020/1/1", imported="2020/1/1"):
     """`songs`: [(Datei, RANKING oder None, mit INFO?)], Zeilenenden und Umgebung wie bei Traktor."""
     out = ['<?xml version="1.0" encoding="UTF-8" standalone="no" ?>\n<NML VERSION="20"><HEAD PROGRAM="Traktor Pro 4"></HEAD>\n'
            f'<COLLECTION ENTRIES="{len(songs)}">']
@@ -34,9 +35,9 @@ def make_nml(path, songs):
         folder, name = os.path.split(rest)
         place = "".join("/:" + p for p in folder.split(os.sep) if p) + "/:"
         rank = "" if ranking is None else f' RANKING="{ranking}"'
-        out.append(f'<ENTRY TITLE="a &gt; b" ARTIST="x > y"><LOCATION DIR="{html.escape(place)}" FILE="{html.escape(name)}" '
+        out.append(f'<ENTRY MODIFIED_DATE="{edited}" TITLE="a &gt; b" ARTIST="x > y"><LOCATION DIR="{html.escape(place)}" FILE="{html.escape(name)}" '
                    f'VOLUME="{drive}" VOLUMEID="1"></LOCATION>\n'
-                   + ("" if info == [False] else f'<INFO BITRATE="1" GENRE="x/y > z"{rank} PLAYTIME="3"></INFO>\n')
+                   + ("" if info == [False] else f'<INFO BITRATE="1" IMPORT_DATE="{imported}" GENRE="x/y > z"{rank} PLAYTIME="3"></INFO>\n')
                    + '<CUE_V2 NAME="n.n." START="12.5"></CUE_V2>\n</ENTRY>\n')
     out.append('</COLLECTION>\n<PLAYLISTS><NODE NAME="ä RANKING=&quot;1&quot;"></NODE></PLAYLISTS>\n</NML>\n')
     with open(path, "wb") as fh:
@@ -127,6 +128,52 @@ class TestRules(TraktorCase):
         self.nml = make_nml(os.path.join(self.dir, "neu.nml"), [(a, 255)])
         plan = traktor.plan(self.nml)
         self.assertEqual((plan.first, plan.to_nml, plan.to_file), (True, {a: 3}, {}))
+
+
+class TestTraktorWroteTheFile(TraktorCase):
+    """Traktor schreibt Sterne auch selbst in die Dateien."""
+
+    def test_known_track(self):
+        a, b = self.song("a.wav", 3), self.song("b.wav", 3)
+        make_nml(self.nml, [(a, 153), (b, 153)])
+        self.sync()
+        for f in (a, b):
+            taglib.write_rating(f, 5, confirm=False)
+        make_nml(self.nml, [(a, 255), (b, 153)])
+        plan = traktor.plan(self.nml)
+        self.assertEqual((plan.to_file, plan.echo, plan.to_nml), ({a: (5, True)}, 1, {b: 5}))
+        self.sync()
+        self.assertEqual(traktor.plan(self.nml).changes, 0)
+
+    def test_new_track_and_found_again(self):
+        a = self.song("a.wav", 3)
+        make_nml(self.nml, [(a, 153)])
+        self.sync()
+        new, found = self.song("neu.wav"), self.song("wiedergefunden.wav")
+        for f in (new, found):
+            taglib.write_rating(f, 4, confirm=False)
+        os.utime(found, (1e9, 1e9))
+        make_nml(self.nml, [(a, 153), (new, 204), (found, 204)])
+        self.assertEqual(self.sync().to_file, {new: (4, True)})
+        self.assertEqual(traktor.plan(self.nml).changes, 0)
+
+    def test_newer_stars_of_the_first_run(self):
+        names = ("traktor", "datei", "unklar", "seitdem bewertet", "gleich")
+        files = [self.song(n + ".wav", 5) for n in names]
+        make_nml(self.nml, list(zip(files, (102, 102, 64, 102, 255), strict=True)), edited="2022/5/5")
+        day = time.mktime((2022, 5, 5, 12, 0, 0, 0, 0, -1))
+        for f in files:
+            os.utime(f, (day, day))
+        os.utime(files[1], (day + 5 * 86400,) * 2)
+        self.sync()
+        os.utime(files[3], (time.time() + 60,) * 2)
+        plan = traktor.plan(self.nml)
+        plan.newer = traktor.newer_in_traktor(plan)
+        self.assertEqual(plan.newer, [(files[0], 5, 2, True), (files[2], 5, 2, False)])
+        traktor.use_newer(plan, {files[0]})
+        self.assertEqual((plan.to_file, plan.to_nml), ({files[0]: (2, False)}, {files[0]: 2}))
+        traktor.newer_decided()
+        self.assertEqual(traktor.newer_in_traktor(plan), [])
 
 
 class TestNml(TraktorCase):

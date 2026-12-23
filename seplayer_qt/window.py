@@ -27,7 +27,7 @@ from .checkindex import CheckIndex, check_album
 from .checkview import NEXT, CheckPage, from_names
 from .collection import ArtistTile, Collection, Job, album_folder, cd_folders
 from .covermaker import CoverDialog, TrashDialog, trash
-from .dialogs import ConvertDialog, OrganizeDialog, PreferencesDialog, PropertiesDialog
+from .dialogs import ConvertDialog, NewerStarsDialog, OrganizeDialog, PreferencesDialog, PropertiesDialog
 from .djindex import DjIndex
 from .djview import CommentsDialog
 from .djsync import DjSync, PhoneDialog
@@ -580,6 +580,7 @@ class MainWindow(QMainWindow):
         self.link.refreshed.connect(self.inbox.kick)
         self.traktor = TraktorSync(self)
         self.traktor.write, self.traktor.ask, self.traktor.settle = self._from_traktor, self._ask_traktor, self._settle_traktor
+        self.traktor.choose = self._choose_newer
         self.traktor.note.connect(lambda text, running: self.message(text, 60000 if running else 15000))
         self.link.stars_missing.connect(self._stars_from_server)
         self.link.refreshed.connect(self._look_at_phone)
@@ -1411,6 +1412,10 @@ class MainWindow(QMainWindow):
             text += "Vorher wird Traktors Sammlung gesichert. "
         return QMessageBox.question(self, "Traktor", text + "Jetzt so abgleichen?" + (
             " Danach geht es von selbst weiter, immer wenn Traktor zu ist." if first else "")) == QMessageBox.Yes
+
+    def _choose_newer(self, newer):
+        dialog = NewerStarsDialog(self, newer)
+        return dialog.chosen() if dialog.exec() else None  # abgebrochen: beim nächsten Klick wieder fragen
 
     def _settle_traktor(self, plan):
         lines = [f"Datei {'★' * here or '–'}   Traktor {'★' * there or '–'}   {os.path.basename(path)}"

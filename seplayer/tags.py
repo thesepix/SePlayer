@@ -352,6 +352,18 @@ def _read_rated(tags):
         return ""
 
 
+def read_marks(path):
+    """(Bewertungsdatum, Sterne im Feld, das Traktor schreibt, oder None). Traktor lässt andere Felder stehen."""
+    try:
+        audio = MutagenFile(_open_path(path))
+        if audio is None or audio.tags is None:
+            return "", None
+        own = next((s for label, _raw, s in _rating_candidates(audio) if label == "RATING WMP" or POPM_TRAKTOR in label), None)
+        return _read_rated(audio.tags), own
+    except Exception:
+        return "", None
+
+
 def _set_rated(tags, stars, confirm):
     """Datum neben die Sterne schreiben; ohne `confirm` bleibt ein vorhandenes, ohne Sterne verschwindet es."""
     text = time.strftime("%Y-%m-%d") if confirm else _read_rated(tags)

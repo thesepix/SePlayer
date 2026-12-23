@@ -27,6 +27,7 @@ class TraktorSync(QObject):
         self.write = lambda path, stars, new: False       # Sterne in die Datei; `new`: gerade erst vergeben
         self.ask = lambda plan, reason: False             # „first“ oder „removed“: schreiben?
         self.settle = lambda plan: None                   # was bei verschiedenen Änderungen gilt
+        self.choose = lambda newer: None                  # [(Datei, Sterne jetzt, in Traktor, sicher?)] -> Dateien oder None
         self.is_running = traktor.is_running
         self.on, self.nml, self.status = False, "", ""
         self._last = ""          # wann zuletzt abgeglichen, leer: noch nie
@@ -34,6 +35,7 @@ class TraktorSync(QObject):
         self._manual = self._was_open = self._writing = False
         self._due = self._seen = self._before = None  # wann fällig, Stand der NML nach dem letzten Lauf und beim letzten Blick
         self._hold = 0.0         # nach einem Fehler: vorher kein neuer Versuch, auch wenn sich die NML ändert
+        self._newer = False      # der Nutzer hat über `newer_in_traktor` entschieden
         self._told = []          # von diesen Konflikten weiß der Nutzer schon
         self._look = QTimer(self, interval=LOOK_EVERY * 1000)
         self._look.timeout.connect(self._tick)
@@ -110,11 +112,14 @@ class TraktorSync(QObject):
 
     # --- Ablauf ---
     def _compare(self, manual):
-        self._manual, self._due, self._was_open = manual, None, False
+        self._manual, self._due, self._was_open, self._newer = manual, None, False, False
         nml = self.nml
 
         def work(run):
-            return traktor.plan(nml, lambda: run.cancelled, lambda n, total: self._progress.emit(run, n, total))
+            plan = traktor.plan(nml, lambda: run.cancelled, lambda n, total: self._progress.emit(run, n, total))
+            if plan and manual:
+                plan.newer = traktor.newer_in_traktor(plan)
+            return plan
         self._work(work)
         self._set("Vergleiche mit Traktor …")
         if manual:
@@ -157,6 +162,13 @@ class TraktorSync(QObject):
             self.settle(plan)
             if run is not self._run or run.cancelled:
                 return
+        if plan.newer:
+            chosen = self.choose(plan.newer)
+            if run is not self._run or run.cancelled:
+                return
+            if chosen is not None:
+                traktor.use_newer(plan, chosen)
+                self._newer = True  # gemerkt wird das erst, wenn alles geschrieben ist
         many = plan.removed > traktor.MANY_REMOVED
         if plan.first or many:
             if not self._manual:  # nie ohne Rückfrage
@@ -202,6 +214,9 @@ class TraktorSync(QObject):
 
     def _finished(self):
         plan, self._plan = self._plan, None
+        if self._newer:
+            self._newer = False
+            traktor.newer_decided()
         self._last = traktor.last_run(self.nml)
         try:
             self._seen = self._before = traktor.signature(self.nml)

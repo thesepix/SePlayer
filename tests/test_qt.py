@@ -1676,6 +1676,39 @@ class TestTraktor(QtCase):
             self.assertFalse(self.sync.busy)
         self.assertIn("abgebrochen", self.sync.status)
 
+    def test_newer_stars_are_shown_once_and_brought_back(self):
+        for f in self.files:
+            taglib.write_rating(f, 5, confirm=False)
+            os.utime(f, (1.5e9, 1.5e9))
+        self.begin(102, 64)
+        self.assertEqual((self.stars(), self.rankings()), ([5, 5], [255, 255]))
+        shown = []
+
+        def answer(result):
+            def run(dialog):
+                shown.append(dialog.list.count())
+                return result
+            return mock.patch.object(dialogs.NewerStarsDialog, "exec", run)
+        with answer(False):
+            self.sync.start()
+            self.done()
+        self.assertEqual(self.stars(), [5, 5])
+        with answer(True):
+            self.sync.start()
+            self.done()
+            self.sync.start()
+            self.done()
+        self.assertEqual((shown, self.stars(), self.rankings()), ([2, 2], [2, 2], [102, 102]))
+
+    def test_server_hears_of_stars_traktor_wrote_itself(self):
+        self.begin(153, 153)
+        taglib.write_rating(self.files[0], 5, confirm=False)
+        self.collection(255, 153)
+        with mock.patch.object(self.win.link, "rate") as rate:
+            self.look()
+        self.assertEqual([c.args[0]["rating"] for c in rate.call_args_list], [5])
+        self.assertNotEqual(taglib.read_metadata(self.files[0])["rated"], "")
+
     def looks(self, count=12):
         for _ in range(count):
             self.sync._tick()

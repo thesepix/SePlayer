@@ -7,7 +7,7 @@ import threading
 
 from PySide6.QtCore import QObject, QRunnable, Qt, QThreadPool, Signal
 from PySide6.QtWidgets import (QButtonGroup, QCheckBox, QDialog, QDialogButtonBox, QFileDialog, QFormLayout,
-                               QGroupBox, QHBoxLayout, QLabel, QLineEdit, QListWidget, QMessageBox,
+                               QGroupBox, QHBoxLayout, QLabel, QLineEdit, QListWidget, QListWidgetItem, QMessageBox,
                                QPushButton, QRadioButton, QTabWidget, QVBoxLayout, QWidget)
 
 from seplayer import check, fileops, gonic, traktor
@@ -614,6 +614,35 @@ class TraktorSettings(QGroupBox):
             self.result.setText("Die Einstellungen sind geändert. Bitte zuerst auf „Speichern“ klicken.")
         else:
             self.sync.start()
+
+
+class NewerStarsDialog(QDialog):
+    """Einmalig nach dem ersten Abgleich: Titel, die in Traktor wohl zuletzt bewertet wurden. Häkchen = Traktor gilt."""
+
+    def __init__(self, parent, newer):
+        super().__init__(parent)
+        self.setWindowTitle("Neuere Sterne aus Traktor")
+        self.list = QListWidget()
+        for path, here, there, sure in sorted(newer, key=lambda n: n[0].casefold()):
+            item = QListWidgetItem(f"{'★' * here}{'☆' * (5 - here)}  →  {'★' * there}{'☆' * (5 - there)}   "
+                                   f"{os.path.basename(path)}   ({os.path.basename(os.path.dirname(path))})")
+            item.setData(Qt.UserRole, path)
+            item.setToolTip(path)
+            item.setFlags(item.flags() | Qt.ItemIsUserCheckable)
+            item.setCheckState(Qt.Checked if sure else Qt.Unchecked)
+            self.list.addItem(item)
+        lay = QVBoxLayout(self)
+        lay.addWidget(_wrapped(f"Beim ersten Abgleich galt die Datei. Bei diesen {len(newer)} Titeln hast du aber wohl zuletzt in "
+                               "Traktor bewertet. Links stehen die Sterne von jetzt, rechts die aus Traktor. Mit Häkchen gelten "
+                               "wieder die aus Traktor, in der Datei und in Traktor. Ohne Häkchen ist unklar, was neuer ist.", ""))
+        lay.addWidget(self.list, 1)
+        box, _ok = _buttons(self, "Angehakte übernehmen", self.accept)
+        lay.addWidget(box)
+        self.resize(820, 560)
+
+    def chosen(self):
+        items = (self.list.item(n) for n in range(self.list.count()))
+        return {i.data(Qt.UserRole) for i in items if i.checkState() == Qt.Checked}
 
 
 class PreferencesDialog(QDialog):
