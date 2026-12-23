@@ -17,15 +17,12 @@ from .djview import _chip
 NEXT = {None: OK, OK: TODO, TODO: None}  # Reihenfolge beim Anklicken des Punkts
 
 
-def draw_mark(p, center, mark, size=10, hollow=False):
+def draw_mark(p, center, mark, size=10, hollow=False, color=None):
     """Voller Punkt = selbst markiert, Ring = Zusammenfassung der Ordner darunter oder Platz zum Anklicken."""
     box = QRectF(center.x() - size / 2, center.y() - size / 2, size, size)
-    col = theme.color({OK: "good", TODO: "bad"}.get(mark, "dim"))
+    col = theme.color(color or {OK: "good", TODO: "bad"}.get(mark, "dim"))
     if hollow or not mark:
-        pen = p.pen()
-        pen.setColor(col)
-        pen.setWidthF(1.7)
-        p.setPen(pen)
+        p.setPen(QPen(col, 1.7))  # nie den vorigen Stift übernehmen: er kann „kein Stift“ sein
         p.setBrush(Qt.NoBrush)
         p.drawEllipse(box.adjusted(1, 1, -1, -1))
     else:
@@ -252,7 +249,12 @@ class _RowDelegate(QStyledItemDelegate):
             p.setPen(Qt.NoPen)
             p.setBrush(theme.color("sel" if selected else "hover"))
             p.drawRoundedRect(box.adjusted(6, 1, -6, -1), 5, 5)
-        draw_mark(p, QRectF(box.x() + 14, box.y(), 14, box.height()).center(), view.mark_of(r.path), 11)
+        at, mark = QRectF(box.x() + 14, box.y(), 14, box.height()).center(), view.mark_of(r.path)
+        if view.on_mark and view.hover == index.row():
+            p.setPen(Qt.NoPen)
+            p.setBrush(theme.color("line"))
+            p.drawEllipse(at, 11, 11)
+        draw_mark(p, at, mark, 11, color="fg" if selected and not mark else None)
         points = r.score[0]
         p.save()
         draw_score(p, QRectF(box.right() - 50, box.y() + 7, 34, 34), points)
@@ -281,10 +283,11 @@ class _RowDelegate(QStyledItemDelegate):
 
 class _List(QListView):
     opened = Signal(str)
-    mark = Signal(str)
+    mark = Signal(str, object)      # Punkt links angeklickt: Ordner, Stelle für das Menü
 
     def __init__(self):
         super().__init__()
+        self.on_mark = False
         self.hover, self.root, self.kind, self.mark_of = -1, "", "", lambda path: None
         self.setObjectName("checklist")
         self.setModel(_Rows(self))
@@ -297,8 +300,9 @@ class _List(QListView):
 
     def mouseMoveEvent(self, event):
         row = self.indexAt(event.position().toPoint()).row()
-        if row != self.hover:
-            self.hover = row
+        on_mark = row >= 0 and event.position().x() < 36
+        if (row, on_mark) != (self.hover, self.on_mark):
+            self.hover, self.on_mark = row, on_mark
             self.viewport().update()
         super().mouseMoveEvent(event)
 
@@ -312,7 +316,10 @@ class _List(QListView):
         index = self.indexAt(event.position().toPoint())
         if event.button() == Qt.LeftButton and index.isValid():
             path = index.data(RESULT).path
-            (self.mark if event.position().x() < 36 else self.opened).emit(path)
+            if event.position().x() < 36:
+                self.mark.emit(path, event.globalPosition().toPoint())
+            else:
+                self.opened.emit(path)
 
     def keyPressEvent(self, event):
         if event.key() in (Qt.Key_Return, Qt.Key_Enter) and self.currentIndex().isValid():
@@ -349,14 +356,14 @@ class CheckPage(QWidget):
             top.addWidget(chip)
         top.addStretch(1)
         top.addWidget(self.redo)
-        kinds = QHBoxLayout()
-        kinds.setSpacing(2)
+        self.pick = QPushButton()
+        self.pick.setObjectName("homelink")
+        self.pick.setCursor(Qt.PointingHandCursor)
+        self.pick.setMenu(QMenu(self.pick))
         self.kinds = {}
-        for key, text in (("", "Alle Fehler"), *check.KINDS.items()):
-            chip = self.kinds[key] = _chip(text, lambda _=False, k=key: self._choose(kind=k))
-            chip.setProperty("tight", True)
-            kinds.addWidget(chip)
-        kinds.addStretch(1)
+        for key in ("", *check.KINDS):
+            action = self.kinds[key] = self.pick.menu().addAction("", lambda k=key: self._choose(kind=k))
+            action.setCheckable(True)
         self.order = QPushButton()
         self.order.setObjectName("homelink")
         self.order.setCursor(Qt.PointingHandCursor)
@@ -365,6 +372,8 @@ class CheckPage(QWidget):
             self.order.menu().addAction(text, lambda k=key: self.sort_by(k))
         below = QHBoxLayout()
         below.addWidget(self.status, 1)
+        below.addWidget(self.pick)
+        below.addSpacing(16)
         below.addWidget(self.order)
         head = QFrame()
         head.setObjectName("pagehead")
@@ -372,7 +381,6 @@ class CheckPage(QWidget):
         hl.setContentsMargins(18, 14, 18, 6)
         hl.setSpacing(6)
         hl.addLayout(top)
-        hl.addLayout(kinds)
         hl.addLayout(below)
         head.setMinimumWidth(10)  # ein schmales Fenster bleibt schmal
         self.list = _List()
@@ -425,10 +433,11 @@ class CheckPage(QWidget):
         shown = [r for r in self._results.values() if self._in_state(r)]
         count = Counter(k for r in shown for k in {f.kind for f in r.findings})
         count[""] = sum(bool(r.errors()) for r in shown)
-        for key, chip in self.kinds.items():
+        for key, action in self.kinds.items():
             name = check.KINDS.get(key, "Alle Fehler")
-            chip.setText(f"{name} {count[key]:,}".replace(",", ".") if self._results else name)
-            chip.setChecked(key == self.kind)
+            action.setText(f"{name} ({count[key]:,})".replace(",", ".") if self._results else name)
+            action.setChecked(key == self.kind)
+        self.pick.setText(f"Zeigt: {self.kinds[self.kind].text()}")
         for key, chip in self.states.items():
             chip.setChecked(key == self.state)
         if self.kind:

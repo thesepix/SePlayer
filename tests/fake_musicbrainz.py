@@ -1,4 +1,4 @@
-"""Nachgebautes MusicBrainz für Tests: Künstler und ihre Veröffentlichungen, ohne Netz."""
+"""Nachgebautes MusicBrainz und Discogs für Tests: Künstler und ihre Veröffentlichungen, ohne Netz."""
 import io
 import json
 import urllib.error
@@ -14,6 +14,10 @@ class FakeMusicBrainz:
         self.busy = 0         # so viele Anfragen lang überlastet
         self.offline = False
         self.calls = []
+        self.discogs = []     # (ID, Name, [Einträge wie in der Antwort von Discogs])
+        self.details = {}     # {ID der Ausgabe: Antwort}
+        self.token = "abc"
+        self.discogs_calls = []
 
     def start(self, case):
         for patcher in (mock.patch.object(missing.urllib.request, "urlopen", self._open),
@@ -25,6 +29,8 @@ class FakeMusicBrainz:
     def _open(self, request, timeout=None):
         url = urlsplit(request.full_url)
         params = {k: v[0] for k, v in parse_qs(url.query).items()}
+        if url.netloc == "api.discogs.com":
+            return self._discogs(request, url.path, params)
         self.calls.append((url.path.rsplit("/", 1)[-1], params))
         if self.offline:
             raise urllib.error.URLError("kein Netz")
@@ -40,3 +46,34 @@ class FakeMusicBrainz:
             name = params["query"].split('"')[1].casefold()
             data = {"artists": [{"id": i, "name": n} for i, n, _r in self.artists if name in n.casefold()]}
         return io.BytesIO(json.dumps(data).encode())
+
+    def _discogs(self, request, path, params):
+        self.discogs_calls.append((path, params))
+        fail = lambda code: urllib.error.HTTPError(request.full_url, code, "", {}, None)
+        if request.get_header("Authorization") != f"Discogs token={self.token}":
+            raise fail(401)
+        if path == "/oauth/identity":
+            data = {"id": 1, "username": "hoerer"}
+        elif path == "/database/search":
+            data = {"results": [{"id": i, "title": n, "type": "artist"} for i, n, _r in self.discogs]}
+        elif path.startswith("/artists/"):
+            rows = next(r for i, _n, r in self.discogs if str(i) == path.split("/")[2])
+            page, size = int(params["page"]), int(params["per_page"])
+            data = {"pagination": {"page": page, "pages": -(-len(rows) // size)}, "releases": rows[(page - 1) * size:page * size]}
+        else:
+            data = self.details.get(int(path.rsplit("/", 1)[-1]))
+            if data is None:
+                raise fail(404)
+        return io.BytesIO(json.dumps(data).encode())
+
+
+def single(i, title, form, year=2005, role="Main"):
+    return {"id": i, "type": "release", "title": title, "format": form, "year": year, "role": role, "status": "Accepted"}
+
+
+def master(i, title, main, year=2005, role="Main"):
+    return {"id": i, "type": "master", "title": title, "main_release": main, "year": year, "role": role}
+
+
+def details(*words, released=""):
+    return {"formats": [{"name": words[0], "qty": "1", "descriptions": list(words[1:])}], "released": released}

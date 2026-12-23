@@ -1,5 +1,5 @@
-"""Was fehlt in der Sammlung? Offizielle Alben und EPs der eigenen Künstler laut MusicBrainz, abzüglich dessen, was da ist
-oder was der Nutzer absichtlich nicht hat. Ohne Oberfläche; an MusicBrainz gehen nur Künstlernamen."""
+"""Was fehlt in der Sammlung? Offizielle Alben und EPs der eigenen Künstler laut MusicBrainz und (discogs.py) Discogs, abzüglich dessen, was da ist
+oder was der Nutzer absichtlich nicht hat. Ohne Oberfläche; hinaus gehen nur Künstlernamen."""
 import json
 import os
 import re
@@ -18,7 +18,7 @@ from .check import norm
 
 API = "https://musicbrainz.org/ws/2/"
 AGENT = "MusicCollectionPlayer/1.0"
-PAUSE = 1.2                       # Sekunden zwischen zwei Anfragen; erlaubt ist eine pro Sekunde
+PAUSE = 1.2                       # Sekunden zwischen zwei Anfragen; erlaubt ist überall etwa eine pro Sekunde
 WAITS = (2, 3, 5, 8, 12, 20)      # MusicBrainz ist oft überlastet und bittet dann um Geduld
 AGAIN_AFTER = 30                  # Tage, bis ein Künstler neu nachgesehen wird
 NEW_DAYS = 365                    # so lange gilt eine Veröffentlichung als neu
@@ -26,6 +26,7 @@ GOOD, ENOUGH = 4, 3               # „meine Künstler“: mindestens drei Titel
 PAGE, MOST = 100, 600
 CANDIDATES = 4
 DB_FILE = "missing.sqlite"
+TABLES = {"MusicBrainz": "artists", "Discogs": "discogs"}
 HAVE, NO = "have", "no"
 
 _NOBODY = {"", "various", "variousartists", "va", "unknown", "unknownartist", "diverse", "div", "artist", "untitled"}
@@ -43,6 +44,10 @@ class Offline(Exception):
 
 class Busy(Exception):
     pass
+
+
+class Refused(Busy):
+    """Schlüssel ungültig: später noch einmal hilft nicht."""
 
 
 @dataclass
@@ -74,7 +79,7 @@ class Artist:
 
 @dataclass
 class Found:
-    """Was MusicBrainz über ihn weiß. `id` leer: nicht gefunden oder nicht sicher derselbe."""
+    """Was eine Datenbank über ihn weiß. `id` leer: nicht gefunden oder nicht sicher derselbe."""
     day: str
     id: str = ""
     releases: list = field(default_factory=list)
@@ -165,32 +170,45 @@ def split(artist, releases):
     return have, lost
 
 
-# ---------- MusicBrainz ----------
+# ---------- Abfragen ----------
 
-class MusicBrainz:
+class Service:
+    """Geduldige Abfrage einer Datenbank."""
+    NAME, headers = "", {}
+
     def __init__(self, stopped=lambda: False, sleep=time.sleep):
         self.stopped, self._sleep, self._last = stopped, sleep, 0.0
 
-    def _get(self, what, **params):
-        url = f"{API}{what}?{urllib.parse.urlencode({'fmt': 'json', **params})}"
+    def _fetch(self, url):
         for wait in (*WAITS, None):
             rest = PAUSE - (time.monotonic() - self._last)
             if rest > 0:
                 self._sleep(rest)
             try:
-                request = urllib.request.Request(url, headers={"User-Agent": AGENT, "Accept": "application/json"})
+                request = urllib.request.Request(url, headers={"User-Agent": AGENT, "Accept": "application/json", **self.headers})
                 with urllib.request.urlopen(request, timeout=30) as answer:
                     return json.load(answer)
             except urllib.error.HTTPError as exc:
+                if exc.code == 401:
+                    raise Refused(f"{self.NAME} nimmt den Schlüssel nicht an") from exc
                 if exc.code not in (429, 500, 502, 503, 504):
-                    raise Busy(f"MusicBrainz antwortet mit Fehler {exc.code}") from exc
+                    error = Busy(f"{self.NAME} antwortet mit Fehler {exc.code}")
+                    error.code = exc.code
+                    raise error from exc
             except (OSError, ValueError) as exc:
-                raise Offline("MusicBrainz ist nicht erreichbar") from exc
+                raise Offline(f"{self.NAME} ist nicht erreichbar") from exc
             finally:
                 self._last = time.monotonic()
             if wait is None or self.stopped():
-                raise Busy("MusicBrainz ist gerade überlastet")
+                raise Busy(f"{self.NAME} ist gerade überlastet")
             self._sleep(wait)
+
+
+class MusicBrainz(Service):
+    NAME = "MusicBrainz"
+
+    def _get(self, what, **params):
+        return self._fetch(f"{API}{what}?{urllib.parse.urlencode({'fmt': 'json', **params})}")
 
     def releases(self, artist_id):
         """Alben und EPs, von denen es eine offizielle Ausgabe gibt."""
@@ -206,7 +224,7 @@ class MusicBrainz:
                 break
         return out
 
-    def look_up(self, artist):
+    def look_up(self, artist, known=None, elsewhere=()):
         """Found. Viele Namen gibt es mehrfach: Es zählt nur, wer mindestens ein Album gemacht hat, das hier liegt."""
         name = artist.name.replace("\\", " ").replace('"', " ")
         data = self._get("artist", query=f'artist:"{name}" OR alias:"{name}"', limit=25)
@@ -230,17 +248,18 @@ class Store:
 
     def __init__(self):
         self.db = sqlite3.connect(os.path.join(statelib.config_dir(), DB_FILE), timeout=5)
-        self.db.execute("CREATE TABLE IF NOT EXISTS artists (key TEXT PRIMARY KEY, day TEXT, id TEXT, releases TEXT)")
+        for table in TABLES.values():
+            self.db.execute(f"CREATE TABLE IF NOT EXISTS {table} (key TEXT PRIMARY KEY, day TEXT, id TEXT, releases TEXT)")
         self.db.execute("CREATE TABLE IF NOT EXISTS choices (id TEXT PRIMARY KEY, what TEXT)")
 
-    def found(self):
+    def found(self, source="MusicBrainz"):
         return {k: Found(day, i, [Release(*r) for r in json.loads(rs)])
-                for k, day, i, rs in self.db.execute("SELECT * FROM artists")}
+                for k, day, i, rs in self.db.execute(f"SELECT * FROM {TABLES[source]}")}
 
-    def save(self, key, found):
+    def save(self, key, found, source="MusicBrainz"):
         rows = [[r.id, r.title, r.kind, r.extra, r.day] for r in found.releases]
         with self.db:
-            self.db.execute("INSERT OR REPLACE INTO artists VALUES (?,?,?,?)",
+            self.db.execute(f"INSERT OR REPLACE INTO {TABLES[source]} VALUES (?,?,?,?)",
                             (key, found.day, found.id, json.dumps(rows, ensure_ascii=False)))
 
     def choices(self):

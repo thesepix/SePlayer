@@ -3,14 +3,16 @@
 Die Datei-Logik steckt in seplayer.fileops und wird mit der tkinter-Version geteilt.
 """
 import os
+import re
 import threading
 
-from PySide6.QtCore import QObject, QRunnable, Qt, QThreadPool, Signal
+from PySide6.QtCore import QObject, QRunnable, Qt, QThreadPool, QUrl, Signal
+from PySide6.QtGui import QDesktopServices
 from PySide6.QtWidgets import (QButtonGroup, QCheckBox, QDialog, QDialogButtonBox, QFileDialog, QFormLayout,
                                QGroupBox, QHBoxLayout, QLabel, QLineEdit, QListWidget, QListWidgetItem, QMessageBox,
                                QPushButton, QRadioButton, QTabWidget, QVBoxLayout, QWidget)
 
-from seplayer import check, fileops, gonic, traktor
+from seplayer import check, discogs, fileops, gonic, missing, traktor
 from seplayer import tags as taglib
 from seplayer.util import format_size, stars_text
 
@@ -645,8 +647,85 @@ class NewerStarsDialog(QDialog):
         return {i.data(Qt.UserRole) for i in items if i.checkState() == Qt.Checked}
 
 
+class DiscogsSettings(QGroupBox):
+    """Persönlicher Schlüssel für Discogs. Er wird nie angezeigt."""
+    _tested = Signal(str)
+
+    def __init__(self, token):
+        super().__init__("Discogs")
+        self._token = token
+        self.enabled = QCheckBox("Für „Fehlende Alben“ auch bei Discogs nachsehen")
+        about = _wrapped("Discogs kennt viele kleine Labels, verlangt aber einen persönlichen Schlüssel. Du brauchst dort ein "
+                         "kostenloses Konto. Klicke auf der Seite auf „Generate new token“ und kopiere die Zeichen hierher. "
+                         "„Consumer Key“ und „Consumer Secret“ sind etwas anderes und gehen hier nicht. An Discogs gehen nur die Künstlernamen.")
+        about.setObjectName("hint")
+        self.open = QPushButton("Seite bei Discogs öffnen")
+        self.open.setAutoDefault(False)
+        self.open.clicked.connect(lambda: QDesktopServices.openUrl(QUrl(discogs.KEY_PAGE)))
+        self.key = QLineEdit()
+        self.key.setEchoMode(QLineEdit.Password)
+        if token:
+            self.key.setPlaceholderText("gespeichert – leer lassen, um ihn zu behalten")
+        self.test = QPushButton("Schlüssel prüfen")
+        self.test.setAutoDefault(False)
+        self.test.clicked.connect(self._test)
+        buttons = QHBoxLayout()
+        buttons.addWidget(self.open)
+        buttons.addWidget(self.test)
+        buttons.addStretch(1)
+        self.result = _wrapped("")
+        self._tested.connect(self._show)
+        self.fields = QWidget()
+        form = QFormLayout(self.fields)
+        form.setContentsMargins(0, 0, 0, 0)
+        form.addRow(about)
+        form.addRow("Schlüssel", self.key)
+        form.addRow(buttons)
+        form.addRow(self.result)
+        lay = QVBoxLayout(self)
+        lay.addWidget(self.enabled)
+        lay.addWidget(self.fields)
+        self.enabled.toggled.connect(self.fields.setEnabled)
+        self.enabled.setChecked(bool(token))
+        self.fields.setEnabled(bool(token))
+
+    def token(self):
+        return (self.key.text().strip() or self._token) if self.enabled.isChecked() else ""
+
+    def problem(self):
+        if not self.enabled.isChecked():
+            return ""
+        if not self.token():
+            return "Bitte den Schlüssel von Discogs eintragen."
+        return "" if re.fullmatch(r"[!-~]+", self.token()) else "Das ist kein Schlüssel von Discogs, dort gibt es nur Buchstaben und Ziffern."
+
+    def _test(self):
+        problem, token = self.problem(), self.token()
+        if problem:
+            self.result.setText(problem)
+            return
+        self.test.setEnabled(False)
+        self.result.setText("Verbinde …")
+
+        def work():
+            try:
+                name = discogs.Discogs(token, stopped=lambda: True).check()  # hier nicht minutenlang geduldig sein
+                text = f"Der Schlüssel gilt, angemeldet als {name}." + ("" if token == self._token else " Jetzt noch auf „Speichern“ klicken.")
+            except (missing.Offline, missing.Busy) as exc:
+                text = f"{exc}."
+            try:
+                self._tested.emit(text)
+            except RuntimeError:
+                pass  # Dialog inzwischen geschlossen
+        threading.Thread(target=work, daemon=True).start()
+
+    def _show(self, text):
+        self.test.setEnabled(True)
+        self.result.setText(text)
+
+
 class PreferencesDialog(QDialog):
-    def __init__(self, parent, dark, autoload, resume, gonic_cfg, traktor_cfg=None, level=True):
+    def __init__(self, parent, dark, autoload, resume, gonic_cfg, traktor_cfg=None, level=True, discogs_token=""):
         super().__init__(parent)
         self.setWindowTitle("Einstellungen")
         self.dark = QRadioButton("Dunkel")
@@ -678,9 +757,10 @@ class PreferencesDialog(QDialog):
         lay.addStretch(1)
         self.gonic = GonicSettings(gonic_cfg)
         self.traktor = TraktorSettings(traktor_cfg or {})
+        self.discogs = DiscogsSettings(discogs_token)
         self.tabs = QTabWidget()  # untereinander wäre das Fenster für einen Laptop zu hoch
         self.tabs.addTab(general, "Allgemein")
-        for box, name in ((self.gonic, "Musikserver"), (self.traktor, "Traktor")):
+        for box, name in ((self.gonic, "Musikserver"), (self.traktor, "Traktor"), (self.discogs, "Discogs")):
             page = QWidget()
             lay = QVBoxLayout(page)
             lay.addWidget(box)
@@ -697,7 +777,10 @@ class PreferencesDialog(QDialog):
         other = self.traktor.problem()
         if other:
             self.traktor.result.setText(other)
-        if problem or other:
-            self.tabs.setCurrentIndex(1 if problem else 2)
+        key = self.discogs.problem()
+        if key:
+            self.discogs.result.setText(key)
+        if problem or other or key:
+            self.tabs.setCurrentIndex(1 if problem else 2 if other else 3)
         else:
             self.accept()

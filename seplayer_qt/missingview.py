@@ -1,6 +1,7 @@
 """„Fehlende Alben“ (seplayer.missing): sucht im Hintergrund, was von den Künstlern der Sammlung nicht da ist, und zeigt es."""
 import sqlite3
 import threading
+import time
 from collections import deque, namedtuple
 from dataclasses import dataclass
 
@@ -9,10 +10,11 @@ from PySide6.QtGui import QFont, QPainter
 from PySide6.QtWidgets import (QButtonGroup, QFrame, QHBoxLayout, QLabel, QLineEdit, QListView, QPushButton, QStyledItemDelegate,
                                QVBoxLayout, QWidget)
 
-from seplayer import missing
+from seplayer import discogs, missing
 
 from . import theme
 
+MB, DISCOGS = "MusicBrainz", "Discogs"
 PAUSE_AFTER = 3          # so viele Künstler hintereinander ohne Antwort: später weiter
 LATER_MS = 20 * 60000
 ROW = Qt.UserRole + 1
@@ -24,13 +26,15 @@ TABS = (("new", "Neu erschienen"), ("artists", "Nach Künstler"), ("hidden", "Au
 class Entry:
     """Stand eines Künstlers."""
     artist: object
-    sure: bool      # bei MusicBrainz sicher erkannt
+    sure: bool      # in einer Datenbank sicher erkannt
     have: list
     lost: list
+    twin: dict      # ID bei MusicBrainz -> ID derselben bei Discogs
 
 
-def _entry(artist, found):
-    return Entry(artist, bool(found.id), *missing.split(artist, found.releases))
+def _entry(artist, found, more=None):
+    releases, twin = discogs.merge(found.releases if found else (), more.releases if more else ())
+    return Entry(artist, bool((found and found.id) or (more and more.id)), *missing.split(artist, releases), twin)
 
 
 class Finder(QObject):
@@ -41,7 +45,8 @@ class Finder(QObject):
     def __init__(self, parent=None):
         super().__init__(parent)
         self.entries, self.choices = {}, {}
-        self.state, self.problem = (0, 0), ""     # nachgesehen, insgesamt
+        self.state, self.problem = ({}, 0), ""    # {Quelle: nachgesehen}, insgesamt
+        self.token = discogs.load_token()
         self.online = False                       # darf nachgesehen werden?
         self._artists, self._run, self._first = {}, None, deque()
         self._wake = threading.Event()
@@ -72,6 +77,15 @@ class Finder(QObject):
             self._start() if on else self.stop()
             self.changed.emit()
 
+    def set_token(self, token):
+        if token != self.token:
+            self.token = token
+            self._start()
+
+    def choice(self, entry, r):
+        """Entscheidung zu einer Veröffentlichung, egal in welcher Datenbank sie zuerst auftauchte."""
+        return self.choices.get(r.id) or self.choices.get(entry.twin.get(r.id))
+
     def ask(self, key):
         """Diesen Künstler als Nächsten nachsehen, auch wenn er noch nicht dran ist."""
         self._first.append(key)
@@ -90,6 +104,9 @@ class Finder(QObject):
             self.store = None
 
     def choose(self, which, what):
+        if not what:
+            for twin in {e.twin[which] for e in self.entries.values() if which in e.twin} & self.choices.keys():
+                self.choose(twin, None)
         if what:
             self.choices[which] = what
         else:
@@ -107,7 +124,7 @@ class Finder(QObject):
         self.stop()
         run = self._run = object()
         self._wake = wake = threading.Event()
-        albums, online, first = self._albums, self.online, self._first
+        albums, online, first, token = self._albums, self.online, self._first, self.token
 
         def stopped():
             return self._run is not run
@@ -119,54 +136,68 @@ class Finder(QObject):
                 pass  # Programm inzwischen beendet
 
         def work():
-            problem = ""
+            rest, problems, store = {}, {}, None
             try:
                 store = missing.Store()
-            except sqlite3.Error as exc:
-                return tell("done", f"Die Ergebnisse lassen sich nicht speichern: {exc}")
-            try:
-                known, everyone = store.found(), missing.artists(albums)
-                entries = {}
-                for k, f in known.items():
+                known = {MB: store.found(MB), DISCOGS: store.found(DISCOGS)}
+                everyone, entries = missing.artists(albums), {}
+                entry = lambda key: _entry(everyone[key], known[MB].get(key), known[DISCOGS].get(key))
+                for key in known[MB].keys() | known[DISCOGS].keys():
                     if stopped():
                         return
-                    if k in everyone:
-                        entries[k] = _entry(everyone[k], f)
+                    if key in everyone:
+                        entries[key] = entry(key)
                 tell("all", (everyone, entries))
                 mine = missing.favourites(everyone)
-                service = missing.MusicBrainz(stopped, lambda s: wake.wait(s))
-                todo = deque(a.key for a in mine if missing.due(known.get(a.key))) if online else deque()
-                total, failed = len(mine), 0
-                tell("state", (total - len(todo), total))
-                while (todo or first) and not stopped():
-                    wanted = bool(first)
-                    key = first.popleft() if wanted else todo.popleft()
-                    if key not in everyone or (wanted and key in todo and todo.remove(key)):
-                        continue
-                    try:
-                        found = service.look_up(everyone[key])
-                    except missing.Offline as exc:
-                        problem = str(exc)
+                wait = lambda s: wake.wait(s)
+                services = {MB: missing.MusicBrainz(stopped, wait)} if online else {}
+                if online and token:
+                    services[DISCOGS] = discogs.Discogs(token, stopped, wait)
+                todo = {s: deque(a.key for a in mine if missing.due(known[s].get(a.key))) for s in services}
+                failed = dict.fromkeys(services, 0)
+
+                def state():
+                    tell("state", ({s: len(mine) - len(set(todo[s])) for s in services}, len(mine), ", ".join(problems.values())))
+                state()
+                while not stopped():
+                    while first:
+                        key = first.popleft()
+                        for s in services if key in everyone else ():
+                            todo[s] = deque([key, *(k for k in todo[s] if k != key)])
+                    now = time.monotonic()
+                    ready = [s for s in services if todo[s] and rest.get(s, 0) <= now]
+                    if not ready:
                         break
-                    except missing.Busy as exc:
-                        failed += 1
-                        if stopped():
-                            return
-                        if failed >= PAUSE_AFTER:
-                            problem = str(exc)
+                    for s in ready:
+                        key = todo[s].popleft()
+                        try:
+                            found = services[s].look_up(everyone[key], known[s].get(key),
+                                                        known[MB][key].releases if key in known[MB] else ())
+                        except (missing.Offline, missing.Busy) as exc:
+                            if stopped():
+                                return
+                            todo[s].append(key)
+                            failed[s] += 1
+                            if isinstance(exc, missing.Refused):
+                                rest[s], problems[s] = float("inf"), f"{exc}, bitte in den Einstellungen neu eintragen"
+                            elif failed[s] >= PAUSE_AFTER or isinstance(exc, missing.Offline):
+                                rest[s] = time.monotonic() + LATER_MS / 1000
+                                failed[s], problems[s] = 0, f"{exc}, es geht später von selbst weiter"
+                        else:
+                            failed[s] = 0
+                            problems.pop(s, None)
+                            known[s][key] = found
+                            store.save(key, found, s)
+                            tell("one", (key, entry(key)))
+                        state()
+                        if stopped() or first:
                             break
-                        if wanted or key not in list(todo):
-                            todo.append(key)
-                        continue
-                    failed = 0
-                    store.save(key, found)
-                    tell("one", (key, _entry(everyone[key], found)))
-                    tell("state", (total - len(todo), total))
             except sqlite3.Error as exc:
-                problem = f"Die Ergebnisse lassen sich nicht speichern: {exc}"
+                problems["store"] = f"Die Ergebnisse lassen sich nicht speichern: {exc}"
             finally:
-                store.close()
-                tell("done", problem)
+                if store:
+                    store.close()
+                tell("done", (", ".join(problems.values()), any(r != float("inf") for r in rest.values()) or "store" in problems))
         threading.Thread(target=work, name="missing", daemon=True).start()
 
     def _on_back(self, run, what, value):
@@ -177,10 +208,11 @@ class Finder(QObject):
         elif what == "one":
             self.entries[value[0]] = value[1]
         elif what == "state":
-            self.state, self.problem = value, ""
+            *self.state, self.problem = value
         else:
-            self._run, self.problem = None, value
-            if value and self.online:
+            self._run = None
+            self.problem, again = value
+            if again and self.online:
                 self._later.start()
         self.changed.emit()
 
@@ -193,7 +225,7 @@ class Finder(QObject):
         """(Entry, offene Veröffentlichungen) je Künstler, die Liebsten zuerst."""
         for key, e in sorted(self.entries.items(), key=lambda i: (-i[1].artist.good, i[1].artist.name.casefold())):
             if self.choices.get("artist:" + key) != missing.NO:
-                yield e, [r for r in e.lost if r.id not in self.choices and (more or not r.extra)]
+                yield e, [r for r in e.lost if not self.choice(e, r) and (more or not r.extra)]
 
     def new(self, more=False):
         out = [(e.artist, r) for e, lost in self._open(more) for r in lost if r.is_new()]
@@ -205,7 +237,7 @@ class Finder(QObject):
     def hidden(self):
         """(ganze Künstler, einzelne Veröffentlichungen)"""
         names = [e.artist for k, e in self.entries.items() if self.choices.get("artist:" + k) == missing.NO]
-        single = [(e.artist, r) for e in self.entries.values() for r in e.lost if r.id in self.choices]
+        single = [(e.artist, r) for e in self.entries.values() for r in e.lost if self.choice(e, r)]
         return (sorted(names, key=lambda a: a.name.casefold()),
                 sorted(single, key=lambda x: (x[0].name.casefold(), x[1].day)))
 
@@ -215,7 +247,7 @@ KINDS = {"Compilation": "Sammlung", "Live": "Live", "Remix": "Remixe", "DJ-mix":
 
 
 def kind_text(r):
-    return ", ".join([r.kind, *(KINDS.get(x, x) for x in r.extra)])
+    return ", ".join([r.kind, *(KINDS.get(x, x) for x in r.extra)]) + ("  ·  laut Discogs" if r.id.startswith("d:") else "")
 
 
 def day_text(day):
@@ -432,7 +464,7 @@ class MissingPage(QWidget):
             names, single = self.finder.hidden()
             rows = [Row(a.key, a.name, "", "ganzer Künstler", None) for a in names if fits(a)]
             what = {missing.HAVE: "Habe ich schon", missing.NO: "Will ich nicht"}
-            return rows + [release(a, r, f"{a.name}  ·  {kind_text(r)}", what.get(self.finder.choices.get(r.id), ""))
+            return rows + [release(a, r, f"{a.name}  ·  {kind_text(r)}", what.get(self.finder.choice(self.finder.entries[a.key], r), ""))
                            for a, r in single if fits(a, r)]
         for e, lost in self.finder.by_artist(more):
             lost = [r for r in lost if fits(e.artist, r)]
@@ -456,10 +488,12 @@ class MissingPage(QWidget):
         self.more.setVisible(self.tab != "hidden")
         self.switch.setText("Suche anhalten" if f.online else "Suche starten")
         number = lambda n: f"{n:,}".replace(",", ".")
-        state = f"{number(done)} von {number(total)} Künstlern nachgesehen" if total else ""
+        busy = f.running and any(n < total for n in done.values())
+        each = [f"{source}: {number(n)}" for source, n in done.items()] if len(done) > 1 else [number(n) for n in done.values()]
+        state = f"{', '.join(each)} von {number(total)} Künstlern nachgesehen" if total and each else ""
         if f.problem:
-            state = f"{f.problem}, es geht später von selbst weiter" if f.online else f.problem
-        elif f.online and done < total:
+            state = f.problem
+        elif busy:
             state += " …"
         self.status.setText(state)
         asked = f.entries.get(missing.norm(self.filter.text()))
@@ -469,11 +503,12 @@ class MissingPage(QWidget):
             text = "Deine Sammlung wird gerade eingelesen …"
         elif not f.online and not f.entries:
             text = ("Hier siehst du, welche offiziellen Alben und EPs dir von deinen Künstlern fehlen und was neu erschienen ist.\n\n"
-                    "Dafür fragt SePlayer die freie Musikdatenbank MusicBrainz. Dorthin gehen nur die Künstlernamen.\n"
+                    "Dafür fragt SePlayer die freie Musikdatenbank MusicBrainz"
+                    + (" und Discogs" if f.token else "") + ". Dorthin gehen nur die Künstlernamen.\n"
                     "Nachgesehen wird bei allen, von denen du mindestens drei Titel mit 4 oder 5 Sternen hast.\n"
                     "Das läuft im Hintergrund und kann beim ersten Mal ein paar Stunden dauern.")
         elif asked and not asked.sure:
-            text = f"„{asked.artist.name}“ ist bei MusicBrainz nicht zu finden oder nicht sicher derselbe Künstler."
+            text = f"„{asked.artist.name}“ ist online nicht zu finden oder nicht sicher derselbe Künstler."
         elif asked and self.tab == "artists":
             text = f"Von „{asked.artist.name}“ fehlt dir nichts."
         elif self.filter.text().strip():
@@ -481,7 +516,7 @@ class MissingPage(QWidget):
         else:
             text = {"new": "Im letzten Jahr ist nichts erschienen, das dir fehlt.", "artists": "Bisher fehlt dir nichts.",
                     "hidden": "Hier landet, was du ausblendest, zum Beispiel mit „Will ich nicht“."}[self.tab]
-            if f.online and done < total and self.tab != "hidden":
+            if busy and self.tab != "hidden":
                 text += "\nDie Suche läuft noch."
         self.empty.setText(text)
         first = bool(self.root and self.ready and not f.online and not rows)

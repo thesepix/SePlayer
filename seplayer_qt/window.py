@@ -18,7 +18,7 @@ from PySide6.QtWidgets import (QApplication, QFileDialog, QFrame, QHBoxLayout, Q
                                QMainWindow, QMenu, QMessageBox, QPushButton, QSplitter, QStackedWidget,
                                QSystemTrayIcon, QVBoxLayout, QWidget, QWidgetAction)
 
-from seplayer import djlists, djtags, genres, gonic, inbox, marks, missing, mixplan, rounds, traktor
+from seplayer import discogs, djlists, djtags, genres, gonic, inbox, marks, missing, mixplan, rounds, traktor
 from seplayer import state as statelib
 from seplayer import tags as taglib
 from seplayer.util import title_from_filename
@@ -509,7 +509,7 @@ class MainWindow(QMainWindow):
         self.check.mark_of = self.marks.get
         self.checks.verdict = self.marks.verdict
         self.check.list.opened.connect(self._open_checked)
-        self.check.list.mark.connect(lambda path: self._mark(path, NEXT[self.marks.get(path)]))
+        self.check.list.mark.connect(self._mark_menu)
         self.check.again.connect(lambda: self._refresh_checks(force=True))
         self.checks.album.connect(self._on_album_checked)
         self.checks.changed.connect(self._on_checked)
@@ -751,6 +751,16 @@ class MainWindow(QMainWindow):
         self.message(f"„{display_name(path)}“ ist " + {marks.OK: "grün: fertig", marks.TODO: "rot: noch offen"}.get(
             mark, "nicht mehr markiert"))
 
+    def _mark_menu(self, path, pos):
+        """Auf der Seite „Prüfen“: fragen statt durchschalten, denn ein fertiges Album verschwindet dort aus der Liste."""
+        m, now = QMenu(self), self.marks.get(path)
+        m.setAttribute(Qt.WA_DeleteOnClose)
+        for mark, text in ((marks.OK, "Album ist fertig (grün)"), (marks.TODO, "Muss ich noch machen (rot)"), (None, "Keine Markierung")):
+            action = m.addAction(text, lambda mark=mark: self._mark(path, mark))
+            action.setCheckable(True)
+            action.setChecked(mark == now)
+        m.popup(pos)
+
     def _marks_changed(self):
         target = self._check_target()
         if target:
@@ -976,9 +986,14 @@ class MainWindow(QMainWindow):
         hidden = self.lost.tab == "hidden"
         if row.release:
             query = quote_plus(f"{entry.artist.name if entry else ''} {row.title}".strip())
-            for name, url in (("Bei Bandcamp suchen", f"https://bandcamp.com/search?q={query}"),
-                              ("Bei Discogs suchen", f"https://www.discogs.com/search/?q={query}&type=all"),
-                              ("Bei MusicBrainz ansehen", f"https://musicbrainz.org/release-group/{row.release.id}")):
+            own = row.release.id.startswith("d:")
+            there = row.release.id if own else entry.twin.get(row.release.id) if entry else None
+            pages = [("Bei Bandcamp suchen", f"https://bandcamp.com/search?q={query}"),
+                     ("Bei Discogs ansehen", discogs.link(there)) if there else
+                     ("Bei Discogs suchen", f"https://www.discogs.com/search/?q={query}&type=all")]
+            if not own:
+                pages.append(("Bei MusicBrainz ansehen", f"https://musicbrainz.org/release-group/{row.release.id}"))
+            for name, url in pages:
                 m.addAction(name, lambda url=url: QDesktopServices.openUrl(QUrl(url)))
             m.addSeparator()
             if hidden:
@@ -2837,7 +2852,7 @@ class MainWindow(QMainWindow):
             return
         page = self.pages.currentWidget()
         if page is self.check:
-            self.foot.setText("Klick öffnet den Ordner, Klick auf den Punkt links macht ihn grün, rot oder wieder leer")
+            self.foot.setText("Klick auf das Album öffnet es, dort behebst du die Fehler. Der Punkt links ist dein eigenes Häkchen: fertig oder noch offen")
             return
         if page is self.again:
             self.foot.setText("Klick öffnet das Album. Ein Strich unter einem Stern zeigt, wie viele es früher waren")
@@ -3012,7 +3027,7 @@ class MainWindow(QMainWindow):
     def _open_preferences(self):
         dialog = PreferencesDialog(self, self.dark, self.state.get("autoload_last", True),
                                    self.state.get("resume_last", True), gonic.load_config(), self.state.get("traktor"),
-                                   self.player.level)
+                                   self.player.level, self.finder.token)
         dialog.gonic.attach(self.link)
         dialog.traktor.attach(self.traktor)
         accepted = dialog.exec()
@@ -3038,6 +3053,11 @@ class MainWindow(QMainWindow):
                 self._configure_traktor()
                 if self.traktor.fresh:
                     self.traktor.start()  # vergleicht nur und fragt dann
+            token = dialog.discogs.token()
+            if token != self.finder.token:
+                if not discogs.save_token(token):
+                    QMessageBox.warning(self, "Einstellungen", "Der Schlüssel für Discogs ließ sich nicht speichern.")
+                self.finder.set_token(token)
             if dialog.dark.isChecked() != self.dark:
                 self._set_dark(dialog.dark.isChecked())
             self._persist()

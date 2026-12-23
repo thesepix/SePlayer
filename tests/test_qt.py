@@ -35,11 +35,11 @@ except ImportError:
     HAVE_QT = False
 
 from fake_gonic import PASSWORD, USER, FakeGonic
-from fake_musicbrainz import FakeMusicBrainz
+from fake_musicbrainz import FakeMusicBrainz, details, master, single
 from test_loudness import tone
 from test_traktor import make_nml
 
-from seplayer import check, djlists, djtags, fileops, gonic, marks, missing, traktor
+from seplayer import check, discogs, djlists, djtags, fileops, gonic, marks, missing, traktor
 from seplayer import state as statelib
 from seplayer import tags as taglib
 
@@ -1428,6 +1428,64 @@ class TestMissing(QtCase):
         self.assertTrue(self.win.finder._later.isActive())
         self.win.lost.switch.click()
         self.assertFalse(self.win.finder._later.isActive())
+
+
+    def use_discogs(self, token="abc"):
+        discogs.save_token(token)
+        self.fake.discogs = [(7, "Band (3)", [master(1, "Album1", 10), master(2, "LOST", 20), master(3, "Rare", 30)])]
+        self.fake.details = {20: details("Vinyl", "EP"), 30: details("Vinyl", "LP", "Album")}
+
+    def test_discogs_adds_what_musicbrainz_lacks(self):
+        self.use_discogs()
+        self.start(missing_on=True)
+        self.assertEqual(self.titles(), ["Band", "Fresh", "Rare", "Lost"])
+        self.assertIn("laut Discogs", self.win.lost.list.model().rows[2].sub)
+        self.assertEqual(self.win.lost.status.text(), "MusicBrainz: 1, Discogs: 1 von 1 Künstlern nachgesehen")
+
+    def test_discogs_alone_and_hidden_once_is_hidden_everywhere(self):
+        self.use_discogs()
+        self.fake.busy = 999
+        self.start(missing_on=True)
+        self.assertEqual(self.titles(), ["Band", "LOST", "Rare"])
+        self.assertIn("MusicBrainz ist gerade überlastet", self.win.lost.status.text())
+        self.pick("LOST", "Will ich nicht")
+        self.fake.busy = 0
+        self.win.finder._start()
+        self.wait(lambda: not self.win.finder.running)
+        self.assertEqual(self.titles(), ["Band", "Fresh", "Rare"])
+        self.win.lost.show_tab("hidden")
+        self.pick("Lost", "Wieder anzeigen")
+        self.win.lost.show_tab("artists")
+        self.assertEqual(self.titles(), ["Band", "Fresh", "Rare", "Lost"])
+
+    def test_refused_key_is_said_and_musicbrainz_goes_on(self):
+        self.use_discogs("wrong")
+        self.start(missing_on=True)
+        self.assertEqual(self.titles(), ["Band", "Fresh", "Lost"])
+        self.assertIn("Discogs nimmt den Schlüssel nicht an", self.win.lost.status.text())
+        self.assertFalse(self.win.finder._later.isActive())
+
+    def test_key_in_preferences(self):
+        d = dialogs.PreferencesDialog(None, True, True, True, {})
+        self.addCleanup(d.deleteLater)
+        box = d.discogs
+        self.assertEqual(box.token(), "")
+        box.enabled.setChecked(True)
+        d._save()
+        self.assertEqual(d.result(), 0)
+        self.assertIn("Bitte den Schlüssel", box.result.text())
+        for key, text in (("wrong", "nimmt den Schlüssel nicht an"), ("abc", "angemeldet als hoerer")):
+            box.key.setText(key)
+            box.test.click()
+            self.wait(box.test.isEnabled)
+            self.assertIn(text, box.result.text())
+        self.assertEqual(box.token(), "abc")
+        saved = dialogs.DiscogsSettings("abc")
+        self.addCleanup(saved.deleteLater)
+        self.assertEqual((saved.token(), saved.key.text()), ("abc", ""))
+        self.assertNotIn("abc", saved.key.placeholderText())
+        saved.enabled.setChecked(False)
+        self.assertEqual(saved.token(), "")
 
 
 class TestDjPhone(QtCase):
@@ -2847,6 +2905,31 @@ class TestCheck(QtCase):
         path = os.path.join(self.album, name)
         self.assertTrue(image.save(path))
         return path
+
+    def test_dot_asks_and_kind_is_chosen_in_menu(self):
+        gonic.save_config({"enabled": False, "music_dir": self.base})
+        self.open("Aaron")
+        self.win.nav.buttons["check"].click()
+        self.wait(lambda: self.win.checks.ready, msg="beim Durchsehen")
+        page = self.win.check
+        view, count = page.list, page.list.model().rowCount()
+        path = view.model().rows[0].path
+
+        def dot(text):
+            row = next(n for n, r in enumerate(view.model().rows) if r.path == path)
+            box = view.visualRect(view.model().index(row, 0))
+            QTest.mouseClick(view.viewport(), Qt.LeftButton, pos=QPoint(box.x() + 21, box.center().y()))
+            menu = self.app.activePopupWidget()
+            next(a for a in menu.actions() if a.text() == text).trigger()
+            menu.close()
+        dot("Muss ich noch machen (rot)")
+        self.assertEqual(self.win.marks.get(path), "todo")
+        self.assertEqual(view.model().rowCount(), count)  # bleibt stehen
+        dot("Album ist fertig (grün)")
+        self.assertEqual(self.win.marks.get(path), "ok")
+        self.assertNotIn(path, [r.path for r in view.model().rows])
+        page.kinds["cover"].trigger()
+        self.assertTrue(page.pick.text().startswith("Zeigt: Cover ("), page.pick.text())
 
     def test_bar_shows_findings_and_selects_tracks(self):
         taglib.write_rating(os.path.join(self.album, "02 - Beta.wav"), 4)
