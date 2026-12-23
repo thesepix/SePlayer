@@ -115,6 +115,8 @@ object Nav {
     var rating by mutableStateOf<Song?>(null)
     var tagging by mutableStateOf<Album?>(null)  // ganzes Album
     var naming by mutableStateOf<Naming?>(null)
+    var dj by mutableStateOf<Song?>(null)        // nur die DJ-Tags
+    var part by mutableStateOf(0)                // Ordner, Neue Musik, Ohne Genre
     val tab get() = (stack.first() as Page.Tab).n
 
     fun tab(n: Int) { stack = listOf(Page.Tab(n)) }
@@ -210,7 +212,21 @@ private fun Start() = PullToRefreshBox(Lib.refreshing, { Lib.refresh() }, Modifi
         item { Title("Start") { Press(Icons.settings, "Einstellungen") { Nav.open(Page.Settings) } } }
         item { Continue() }
         item { RoundCard() }
-        item { Heading("Neu, noch zu bewerten") }
+        val fresh = Lib.newIds.toSet()
+        val added = Lib.added.filter { it.id !in fresh }.take(20)
+        if (Lib.recent.isNotEmpty()) item { Heading("Zuletzt gehört"); Shelf(Lib.recent) }
+        if (unrated.isNotEmpty()) item {
+            Heading("Neu, noch zu bewerten", "Alle zeigen") { Nav.part = 1; Nav.tab(2) }
+            Shelf(unrated, true)
+        }
+        if (Lib.hearts.isNotEmpty()) item { Heading("Lieblingsalben", "Alle zeigen") { Nav.tab(4) }; Shelf(Lib.hearts.take(20)) }
+        if (Lib.artists.isNotEmpty()) item {
+            Heading("Lieblingskünstler")
+            Chips { for (a in Lib.artists) Chip(a.name, false) { Nav.open(Page.ArtistPage(a)) } }
+        }
+        if (added.isNotEmpty()) item { Heading("Zuletzt hinzugefügt"); Shelf(added) }
+        val chance = Lib.chance.filter { it.id !in fresh }
+        if (chance.isNotEmpty()) item { Heading("Wiederentdecken", "Neu mischen") { Lib.mix() }; Shelf(chance) }
         if (unrated.isEmpty()) item {
             Hint(when {
                 Lib.refreshing -> "Wird geladen …"
@@ -218,7 +234,6 @@ private fun Start() = PullToRefreshBox(Lib.refreshing, { Lib.refresh() }, Modifi
                 else -> "In „${Lib.newFolder?.name}“ ist alles bewertet."
             })
         }
-        items(unrated, { it.id }) { album -> AlbumRow(album) { Nav.album(album.id) } }
         item { Spacer(Modifier.padding(8.dp)) }
     }
 }
@@ -326,12 +341,11 @@ private const val DAY = 86_400_000L
 
 @Composable
 private fun Library() {
-    var part by rememberSaveable { mutableStateOf(0) }
     LaunchedEffect(Unit) { if (Lib.top.isEmpty()) try { Lib.loadTop() } catch (e: Refused) { } }
     Column(Modifier.fillMaxSize()) {  // bleibt oben stehen
         Title("Bibliothek")
-        Chips { listOf("Ordner", "Neue Musik", "Ohne Genre").forEachIndexed { n, name -> Chip(name, part == n) { part = n } } }
-        when (part) {
+        Chips { listOf("Ordner", "Neue Musik", "Ohne Genre").forEachIndexed { n, name -> Chip(name, Nav.part == n) { Nav.part = n } } }
+        when (Nav.part) {
             0 -> Folders()
             1 -> NewMusic()
             else -> Bare()
@@ -505,7 +519,7 @@ private fun AlbumView(id: String) {
                     Line(album.title, 21.sp, bold = true, lines = 4)
                     Line(album.artist, 15.sp, lines = 2)
                     Line("${album.songs.size} Titel · ${(album.seconds + 30) / 60} Min.", 13.sp, C.dim)
-                    Line(ratedText(album), 13.sp, C.dim)
+                    Line(if (album.rated == 0 && Round.album(id) == null) "Noch nicht bewertet" else ratedText(album), 13.sp, C.dim)
                     val genre = Lib.genreOf(album)
                     if (genre.isNotEmpty()) Line(genre, 16.sp, C.accent, true, 2)
                 }
@@ -560,7 +574,7 @@ private fun MiniPlayer() {
             Column(Modifier.weight(1f).padding(horizontal = 12.dp)) {
                 Line(song.title, 15.sp, bold = true)
                 Line(if (Play.failed) "Wartet auf Verbindung" else
-                    listOf(Genres.shown(Lib.genreOf(song)), song.artist).filter { it.isNotEmpty() }.joinToString(" · "), 13.sp, C.dim)
+                    listOf(song.artist, Genres.shown(Lib.genreOf(song))).filter { it.isNotEmpty() }.joinToString(" · "), 13.sp, C.dim)
             }
             Press(if (Play.playing) Icons.pause else Icons.play, if (Play.playing) "Pause" else "Abspielen") { Play.toggle() }
             Press(Icons.next, "Nächster Titel") { Play.next() }
@@ -579,7 +593,7 @@ private fun FullPlayer() {
             Row(Modifier.fillMaxWidth().padding(4.dp), verticalAlignment = Alignment.CenterVertically) {
                 Press(Icons.down, "Schließen") { Nav.player = false }
                 Box(Modifier.weight(1f), Alignment.Center) { Line("Titel ${Play.index + 1} von ${Play.songs.size}", 14.sp) }
-                Press(Icons.dj, "DJ-Tags und Mix") { Nav.rating = song }
+                Press(Icons.dj, "DJ-Tags und Mix") { Nav.dj = song }
             }
         }
         item {
@@ -590,13 +604,24 @@ private fun FullPlayer() {
         item {
             Column(Modifier.padding(horizontal = 20.dp)) {
                 Line(song.title, 22.sp, bold = true, lines = 2, modifier = Modifier.padding(top = 18.dp))
-                Line("${song.artist} · ${Lib.albums[song.albumId]?.title ?: song.album}", 15.sp, C.accent, lines = 2,
-                    modifier = Modifier.clickable { Nav.album(song.albumId) }.padding(vertical = 6.dp))
+                Named("Künstler", song.artist, C.fg, Modifier.padding(top = 8.dp, bottom = 3.dp))
+                Named("Album", Lib.albums[song.albumId]?.title ?: song.album, C.accent,
+                    Modifier.clickable { Nav.album(song.albumId) }.padding(top = 3.dp, bottom = 8.dp))
                 val genre = Genres.shown(Lib.genreOf(song))
-                Row(Modifier.clip(RoundedCornerShape(8.dp)).clickable { Nav.rating = song }.padding(vertical = 6.dp),
-                    Arrangement.spacedBy(8.dp), Alignment.CenterVertically) {
-                    Icon(Icons.tag, C.dim, 18.dp)
-                    Line(genre.ifEmpty { "Genre setzen" }, 18.sp, if (genre.isEmpty()) C.dim else C.fg, genre.isNotEmpty())
+                val dj = Lists.text(song.id)
+                Row(Modifier.fillMaxWidth(), Arrangement.spacedBy(10.dp), Alignment.CenterVertically) {
+                    Row(Modifier.weight(1f).clip(RoundedCornerShape(8.dp)).clickable { Nav.rating = song }.padding(vertical = 8.dp),
+                        Arrangement.spacedBy(8.dp), Alignment.CenterVertically) {
+                        Icon(Icons.tag, C.dim, 18.dp)
+                        Line(genre.ifEmpty { "Genre setzen" }, 18.sp, if (genre.isEmpty()) C.dim else C.fg, genre.isNotEmpty(), 2)
+                    }
+                    Row(Modifier.widthIn(max = 170.dp).clip(RoundedCornerShape(20.dp)).background(if (dj.isEmpty()) C.bar else C.accent)
+                        .clickable(onClickLabel = "DJ-Tags setzen", role = Role.Button) { Nav.dj = song }.padding(14.dp, 9.dp),
+                        Arrangement.spacedBy(8.dp), Alignment.CenterVertically) {
+                        val color = if (dj.isEmpty()) C.fg else C.on
+                        Icon(Icons.dj, color, 18.dp)
+                        Line(dj.ifEmpty { "DJ" }, 15.sp, color, true, 2)
+                    }
                 }
                 Slider(drag ?: if (Play.duration > 0) (Play.position / Play.duration.toFloat()).coerceIn(0f, 1f) else 0f,
                     { drag = it }, onValueChangeFinished = {
@@ -627,6 +652,30 @@ private fun FullPlayer() {
     }
 }
 
+/** „Album  Nullträger“: so ist auf den ersten Blick klar, was was ist. */
+@Composable
+private fun Named(what: String, name: String, color: androidx.compose.ui.graphics.Color, modifier: Modifier) =
+    Row(modifier.fillMaxWidth()) {
+        Line(what, 14.sp, C.dim, modifier = Modifier.width(72.dp).alignByBaseline())
+        Line(name, 16.sp, color, lines = 2, modifier = Modifier.weight(1f).alignByBaseline())
+    }
+
+/** DJ-Tags ohne Umweg über die Genres, für den Titel oder gleich für sein ganzes Album. */
+@Composable
+private fun DjSheet(song: Song) = TagSheet({ Nav.dj = null }) {
+    var whole by remember { mutableStateOf(false) }
+    LaunchedEffect(song.albumId) { if (Lib.albums[song.albumId]?.songs.isNullOrEmpty()) Lib.loadAlbum(song.albumId) }
+    val album = Lib.albums[song.albumId]?.takeIf { it.songs.size > 1 }
+    val all = whole && album != null
+    Line(if (all) album!!.title else song.title, 19.sp, bold = true, lines = 2)
+    Line(if (all) "Gilt für alle ${album!!.songs.size} Titel" else song.artist, 14.sp, C.dim)
+    if (album != null) Row(Modifier.padding(top = 12.dp), Arrangement.spacedBy(8.dp)) {
+        Chip("Nur dieser Titel", !whole) { whole = false }
+        Chip("Ganzes Album", whole) { whole = true }
+    }
+    DjChoices(if (all) album!!.songs else listOf(song))
+}
+
 /** „Fertig“ bleibt unten stehen, der Rest lässt sich verschieben. */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -652,6 +701,7 @@ private fun Sheets() {
             DjChoices(listOf(song))
         }
     }
+    Nav.dj?.let { DjSheet(it) }
     Nav.tagging?.let { album ->
         TagSheet({ Nav.tagging = null }) {
             Line(album.title, 19.sp, bold = true, lines = 2)

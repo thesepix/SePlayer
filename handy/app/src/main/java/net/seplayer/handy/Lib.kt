@@ -75,6 +75,10 @@ object Lib {
     var top by mutableStateOf<List<Folder>>(emptyList())
     var newIds by mutableStateOf<List<String>>(emptyList())
     var hearts by mutableStateOf<List<Album>>(emptyList())
+    var artists by mutableStateOf<List<Artist>>(emptyList())   // gemerkte Künstler
+    var recent by mutableStateOf<List<Album>>(emptyList())     // Reihen der Startseite
+    var added by mutableStateOf<List<Album>>(emptyList())
+    var chance by mutableStateOf<List<Album>>(emptyList())
     var pinned by mutableStateOf<Set<String>>(emptySet())
     val files = mutableStateMapOf<String, String>()   // Titel-ID -> Dateiname auf dem Handy
     var resume by mutableStateOf<Resume?>(null)
@@ -119,6 +123,10 @@ object Lib {
             top = folders(j, "top")
             newIds = strings(j, "new")
             hearts = j.objects("hearts").map(Album::of)
+            artists = j.objects("artists").map(Artist::of)
+            recent = j.objects("recent").map(Album::of)
+            added = j.objects("added").map(Album::of)
+            chance = j.objects("chance").map(Album::of)
             pinned = strings(j, "pinned").toSet()
             bare = j.objects("bare").map(Album::of)
             bareAt = j.optLong("bareAt")
@@ -217,6 +225,8 @@ object Lib {
                 .put("bare", JSONArray(bare.map { it.json() }))
                 .put("albums", JSONArray(albums.values.map { it.json() }))
                 .put("top", json(top)).put("new", JSONArray(newIds)).put("pinned", JSONArray(pinned.toList()))
+                .put("artists", JSONArray(artists.map { it.json() })).put("recent", JSONArray(recent.map { it.json() }))
+                .put("added", JSONArray(added.map { it.json() })).put("chance", JSONArray(chance.map { it.json() }))
                 .put("hearts", JSONArray(hearts.map { it.json() })).put("listings", JSONArray(lists)))
         }
     }
@@ -235,6 +245,7 @@ object Lib {
         if (login?.server != new.server || login?.user != new.user) {  // IDs gelten nur an einem Server
             albums.clear(); listings.clear(); ops.clear(); listens.clear()
             top = emptyList(); newIds = emptyList(); hearts = emptyList(); pinned = emptySet()
+            artists = emptyList(); recent = emptyList(); added = emptyList(); chance = emptyList()
             newFolder = null; resume = null
             withContext(Dispatchers.IO) { for (dir in listOf(music, covers)) dir.listFiles()?.forEach { it.delete() } }
             files.clear()
@@ -316,6 +327,7 @@ object Lib {
             try {
                 flush()
                 loadResume()
+                loadRows()
                 loadNew()
                 loadHearts()
                 Lists.load()
@@ -391,9 +403,28 @@ object Lib {
 
     suspend fun loadHearts() {
         val asked = System.currentTimeMillis()
-        val fresh = ask { it.hearts() } ?: return
+        val (fresh, people) = ask { it.hearts() } ?: return
+        artists = people
         if (ops.none { it.kind == "heart" } && touched.none { (id, at) -> at >= asked && id.startsWith("al-") }) hearts = fresh
         saveLibrary()
+    }
+
+    /** Reihen der Startseite. Was unter „Neu“ steht, fehlt bei „Zuletzt hinzugefügt“. */
+    private suspend fun loadRows() {
+        recent = ask { it.some("recent", 20) } ?: return
+        added = ask { it.some("newest", 200) } ?: return
+        if (chance.isEmpty()) chance = ask { it.some("random", 20) } ?: return
+        saveLibrary()
+    }
+
+    fun mix() {
+        scope.launch {
+            try {
+                chance = ask { it.some("random", 20) } ?: return@launch
+                saveLibrary()
+            } catch (e: Refused) {  // die alte Auswahl bleibt
+            }
+        }
     }
 
     private suspend fun loadResume() {

@@ -188,6 +188,16 @@ class Client:
                 [(split_path(c["path"])[-1], (c["id"], c.get("userRating") or 0))
                  for c in children if not c.get("isDir") and c.get("path")])
 
+    def newest_albums(self, count):
+        """Zuletzt dazugekommene Alben: [(ID, Zahl der Titel)]. Auch verschobene Ordner sind für den Server neu."""
+        found = (self.call("getAlbumList2", type="newest", size=count).get("albumList2") or {}).get("album") or []
+        return [(a["id"], a.get("songCount") or 0) for a in found]
+
+    def rated_album(self, album_id):
+        """[(Pfad am Server, Sterne)]"""
+        return [(s["path"], s.get("userRating") or 0)
+                for s in (self.call("getAlbum", id=album_id).get("album") or {}).get("song") or [] if s.get("path")]
+
     def search_songs(self, query, count=100):
         """Titel per Suche: [(Pfad am Server, (ID, Sterne))]. Für Ordner, deren Liste der Server nicht schafft."""
         found = (self.call("search3", query=query, songCount=count, artistCount=0, albumCount=0)

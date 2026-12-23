@@ -66,15 +66,20 @@ def clear(client, post, failed=()):
 
 
 def missing_stars(client, library, folder, skip=()):
-    """{Datei: Sterne}, die am Server stehen, in den Dateien dieses Ordners aber fehlen (früher am Handy vergeben)."""
-    found = {}
+    """Unterschiede in diesem Ordner: ({Datei: Sterne}, die nur am Server stehen, {Datei: Sterne}, die ihm fehlen)."""
+    found, lost = {}, {}
 
     def walk(here, folder_id):
         folders, songs = client.rated_directory(folder_id)
         for name, (_song, stars) in songs:
             path = os.path.join(here, name)
-            if stars and path not in skip and os.path.isfile(path) and not taglib.read_rating(path):
+            if path in skip or not os.path.isfile(path):
+                continue
+            here_stars = taglib.read_rating(path)
+            if stars and not here_stars:
                 found[path] = stars
+            elif here_stars and not stars:
+                lost[path] = here_stars
         for name, child in folders:
             if os.path.isdir(os.path.join(here, name)):
                 walk(os.path.join(here, name), child)
@@ -82,4 +87,20 @@ def missing_stars(client, library, folder, skip=()):
     start = library._folder(parts) if parts else None
     if start is not None:
         walk(os.path.join(library.root, *split_path("/".join(parts))), start)
-    return found
+    return found, lost
+
+
+def lost_stars(client, root, seen, skip=(), count=100):
+    """{Datei: Sterne}, die dem Server fehlen, bei den zuletzt dazugekommenen Alben. Umbenannte und verschobene Dateien
+    sind für ihn neue Titel ohne Sterne. `seen` merkt sich {Album: Zahl der Titel}, damit jedes nur einmal drankommt."""
+    lost = {}
+    for album, songs in client.newest_albums(count):
+        if seen.get(album) == songs:
+            continue
+        for server_path, stars in client.rated_album(album):
+            path = None if stars else local_path(root, server_path)
+            here = taglib.read_rating(path) if path and path not in skip else 0
+            if here:
+                lost[path] = here
+        seen[album] = songs
+    return lost

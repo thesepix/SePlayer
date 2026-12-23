@@ -10,6 +10,7 @@ import hashlib
 import io
 import json
 import math
+import random
 import struct
 import sys
 import time
@@ -27,6 +28,7 @@ ALBUMS = [  # Ordner, Künstler, Titel, Sterne je Titel
     ("#MusicNew/Sammlung/Tief", "Diskette Berlin", "Zwei Ordner tief", [0, 0]),
     ("Lina Vektor/Kopfkino", "Lina Vektor", "Kopfkino", [3, 5, 0, 4]),
     ("Lina Vektor/Glas und Kupfer", "Lina Vektor", "Glas und Kupfer", [4, 4]),
+    ("Sandra Beispiel/Katalog", "Sandra Beispiel", "ERR106: Sandra Beispiel - Nullträger", [4, 0]),
     ("Einzelalbum", "Betonfieber", "Amen im Stiegenhaus", [5, 5]),
     ("Plattenkiste/Große Kiste", "Verschiedene", "Große Kiste", [n % 6 for n in range(600)]),
 ]
@@ -130,10 +132,14 @@ def answer(name, p):
             return {"album": album(one("id"), True)}
         return {"album": {"id": one("id"), "name": "", "song": []}} if one("id") in dirs.values() else error(70, "nicht da")
     if name == "getAlbumList2":
+        if one("type") != "alphabeticalByName":
+            keys = {"newest": list(albums), "recent": list(albums)[4:12], "random": random.sample(list(albums), 20)}[one("type")]
+            return {"albumList2": {"album": [album(k) for k in keys[:int(one("size"))]]}}
         at = int(one("offset", "0"))
         return {"albumList2": {"album": [album(k) for k in sorted(albums, key=lambda k: albums[k]["name"])][at:at + int(one("size"))]}}
     if name == "getStarred2":
-        return {"starred2": {"album": [album(k) for k in hearts]}}
+        return {"starred2": {"album": [album(k) for k in hearts],
+                             "artist": [{"id": "ar-Lina Vektor", "name": "Lina Vektor", "albumCount": 2, "starred": "2026"}]}}
     if name == "search3":
         want = one("query").casefold()
         names = {a["displayArtist"] for a in albums.values()}

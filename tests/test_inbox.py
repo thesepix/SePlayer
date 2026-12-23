@@ -22,6 +22,13 @@ class TestGenres(unittest.TestCase):
         self.assertEqual(genres.choose("Breakcore, Noise", "Breakcore"), "")
         self.assertEqual(genres.choose("Breakcore, Noise", "Braindance", "Acid"), "Braindance, Acid")
 
+    def test_own(self):
+        self.assertTrue(genres.is_own("Footwork") and genres.is_own("Techno, Schranz"))
+        self.assertFalse(genres.is_own("Techno, Acid") or genres.is_own("Other") or genres.is_own("Techno"))
+        got = genres.table(["Footwork", "Techno, Schranz", "Techno, Acid", "", "Footwork, Intro"])
+        self.assertEqual((got["Footwork"], got["Techno"]), (["Intro"], [*genres.MAIN["Techno"], "Schranz"]))
+        self.assertNotIn("Schranz", genres.MAIN["Techno"])
+
     def test_phone_has_the_same_list(self):
         path = os.path.join(os.path.dirname(__file__), "..", "handy/app/src/main/java/net/seplayer/handy/Genres.kt")
         with open(path, encoding="utf-8") as fh:
@@ -64,9 +71,19 @@ class TestInbox(GonicCase):
         folder = os.path.dirname(self.local(A))
         with mock.patch.object(inbox.taglib, "read_rating", lambda p: 0):
             c = self.client()
-            found = inbox.missing_stars(c, gonic.Library(c, self.root), folder)
+            found, _lost = inbox.missing_stars(c, gonic.Library(c, self.root), folder)
             self.assertEqual(found.get(self.local(A)), 4)
-            self.assertNotIn(self.local(A), inbox.missing_stars(c, gonic.Library(c, self.root), folder, {self.local(A)}))
+            self.assertNotIn(self.local(A), inbox.missing_stars(c, gonic.Library(c, self.root), folder, {self.local(A)})[0])
+
+    def test_renamed_files_get_their_stars_back(self):
+        self.server.ratings = {self.server.id(B): 3}
+        folder, c, seen = os.path.dirname(self.local(A)), self.client(), {}
+        with mock.patch.object(inbox.taglib, "read_rating", lambda p: 4 if p in (self.local(A), self.local(B)) else 0):
+            found, lost = inbox.missing_stars(c, gonic.Library(c, self.root), folder)
+            self.assertEqual((found, lost), ({}, {self.local(A): 4}))
+            self.assertEqual(inbox.lost_stars(c, self.root, {}, {self.local(A)}), {})  # am Handy gerade geändert
+            self.assertEqual(inbox.lost_stars(c, self.root, seen), {self.local(A): 4})
+            self.assertEqual(inbox.lost_stars(c, self.root, seen), {})  # schon nachgesehen
 
 
 if __name__ == "__main__":

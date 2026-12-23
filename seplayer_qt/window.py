@@ -1367,6 +1367,8 @@ class MainWindow(QMainWindow):
                 ok = self.model.write_rating(track, fields["rating"])
             if "genre" in fields and fields["genre"] != track.get("genre"):
                 ok = self.model.write_fields(track, {"genre": fields["genre"]}) and ok
+            if fields.get("genre"):
+                self._keep_genre(fields["genre"])
             edited.append(track)
             if not ok:
                 failed.add(path)
@@ -1383,6 +1385,21 @@ class MainWindow(QMainWindow):
             failed = self._from_phone({path: {"rating": stars} for path, stars in missing.items()})
             self.message(f"{len(missing) - len(failed)} Bewertungen in die Dateien geschrieben", 10000)
 
+    def _keep_genre(self, text):
+        """Selbst eingetippte Genres stehen danach im Menü, auch die vom Handy."""
+        text, own = ", ".join(genres.split(text)[:2]), self.state.setdefault("own_genres", [])
+        if genres.is_own(text) and text not in own:
+            own.append(text)
+
+    def _own_genre(self, tracks):
+        text, ok = QInputDialog.getText(self, "Eigenes Genre", "Genre, mit Unterart nach einem Komma, "
+                                        "zum Beispiel „Techno, Schranz“:")
+        text = ", ".join(genres.split(text)[:2]) if ok else ""
+        if text:
+            self._keep_genre(text)
+            done = sum(self.model.write_fields(t, {"genre": text}) for t in tracks)
+            self.message(f"Genre „{text}“ bei {done} Titel{'n' if done != 1 else ''}")
+
     def _genre_menu(self, tracks):
         """Hauptgenre und Unterart zum Anklicken. Noch einmal dasselbe nimmt es wieder weg."""
         m = QMenu("Genre", self)
@@ -1393,7 +1410,8 @@ class MainWindow(QMainWindow):
             done = sum(self.model.write_fields(t, {"genre": text}) for t in tracks)
             self.message(f"Genre „{text or 'ohne'}“ bei {done} Titel{'n' if done != 1 else ''}")
         have = [genres.split(t.get("genre")) for t in tracks]
-        for main, subs in genres.MAIN.items():
+        own = self.state.get("own_genres") or []
+        for main, subs in genres.table([*own, *(", ".join(g[:2]) for g in have)]).items():
             on = all(g[:1] == [main] for g in have)
             if not subs:
                 a = m.addAction(main, lambda main=main: put(main))
@@ -1409,6 +1427,12 @@ class MainWindow(QMainWindow):
                 a.setChecked(all(g == [main, *filter(None, [sub])] for g in have))
                 if not sub:
                     menu.addSeparator()
+        m.addSeparator()
+        m.addAction("Eigenes Genre …", lambda: self._own_genre(tracks))
+        if own:
+            forget = m.addMenu("Eigenes aus dem Menü nehmen")
+            for text in sorted(own, key=str.casefold):
+                forget.addAction(text, lambda text=text: own.remove(text))
         return m
 
     def _new_dj_genre(self, tracks):
@@ -2500,6 +2524,9 @@ class MainWindow(QMainWindow):
             dialog = OrganizeDialog(self, tracks, self.player.release_file, self._reload)
             before = [(t, t["path"]) for t in tracks]
             done = dialog.exec()
+            for track, old in before:
+                if track["path"] != old and track.get("rating"):
+                    self.link.rate(track)  # für den Server ist es ein neuer Titel ohne Sterne
             if self.plans.moved({old: t["path"] for t, old in before}):
                 self.mix.refresh()
                 self._read_mix()

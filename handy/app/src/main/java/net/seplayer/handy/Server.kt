@@ -12,6 +12,21 @@ import org.json.JSONObject
 
 const val CLIENT = "SePlayer-Handy"
 
+private val CATALOG = Regex("[\\[(]?([^\\[\\]():]{1,14})[\\])]?\\s*[:–—-]?")
+private val REST = Regex("\\s*[:–—-]\\s+(\\S.*)")
+
+/** Manche Alben heißen „KAT106: Beispielband - Nullträger“: Der Künstler steht schon daneben, also
+ * „Nullträger (KAT106)“. Nur für die Anzeige, an den Dateien ändert sich nichts. */
+fun albumTitle(title: String, artist: String): String {
+    val at = if (artist.length < 2) -1 else title.indexOf(artist, ignoreCase = true)
+    if (at < 0) return title
+    val name = REST.matchEntire(title.substring(at + artist.length))?.groupValues?.get(1) ?: return title
+    val before = title.substring(0, at).trim()
+    if (before.isEmpty()) return name
+    val code = CATALOG.matchEntire(before)?.groupValues?.get(1)?.trim() ?: return title
+    return if (code.any { it.isDigit() }) "$name ($code)" else title
+}
+
 data class Song(
     val id: String, val title: String, val artist: String, val albumId: String, val album: String,
     val track: Int, val disc: Int, val duration: Int, val size: Long, val suffix: String, val cover: String,
@@ -26,7 +41,8 @@ data class Song(
         fun of(j: JSONObject) = Song(
             j.optString("id"), j.optString("title"),
             j.optString("displayArtist").ifEmpty { j.optString("artist") },
-            j.optString("albumId").ifEmpty { j.optString("parent") }, j.optString("album"),
+            j.optString("albumId").ifEmpty { j.optString("parent") },
+            albumTitle(j.optString("album"), j.optString("displayArtist").ifEmpty { j.optString("artist") }),
             j.optInt("track"), j.optInt("discNumber"), j.optInt("duration"), j.optLong("size"),
             j.optString("suffix"), j.optString("coverArt"), j.optInt("userRating"), genre(j),
         )
@@ -53,7 +69,9 @@ data class Album(
 
     companion object {
         fun of(j: JSONObject) = Album(
-            j.optString("id"), j.optString("name").ifEmpty { j.optString("title") },
+            j.optString("id"),
+            albumTitle(j.optString("name").ifEmpty { j.optString("title") },
+                j.optString("displayArtist").ifEmpty { j.optString("artist") }),
             j.optString("displayArtist").ifEmpty { j.optString("artist") }, j.optString("coverArt"),
             j.has("starred"), j.optInt("songCount"), j.objects("song").map(Song::of), genre(j),
         )
@@ -62,7 +80,13 @@ data class Album(
 
 data class Folder(val id: String, val name: String)
 
-data class Artist(val id: String, val name: String, val albums: Int)
+data class Artist(val id: String, val name: String, val albums: Int) {
+    fun json(): JSONObject = JSONObject().put("id", id).put("name", name).put("albumCount", albums)
+
+    companion object {
+        fun of(j: JSONObject) = Artist(j.getString("id"), j.optString("name"), j.optInt("albumCount"))
+    }
+}
 
 data class Found(val artists: List<Artist>, val albums: List<Album>, val songs: List<Song>)
 
@@ -153,14 +177,21 @@ class Server(val login: Login, private val timeout: Int = 15_000) {
     fun albums(offset: Int) = (call("getAlbumList2", "type" to "alphabeticalByName", "size" to "500", "offset" to "$offset")
         .optJSONObject("albumList2") ?: JSONObject()).objects("album").map(Album::of)
 
-    /** Neueste Herzen zuerst. */
-    fun hearts() = (call("getStarred2").optJSONObject("starred2") ?: JSONObject()).objects("album")
-        .sortedByDescending { it.optString("starred") }.map(Album::of)
+    /** `type`: recent (zuletzt gehört), newest (zuletzt dazugekommen) oder random. */
+    fun some(type: String, count: Int) = (call("getAlbumList2", "type" to type, "size" to "$count")
+        .optJSONObject("albumList2") ?: JSONObject()).objects("album").map(Album::of)
+
+    /** Gemerkte Alben und Künstler, neueste Herzen zuerst. */
+    fun hearts(): Pair<List<Album>, List<Artist>> {
+        val found = call("getStarred2").optJSONObject("starred2") ?: JSONObject()
+        fun list(key: String) = found.objects(key).sortedByDescending { it.optString("starred") }
+        return list("album").map(Album::of) to list("artist").map(Artist::of)
+    }
 
     fun search(text: String): Found {
         val found = call("search3", "query" to text, "artistCount" to "20", "albumCount" to "40", "songCount" to "40")
             .optJSONObject("searchResult3") ?: JSONObject()
-        return Found(found.objects("artist").map { Artist(it.getString("id"), it.optString("name"), it.optInt("albumCount")) },
+        return Found(found.objects("artist").map(Artist::of),
             found.objects("album").map(Album::of), found.objects("song").map(Song::of))
     }
 

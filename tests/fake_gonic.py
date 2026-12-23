@@ -81,6 +81,11 @@ class FakeGonic:
         if name == "getIndexes":
             top = [{"id": i, "name": d} for d, i in self.dirs.items() if "/" not in d]
             return {"indexes": {"index": [{"name": "#", "artist": top}]}}
+        if name in ("getAlbumList2", "getAlbum"):
+            inside = {i: [s for s, p in self.songs.items() if p.rpartition("/")[0] == d] for d, i in self.dirs.items()}
+            if name == "getAlbumList2":
+                return {"albumList2": {"album": [{"id": i, "songCount": len(s)} for i, s in inside.items() if s]}}
+            return {"album": {"id": one("id"), "song": [self._child(s) for s in inside[one("id")]]}}
         if name == "getMusicDirectory":
             here = next((d for d, i in self.dirs.items() if i == one("id")), None)
             if here is None:

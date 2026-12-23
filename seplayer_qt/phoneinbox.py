@@ -19,6 +19,7 @@ class PhoneInbox(QObject):
         self.new_folder = lambda: None
         self._sync = self._client = self._round = None
         self._gaps = False    # am Anfang einmal: früher am Handy vergebene Sterne bei der neuen Musik nachtragen
+        self._seen = {}       # diese Alben kennt der Server mit allen Sternen
         self._failed = set()  # davon weiß der Nutzer schon
         self._soon = QTimer(self, singleShot=True, interval=1500)
         self._soon.timeout.connect(self._start)
@@ -34,7 +35,7 @@ class PhoneInbox(QObject):
         self.stop()
         if sync:
             self._sync, self._client = sync, sync.client.with_timeout(gonic.LIST_TIMEOUT)
-            self._gaps = True
+            self._gaps, self._seen = True, {}
             self._tick.start()
             self.kick()
 
@@ -52,11 +53,17 @@ class PhoneInbox(QObject):
             return
         client, root, folder = self._client, self._sync.library.root, self.new_folder() if self._gaps else None
         waiting = set(self._sync._ratings)  # hier geändert, der Server weiß es noch nicht
+        seen = self._seen
 
         def work():
             post = inbox.pull(client, root)
-            gaps = inbox.missing_stars(client, gonic.Library(client, root), folder, waiting) if folder else {}
-            return "post", post, gaps
+            gaps, lost = (inbox.missing_stars(client, gonic.Library(client, root), folder, waiting | set(post.changes))
+                          if folder else ({}, {}))
+            try:
+                lost.update(inbox.lost_stars(client, root, seen, waiting | set(post.changes)))
+            except gonic.GonicError:
+                pass  # beim nächsten Mal weiter; was vom Handy da ist, geht vor
+            return "post", post, gaps, lost
         self._work(work)
 
     def _work(self, work):
@@ -81,8 +88,10 @@ class PhoneInbox(QObject):
             if not (isinstance(error, gonic.GonicError) and error.kind == "offline"):
                 self.note.emit(f"Vom Handy: {error}")
         elif result[0] == "post":
-            _what, post, gaps = result
+            _what, post, gaps, lost = result
             self._gaps = False
+            for path, stars in lost.items():
+                self._sync.rate(path, stars)
             changes = {p: {"rating": s} for p, s in gaps.items()}
             for path, fields in post.changes.items():
                 changes[path] = {**changes.get(path, {}), **fields}

@@ -9,6 +9,7 @@ import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.fillMaxHeight
@@ -19,6 +20,8 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
@@ -152,6 +155,14 @@ fun Line(text: String, size: TextUnit = 15.sp, color: Color = C.fg, bold: Boolea
         fontWeight = if (bold) FontWeight.SemiBold else null, maxLines = lines, overflow = TextOverflow.Ellipsis)
 
 @Composable
+fun Heading(text: String, link: String, onClick: () -> Unit) =
+    Row(Modifier.fillMaxWidth().padding(end = 6.dp, top = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+        Line(text, 19.sp, bold = true, modifier = Modifier.padding(start = 16.dp).weight(1f))
+        Line(link, 14.sp, C.accent, modifier = Modifier.clip(CircleShape).clickable(role = Role.Button, onClick = onClick)
+            .padding(10.dp, 13.dp))
+    }
+
+@Composable
 fun Heading(text: String) = Line(text, 19.sp, bold = true, modifier = Modifier.padding(16.dp, 22.dp, 16.dp, 8.dp))
 
 fun time(seconds: Long) = if (seconds >= 3600) "%d:%02d:%02d".format(seconds / 3600, seconds / 60 % 60, seconds % 60)
@@ -272,6 +283,22 @@ fun AlbumRow(album: Album, progress: Boolean = true, end: @Composable () -> Unit
     }
     end()
 }
+
+/** Alben nebeneinander zum Wischen. */
+@Composable
+fun Shelf(albums: List<Album>, progress: Boolean = false) =
+    LazyRow(Modifier.fillMaxWidth(), contentPadding = PaddingValues(horizontal = 16.dp),
+        horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+        items(albums, { it.id }) { known ->
+            val album = Lib.albums[known.id]?.takeIf { it.songs.isNotEmpty() } ?: known
+            Column(Modifier.width(136.dp).clip(RoundedCornerShape(6.dp)).clickable(role = Role.Button) { Nav.album(album.id) }) {
+                Cover(album.cover, 136.dp)
+                Line(album.title, 14.sp, bold = true, modifier = Modifier.padding(top = 6.dp))
+                Line(album.artist, 13.sp, C.dim)
+                if (progress) Line(if (album.rated == 0) "${album.songs.size} Titel" else ratedText(album), 13.sp, C.accent)
+            }
+        }
+    }
 
 @Composable
 fun Hint(text: String) = Line(text, 15.sp, C.dim, lines = 8, modifier = Modifier.padding(16.dp))

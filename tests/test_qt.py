@@ -1477,10 +1477,30 @@ class TestFromPhone(QtCase):
         self.wait(lambda: self.meta(0, "rating") == 3, msg="beim Nachtragen")
         self.assertEqual(self.meta(1, "rating"), 5)
 
+    def test_server_gets_stars_of_renamed_files_back(self):
+        taglib.write_rating(self.files[1], 4)  # der Server kennt die Datei, aber ohne Sterne
+        self.open("Aaron")
+        self.wait(lambda: self.server.ratings.get("tr-2") == 4, msg="beim Nachtragen")
+        self.assertNotIn("tr-1", self.server.ratings)
+
+    def test_own_genre_from_the_phone_is_in_the_menu(self):
+        self.server.lists = {"pl-1": ["Handy Genre Techno, Schranz", ["tr-1"], USER]}
+        self.open("Aaron")
+        self.wait(lambda: self.meta(0, "genre") == "Techno, Schranz", msg="beim Abholen")
+        self.assertEqual(self.win.state["own_genres"], ["Techno, Schranz"])
+        menu = self.win._genre_menu(self.win.model.tracks[1:2])
+        techno = next(a.menu() for a in menu.actions() if a.text() == "Techno")
+        self.assertIn("Schranz", [a.text() for a in techno.actions()])
+        with mock.patch.object(window.QInputDialog, "getText", return_value=("Footwork", True)):
+            self.win._own_genre(self.win.model.tracks[1:2])
+        self.assertEqual(self.meta(1, "genre"), "Footwork")
+        self.assertEqual(self.win.state["own_genres"], ["Techno, Schranz", "Footwork"])
+
 
 class TestRound(TestFromPhone):
     """„Neu bewerten“: alte Sterne ausgeblendet, Stand am Server."""
     test_written_shown_and_cleared = test_failed_file_is_tried_again = test_older_stars_of_new_music = None
+    test_server_gets_stars_of_renamed_files_back = test_own_genre_from_the_phone_is_in_the_menu = None
 
     def setUp(self):
         super().setUp()
