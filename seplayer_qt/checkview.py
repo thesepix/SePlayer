@@ -8,7 +8,7 @@ from PySide6.QtGui import QFont, QPainter
 from PySide6.QtWidgets import (QAbstractButton, QFrame, QHBoxLayout, QLabel, QListView, QMenu, QPushButton, QSizePolicy,
                                QStyledItemDelegate, QVBoxLayout, QWidget)
 
-from seplayer import check
+from seplayer import check, djtags
 from seplayer.marks import OK, TODO
 
 from . import theme
@@ -75,6 +75,7 @@ class CheckBar(QFrame):
     numbers = Signal()
     names = Signal()
     adverts = Signal()
+    djtags = Signal()
 
     def __init__(self):
         super().__init__()
@@ -131,6 +132,8 @@ class CheckBar(QFrame):
             menu.addAction("Dateien nach den Tags umbenennen …", self.names)
         if "kommentar" in kinds:
             menu.addAction("Werbung aus den Kommentaren löschen …", self.adverts)
+        if any(not f["djtags"] and djtags.effective("", f["old_comment"]) for f in result.files.values()):
+            menu.addAction("DJ-Tags aus alten Kommentaren schreiben …", self.djtags)
         self.fix.show()
 
 

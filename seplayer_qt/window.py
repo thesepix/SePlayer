@@ -39,6 +39,7 @@ from .pages import ArtistPage, LibraryPage, SavedPage, SearchPage, folder_tile
 from .player import Player
 from .stars import StarBar
 from .tracklist import TrackTable
+from .trayicon import show_in_taskbar
 from .watch import FolderWatch
 from .widgets import CheckMenu, CollectBar, CoverView, DoneBar, IconButton, NowLabel, OfferBar, Slider, TopBar
 
@@ -420,6 +421,13 @@ class MainWindow(QMainWindow):
         self.tray.activated.connect(
             lambda reason: self.toggle_play() if reason == QSystemTrayIcon.Trigger else None)
         self.tray.show()
+        if getattr(sys, "frozen", False):  # aus dem Quellcode gestartet beträfe es python.exe
+            self._show_tray_icon()
+
+    def _show_tray_icon(self, tries=10):
+        """Windows trägt ein neues Icon erst kurz nach dem Anzeigen ein."""
+        if not show_in_taskbar() and tries:
+            QTimer.singleShot(1000, self, lambda: self._show_tray_icon(tries - 1))
 
     def _connect(self):
         self.top.menu_btn.clicked.connect(
@@ -490,6 +498,7 @@ class MainWindow(QMainWindow):
         bar.numbers.connect(self._numbers_from_names)
         bar.names.connect(self._names_from_tags)
         bar.adverts.connect(self._clear_adverts)
+        bar.djtags.connect(self._write_old_djtags)
         self.library.dj.chosen.connect(self.show_dj)
         self.library.dj.comments.clicked.connect(self._show_old_comments)
         self.library.dj.plan.clicked.connect(self._show_mix)
@@ -748,6 +757,17 @@ class MainWindow(QMainWindow):
                              list(dict.fromkeys(" ".join(result.files[p]["comment"].split())[:90] for p in paths))):
             done = sum(self.model.write_fields(self._track_of(p), {"comment": ""}) for p in paths)
             self.message(f"{done} Kommentare geleert")
+
+    def _write_old_djtags(self):
+        """Was die Spalte DJ aus dem alten Kommentar abliest, fest in die Datei schreiben. Der Kommentar bleibt stehen."""
+        files = self.library.check.result.files
+        plan = {p: djtags.effective("", f["old_comment"]) for p, f in files.items() if not f["djtags"]}
+        plan = {p: text for p, text in plan.items() if text}
+        if self._ask_changes("DJ-Tags", f"{len(plan)} DJ-Tags in die Dateien schreiben? Die alten Kommentare bleiben stehen.",
+                             [f"{djtags.short(text)}  ←  {os.path.basename(p)}" for p, text in plan.items()]):
+            done = sum(self.model.write_dj(self._track_of(p), text) for p, text in plan.items())
+            self.message(f"{done} DJ-Tags geschrieben")
+            self._check_timer.start()
 
     def _make_cover(self):
         result = self.library.check.result

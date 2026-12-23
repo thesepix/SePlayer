@@ -23,6 +23,7 @@ HINTS = {"dj"}  # nur ein Hinweis, kein Fehler: nicht jede Musik ist fürs Aufle
 _JUNK_GENRE = re.compile(r"^(\(?\d+\)?|other|genre|unknown|misc|none|null|-+|\?+|default|<.*>)$", re.I)
 _ADVERT = re.compile(r"https?://|www\.|\bvisit\b.*\.(com|net|org)|bandcamp\.com|exact audio copy|\bripped\b", re.I)
 _NUMBERED = re.compile(r"^\s*(\d{1,3})(?=\s*[-._\s])")
+_BANDCAMP = re.compile(r" - (\d{2,3}) (?!- )\S")   # „Interpret - Album - 01 Titel“
 _IGNORED = {"desktop.ini", "thumbs.db", ".ds_store"}  # legt das System selbst an
 
 
@@ -39,8 +40,9 @@ def norm(text):
 
 
 def number_in_name(filename):
-    """Titelnummer am Anfang des Dateinamens, sonst None. Jahreszahlen und „00“ zählen nicht."""
-    m = _NUMBERED.match(filename)
+    """Titelnummer am Anfang des Dateinamens oder wie bei Bandcamp vor dem Titel, sonst None. Jahreszahlen und „00“
+    zählen nicht."""
+    m = _NUMBERED.match(filename) or _BANDCAMP.search(filename)
     return int(m[1]) or None if m else None
 
 
@@ -225,6 +227,10 @@ def findings(folder, files, others, covers):
     if extra:
         shown = ", ".join(extra[:3]) + (f" und {len(extra) - 3} weitere" if len(extra) > 3 else "")
         out.append(Finding("dateien", f"liegt noch herum: {shown}"))
+    old = [p for p, f in files.items() if not f["djtags"] and djtags.effective("", f["old_comment"])]
+    if old:
+        out.append(Finding("dj", _several(len(old), "1 DJ-Tag steht nur im alten Kommentar",
+                                          "{} DJ-Tags stehen nur im alten Kommentar"), old))
     plain = [p for p, f in files.items() if not djtags.effective(f["djtags"], f["old_comment"])]
     if plain:
         out.append(Finding("dj", f"{len(plain)} ohne DJ-Tag", plain))

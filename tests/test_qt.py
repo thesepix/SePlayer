@@ -2264,6 +2264,19 @@ class TestCheck(QtCase):
         self.assertEqual(taglib.read_metadata(path)["track"], "2")
         self.question.assert_called_once()
 
+    def test_dj_tags_from_old_comments_and_the_button_reach_the_file(self):
+        path = os.path.join(self.album, "01 - Alpha.wav")
+        taglib.write_metadata(path, {"comment": "Breakcore All"})
+        self.open("Music", "Album1")
+        self.checked()
+        self.assertEqual(taglib.read_metadata(path)["djtags"], "")
+        self.bar().djtags.emit()
+        self.assertEqual(taglib.read_metadata(path)["djtags"], djtags.effective("", "Breakcore All"))
+        self.assertEqual(taglib.read_metadata(path)["comment"], "Breakcore All")
+        track = next(t for t in self.win.model.tracks if t["path"] == path)
+        self.win._change_dj([track], lambda tags: djtags.add(tags, "Breakcore/New"))
+        self.assertIn("Breakcore/New", taglib.read_metadata(path)["djtags"])
+
     def test_cover_is_made_embedded_and_old_one_trashed(self):
         self.image("Cover.jpg", 300, 300)
         self.image("front.png")
@@ -2339,6 +2352,34 @@ class TestCheck(QtCase):
         self.assertFalse(self.bar().isVisible())
         self.win.act_check.trigger()
         self.checked()
+
+
+@unittest.skipUnless(HAVE_QT and sys.platform == "win32", "nur Windows")
+class TestTray(QtCase):
+    def test_click_pauses_and_plays(self):
+        from PySide6.QtWidgets import QSystemTrayIcon
+        with mock.patch.dict(os.environ), mock.patch.object(QSystemTrayIcon, "isSystemTrayAvailable", return_value=True):
+            os.environ.pop("SEPLAYER_NO_TRAY")
+            win = self.open("Aaron")
+        with mock.patch.object(win, "toggle_play") as play:
+            win.tray.activated.emit(QSystemTrayIcon.Trigger)
+            play.assert_called_once()
+
+    def test_new_exe_is_shown_but_the_users_choice_stays(self):
+        import winreg
+        from seplayer_qt.trayicon import show_in_taskbar
+        key = r"Software\SePlayerTest%d" % os.getpid()
+        entry = winreg.CreateKey(winreg.HKEY_CURRENT_USER, key + r"\1")
+        self.addCleanup(winreg.DeleteKey, winreg.HKEY_CURRENT_USER, key)
+        self.addCleanup(winreg.DeleteKey, winreg.HKEY_CURRENT_USER, key + r"\1")
+        self.addCleanup(entry.Close)
+        winreg.SetValueEx(entry, "ExecutablePath", 0, winreg.REG_SZ, r"C:\X\SePlayer.exe")
+        self.assertFalse(show_in_taskbar(r"C:\X\Neu.exe", key))
+        self.assertTrue(show_in_taskbar(r"c:\x\seplayer.exe", key))
+        self.assertEqual(winreg.QueryValueEx(entry, "IsPromoted")[0], 1)
+        winreg.SetValueEx(entry, "IsPromoted", 0, winreg.REG_DWORD, 0)
+        self.assertTrue(show_in_taskbar(r"C:\X\SePlayer.exe", key))
+        self.assertEqual(winreg.QueryValueEx(entry, "IsPromoted")[0], 0)
 
 
 if __name__ == "__main__":

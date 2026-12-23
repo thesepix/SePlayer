@@ -20,6 +20,7 @@ Eigener Zustand in `state_qt.json`. Beim ersten Start werden Favoriten, Ordner u
   Titelliste mit „Beheben“, Seite „Prüfen“ für die ganze Sammlung (Zwischenspeicher `check_index.sqlite`). Grün/Rot setzt
   nur der Nutzer (Punkt im Baum, Strg+G/Strg+R); gespeichert in `folder_marks.json`, umbenannte oder verschobene Ordner
   werden an den Titellängen wiedererkannt. Cover entstehen in `covermaker.py`, Ersetztes kommt in den Papierkorb.
+- Tray-Icon: Klick = Wiedergabe/Pause; die exe holt es unter Windows 11 selbst aus dem versteckten Bereich (`trayicon.py`).
 - Pfadzeile mit anklickbaren Ebenen, Sterne des laufenden Titels in der Player-Leiste.
 - Wiedergabe über QtMultimedia statt pygame (auch M4A/WMA).
 - Große Ordner laden in Portionen, Konvertieren und Suchen laufen im Hintergrund.

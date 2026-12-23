@@ -66,7 +66,7 @@ class TestRules(unittest.TestCase):
         self.assertFalse(check.name_fits("AC-DC - Why.mp3", f))
 
     def test_number_in_name(self):
-        for name, number in (("07 - A - B.mp3", 7), ("1. B.mp3", 1), ("1999 - B.mp3", None), ("B.mp3", None), ("00 - B.mp3", None)):
+        for name, number in (("07 - A - B.mp3", 7), ("1. B.mp3", 1), ("A - EP - 03 B.flac", 3), ("A - 99 - B.mp3", None), ("1999 - B.mp3", None), ("B.mp3", None), ("00 - B.mp3", None)):
             self.assertEqual(check.number_in_name(name), number, name)
 
 
