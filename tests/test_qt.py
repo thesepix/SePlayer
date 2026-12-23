@@ -22,7 +22,7 @@ try:
     from PySide6.QtGui import QDragEnterEvent, QDropEvent
     from PySide6.QtTest import QTest
     from PySide6.QtWidgets import QApplication, QMessageBox
-    from seplayer_qt import albums, covermaker, dialogs, djsync, djview, mixpanel, models, watch, window
+    from seplayer_qt import albums, checkview, covermaker, dialogs, djsync, djview, mixpanel, models, watch, window
     from seplayer_qt.library import PATH
     from seplayer_qt.models import COLUMN_IDS, RATING_COL, TITLE_COL
     from seplayer_qt.stars import STAR_GAP, STAR_SIZE, stars_rect
@@ -2282,6 +2282,8 @@ class TestCheck(QtCase):
         self.image("front.png")
         self.open("Music", "Album1")
         self.assertIn("cover", self.checked())
+        self.assertNotIn("Cover&nbsp;passt", self.bar().text.text())
+        self.assertIn("Cover machen …", [a.text() for a in self.bar().fix.menu().actions()])
         trashed = []
 
         def trash(path):
@@ -2304,6 +2306,8 @@ class TestCheck(QtCase):
             self.assertEqual(taglib.read_cover(os.path.join(self.album, "01 - Alpha.wav")), fh.read())
         self.settle(400)
         self.assertNotIn("cover", self.checked())
+        self.assertIn("Cover&nbsp;passt", self.bar().text.text())
+        self.assertNotIn("Cover machen …", [a.text() for a in self.bar().fix.menu().actions()])
         self.assertFalse([n for n in os.listdir(self.album) if n.endswith(".neu")])
 
     def test_shrink_keeps_wide_covers_and_size_limit(self):
@@ -2344,6 +2348,14 @@ class TestCheck(QtCase):
             self.wait(lambda: other.ready)
             read.assert_not_called()
         self.assertEqual(len(other.results), 4)
+
+    def test_no_repair_button_without_anything_to_repair(self):
+        from seplayer_qt.checkindex import Result
+        bar = checkview.CheckBar()
+        f = {"track": "1", "djtags": "", "old_comment": "", "comment": ""}
+        for kinds, hidden in ((["sterne", "dj"], True), (["cover"], False), (["name"], False)):
+            bar.show_result(Result("x", [check.Finding(k, k) for k in kinds], "", 1, {"x/01 - A - B.mp3": f}))
+            self.assertEqual(bar.fix.isHidden(), hidden, kinds)
 
     def test_bar_can_be_switched_off(self):
         self.open("Music", "Album1")

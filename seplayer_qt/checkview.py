@@ -89,7 +89,7 @@ class CheckBar(QFrame):
         self.text.setWordWrap(True)
         self.text.setTextFormat(Qt.RichText)
         self.text.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
-        self.text.linkActivated.connect(lambda n: self.pick.emit(self.result.findings[int(n)].paths))
+        self.text.linkActivated.connect(self._on_link)
         self.fix = QPushButton("Beheben")
         self.fix.setObjectName("small")
         self.fix.setFocusPolicy(Qt.NoFocus)
@@ -103,6 +103,12 @@ class CheckBar(QFrame):
         lay.addWidget(self.text, 1)
         lay.addWidget(self.fix, 0, Qt.AlignTop)
         self.hide()
+
+    def _on_link(self, link):
+        if link == "cover":
+            self.cover.emit()
+        else:
+            self.pick.emit(self.result.findings[int(link)].paths)
 
     def show_mark(self, mark):
         self.good.setChecked(mark == OK)
@@ -120,12 +126,19 @@ class CheckBar(QFrame):
         for n, f in enumerate(result.findings):
             col = theme.colors["dim" if f.kind in check.HINTS else "warn"]
             text = html.escape(f.text).replace(" ", "&nbsp;")
-            parts.append(f"<a href='{n}' style='color:{col}'>{text}</a>" if f.paths else f"<span style='color:{col}'>{text}</span>")
+            link = n if f.paths else "cover" if f.kind == "cover" else None  # fehlende Cover.jpg: gleich machen
+            parts.append(f"<span style='color:{col}'>{text}</span>" if link is None
+                         else f"<a href='{link}' style='color:{col}'>{text}</a>")
+        good = theme.colors["good"]
+        if not any(f.kind == "cover" for f in result.findings):  # der Nutzer will sehen, dass es passt
+            parts.insert(0, f"<a href='cover' title='Cover.jpg mit 500×500 liegt im Ordner und steckt in jeder Datei. "
+                            f"Klick: anderes Cover nehmen' style='color:{good}; text-decoration:none'>✓&nbsp;Cover&nbsp;passt</a>")
         if not result.errors():
-            parts.insert(0, f"<span style='color:{theme.colors['good']}'>Keine Fehler gefunden</span>")
+            parts.insert(0, f"<span style='color:{good}'>Keine&nbsp;Fehler&nbsp;gefunden</span>")
         self.text.setText(" &nbsp;·&nbsp; ".join(parts))
         kinds = {f.kind for f in result.findings}
-        menu.addAction("Cover machen …", self.cover)
+        if "cover" in kinds:
+            menu.addAction("Cover machen …", self.cover)
         if from_names(result):
             menu.addAction("Titelnummern aus den Dateinamen übernehmen …", self.numbers)
         if "name" in kinds:
@@ -134,7 +147,7 @@ class CheckBar(QFrame):
             menu.addAction("Werbung aus den Kommentaren löschen …", self.adverts)
         if any(not f["djtags"] and djtags.effective("", f["old_comment"]) for f in result.files.values()):
             menu.addAction("DJ-Tags aus alten Kommentaren schreiben …", self.djtags)
-        self.fix.show()
+        self.fix.setVisible(not menu.isEmpty())
 
 
 def from_names(result):
