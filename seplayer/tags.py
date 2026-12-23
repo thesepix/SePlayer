@@ -340,6 +340,32 @@ def _old_comment(tags):
     return max(found, key=len, default="").strip("\0 ")
 
 
+RATED_FIELD = "SEPLAYER_RATED"  # wann der Nutzer die Sterne vergeben oder bestätigt hat, „2026-12-23“
+
+
+def _read_rated(tags):
+    if hasattr(tags, "getall"):
+        return next((_frame_text(f) for f in tags.getall("TXXX") if f.desc.upper() == RATED_FIELD), "")
+    try:
+        return str((tags.get(RATED_FIELD) or [""])[0])
+    except (KeyError, ValueError, TypeError):
+        return ""
+
+
+def _set_rated(tags, stars, confirm):
+    """Datum neben die Sterne schreiben; ohne `confirm` bleibt ein vorhandenes, ohne Sterne verschwindet es."""
+    text = time.strftime("%Y-%m-%d") if confirm else _read_rated(tags)
+    if hasattr(tags, "getall"):
+        for frame in [f for f in tags.getall("TXXX") if f.desc.upper() == RATED_FIELD]:
+            tags.delall(frame.HashKey)
+        if stars and text:
+            tags.add(TXXX(encoding=3, desc=RATED_FIELD, text=[text]))
+    elif stars and text:
+        tags[RATED_FIELD] = text
+    elif RATED_FIELD in tags:
+        del tags[RATED_FIELD]
+
+
 def read_dj(path):
     """Nur (DJ-Tags, Kommentar), schnell genug für die ganze Sammlung."""
     try:
@@ -441,9 +467,9 @@ def _set_vorbis_rating(tags, stars):
         tags["RATING WMP"] = str(STARS_TO_TRAKTOR[stars])
 
 
-def write_rating(path, stars):
+def write_rating(path, stars, confirm=True):
     """Bewertung 0-5 nach RATING_SPEC.md in alle Rating-Felder des Formats schreiben.
-    True bei Erfolg.
+    True bei Erfolg. `confirm`: Der Nutzer hat die Sterne jetzt vergeben, das heutige Datum kommt dazu.
 
     MP3/WAV/AIFF (ID3): POPM „Windows Media Player 9 Series“ (1/64/128/196/255) +
       POPM „traktor@native-instruments.de“ (51/102/153/204/255); ID3-Version bleibt erhalten.
@@ -457,6 +483,7 @@ def write_rating(path, stars):
         if path.lower().endswith(".mp3"):
             tag, had_tag = _load_mp3_id3(path)
             _set_id3_rating(tag, stars)
+            _set_rated(tag, stars, confirm)
             return _save_tag(tag, path, **_id3_save_kwargs(tag, had_tag))
         audio = MutagenFile(_open_path(path))
         if audio is None:
@@ -467,8 +494,10 @@ def write_rating(path, stars):
         tags = _ensure_tags(audio)
         if hasattr(tags, "getall"):  # WAV/AIFF mit ID3
             _set_id3_rating(tags, stars)
+            _set_rated(tags, stars, confirm)
             return _save_audio(audio, path, **_id3_save_kwargs(tags, had_tag))
         _set_vorbis_rating(tags, stars)
+        _set_rated(tags, stars, confirm)
         return _save_audio(audio, path)
     except Exception as exc:
         return _err(exc)
@@ -524,7 +553,7 @@ def read_metadata(path):
     meta = {key: "" for key in TEXT_FIELDS}
     meta.update({
         "duration": 0.0, "bitrate": 0, "sample_rate": 0, "channels": 0,
-        "size": 0, "rating": 0, "djtags": "", "old_comment": "",
+        "size": 0, "rating": 0, "djtags": "", "old_comment": "", "rated": "",
         "filename": os.path.basename(path),
         "ext": os.path.splitext(path)[1].lstrip(".").lower(),
         "path": path,
@@ -550,6 +579,7 @@ def read_metadata(path):
             for field in TEXT_FIELDS:
                 meta[field] = _read_text(tags, field)
             meta["djtags"], meta["old_comment"] = _read_dj(tags), _old_comment(tags)
+            meta["rated"] = _read_rated(tags)
             meta["year"] = meta["year"][:4]
             meta["track"] = meta["track"].split("/")[0]
             meta["disc"] = meta["disc"].split("/")[0]

@@ -17,7 +17,7 @@ from .collection import album_folder, is_cd
 from .library import subfolders
 
 DB_FILE = "check_index.sqlite"
-VERSION = 1            # erhöhen, wenn `check.read` anderes liefert
+VERSION = 2            # erhöhen, wenn `check.read` anderes liefert
 STALE_AFTER = 900
 CHUNK, THREADS = 200, 4
 
@@ -38,12 +38,12 @@ class Result:
         return [f for f in self.findings if f.kind not in check.HINTS]
 
 
-def _result(folder, files, others):
+def _result(folder, files, others, confirmed=""):
     covers = {d: check.read_cover_file(d) for d in {folder, *(os.path.dirname(p) for p in files)}}
-    return Result(folder, check.findings(folder, files, others, covers), check.sign(files), len(files), files)
+    return Result(folder, check.findings(folder, files, others, covers, confirmed), check.sign(files), len(files), files)
 
 
-def check_album(folder, known):
+def check_album(folder, known, confirmed=""):
     """Ein Album frisch von der Platte; `known`: {Pfad: ((Zeit, Größe), Angaben)} spart das Lesen."""
     files, others = {}, {}
     for d in [folder, *(s for s in subfolders(folder) if is_cd(s))]:
@@ -56,7 +56,7 @@ def check_album(folder, known):
             if not old or old[0] != audio[path]:
                 old = known[path] = (audio[path], check.read(path))
             files[path] = old[1]
-    return _result(folder, files, others)
+    return _result(folder, files, others, confirmed)
 
 
 def _connect():
@@ -75,20 +75,22 @@ class _Signals(QObject):
 
 
 class _Album(QRunnable):
-    def __init__(self, folder, known):
+    def __init__(self, folder, known, confirmed):
         super().__init__()
         self.setAutoDelete(False)
         self.folder, self.known, self.signals = folder, known, _Signals()
+        self.confirmed = confirmed
 
     def run(self):
-        self.signals.done.emit(check_album(self.folder, self.known))
+        self.signals.done.emit(check_album(self.folder, self.known, self.confirmed))
 
 
 class _Scan(QRunnable):
-    def __init__(self, root, known, saved, stored):
+    def __init__(self, root, known, saved, stored, confirmed):
         super().__init__()
         self.setAutoDelete(False)
         self.root, self.known, self.cancelled = os.path.normpath(root), known, False
+        self.confirmed = confirmed
         self.saved = saved     # {Pfad: (Zeit, Größe)}, wie es in der Datenbank steht
         self.stored = stored   # Datenbank noch laden?
         self.signals = _Signals()
@@ -156,7 +158,8 @@ class _Scan(QRunnable):
                     return None
                 files = {p: self.known[p][1] for d in sorted(parts, key=str.casefold)
                          for p in sorted(folders[d][0], key=str.casefold)}
-                out[folder] = _result(folder, files, {d: folders[d][1] for d in {folder, *parts} if d in folders})
+                out[folder] = _result(folder, files, {d: folders[d][1] for d in {folder, *parts} if d in folders},
+                                      self.confirmed(folder))
             return out
         finally:
             if db:
@@ -187,6 +190,7 @@ class CheckIndex(QObject):
     def __init__(self, parent=None):
         super().__init__(parent)
         self.results, self.ready, self.state = {}, False, (0, 0)
+        self.confirmed = lambda folder: ""  # wann der Nutzer das Album grün markiert hat; setzt das Fenster
         self._known, self._saved, self._root, self._read_at = {}, {}, None, 0.0
         self._scan, self._job, self._next = None, None, None
 
@@ -199,7 +203,7 @@ class CheckIndex(QObject):
         if self._job:
             self._next = folder
             return
-        self._job = _Album(folder, self._known)
+        self._job = _Album(folder, self._known, self.confirmed(folder))
         self._job.signals.done.connect(self._on_album)
         QThreadPool.globalInstance().start(self._job)
 
@@ -222,7 +226,7 @@ class CheckIndex(QObject):
             return
         self.stop()
         self._root, self.state = root, (0, 0)
-        self._scan = _Scan(root, self._known, self._saved, not self.ready)
+        self._scan = _Scan(root, self._known, self._saved, not self.ready, self.confirmed)
         self._scan.signals.progress.connect(self._on_progress)
         self._scan.signals.done.connect(self._on_done)
         QThreadPool.globalInstance().start(self._scan)

@@ -484,6 +484,7 @@ class MainWindow(QMainWindow):
         self.tree.mark_of = self._tree_mark
         self.tree.mark_clicked.connect(lambda path: self._mark(path, NEXT[self.marks.get(path)]))
         self.check.mark_of = self.marks.get
+        self.checks.confirmed = self.marks.confirmed
         self.check.list.opened.connect(self._open_checked)
         self.check.list.mark.connect(lambda path: self._mark(path, NEXT[self.marks.get(path)]))
         self.check.again.connect(lambda: self._refresh_checks(force=True))
@@ -500,6 +501,7 @@ class MainWindow(QMainWindow):
         bar.numbers.connect(self._numbers_from_names)
         bar.names.connect(self._names_from_tags)
         bar.adverts.connect(self._clear_adverts)
+        bar.stars.connect(self._confirm_stars)
         bar.trash.connect(self._trash_others)
         bar.djtags.connect(self._write_old_djtags)
         self.library.dj.chosen.connect(self.show_dj)
@@ -705,8 +707,7 @@ class MainWindow(QMainWindow):
         if not (result and same_path(result.path, path)):
             result = self.checks.results.get(path)
         self.marks.set(path, mark, result.sign if result else "")
-        if not result:
-            self.checks.look(path)  # Kennzeichen nachtragen, damit die Farbe ein Verschieben übersteht
+        self.checks.look(path)  # trägt das Kennzeichen nach; Grün bestätigt außerdem die Sterne
         self._marks_changed()
         self.message(f"„{display_name(path)}“ ist " + {marks.OK: "grün: fertig", marks.TODO: "rot: noch offen"}.get(
             mark, "nicht mehr markiert"))
@@ -765,6 +766,14 @@ class MainWindow(QMainWindow):
                              list(dict.fromkeys(" ".join(result.files[p]["comment"].split())[:90] for p in paths))):
             done = sum(self.model.write_fields(self._track_of(p), {"comment": ""}) for p in paths)
             self.message(f"{done} Kommentare geleert")
+
+    def _confirm_stars(self):
+        """Dieselben Sterne mit dem heutigen Datum."""
+        paths = next((f.paths for f in self.library.check.result.findings if f.kind == "alt"), [])
+        tracks = [self._track_of(p) for p in paths]
+        done = sum(self.model.write_rating(t, t["rating"]) for t in tracks)
+        self.message(f"{done} Bewertungen bestätigt")
+        self._check_timer.start()
 
     def _trash_others(self):
         result = self.library.check.result

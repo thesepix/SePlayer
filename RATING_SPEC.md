@@ -69,6 +69,8 @@ Niemals die Skala aus der Größe des Werts raten (POPM 64 ist 2 Sterne, nicht 4
   (höchster vorhandener Zähler wird übernommen).
 - 0 Sterne: beide POPM-Frames entfernen (bzw. Rating 0 mit Zähler, falls ein
   Zähler > 0 existiert).
+- SePlayer schreibt das Datum der Bewertung zusätzlich nach `TXXX:SEPLAYER_RATED` (Vorbis `SEPLAYER_RATED`,
+  `JJJJ-MM-TT`); andere Programme können es ignorieren.
 - **ID3-Version erhalten**: Datei hatte v2.3 → als v2.3 speichern
   (`save(v2_version=3)`); v2.4 bleibt v2.4; ohne Tag → v2.3.
   mutagen speichert sonst immer v2.4.

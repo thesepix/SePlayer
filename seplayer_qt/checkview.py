@@ -125,6 +125,7 @@ class CheckBar(QFrame):
     adverts = Signal()
     djtags = Signal()
     trash = Signal()
+    stars = Signal()
 
     def __init__(self):
         super().__init__()
@@ -202,6 +203,7 @@ class CheckBar(QFrame):
             ("Dateien nach den Tags umbenennen …", self.names, "name" in kinds),
             ("DJ-Tags aus alten Kommentaren schreiben …", self.djtags, old_tags),
             ("Herumliegende Dateien löschen …", self.trash, "dateien" in kinds),
+            ("Sterne bestätigen: stimmen noch", self.stars, "alt" in kinds),
             ("Titelnummern aus den Dateinamen übernehmen …", self.numbers, bool(from_names(self.result))),
             ("Werbung aus den Kommentaren löschen …", self.adverts, "kommentar" in kinds)) if wanted]
 

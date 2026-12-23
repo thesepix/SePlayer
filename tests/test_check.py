@@ -4,6 +4,7 @@ import shutil
 import sys
 import tempfile
 import unittest
+from datetime import date, timedelta
 from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -18,7 +19,7 @@ def album(n=3, **over):
     files = {}
     for i in range(1, n + 1):
         f = {"track": str(i), "disc": "", "title": f"Stück {i}", "artist": "Band", "album": "Hello", "year": "1996",
-             "genre": "IDM", "comment": "", "rating": 4, "duration": 100.0 + i, "djtags": "Ambient", "old_comment": "",
+             "genre": "IDM", "comment": "", "rating": 4, "rated": date.today().isoformat(), "duration": 100.0 + i, "djtags": "Ambient", "old_comment": "",
              "cover": "c", **over}
         files[os.path.join(DIR, f"{i:02d} - Band - Stück {i}.mp3")] = f
     return files
@@ -64,6 +65,19 @@ class TestRules(unittest.TestCase):
         bad = album(rating=0, genre="", comment="www.x.com", track="", title="", artist="", album="", year="", cover="")
         self.assertEqual(points({p.replace(" - ", "_"): f for p, f in bad.items()}, ["a.txt"], None), 0)
 
+    def test_old_stars(self):
+        def found(day, confirmed=""):
+            files = album(rated=day)
+            f = check.findings(DIR, files, {}, {DIR: GOOD}, confirmed)
+            return [x.kind for x in f], check.score(f, 3)[0]
+        today = date.today()
+        old = (today - timedelta(days=800)).isoformat()
+        fresh = (today - timedelta(days=700)).isoformat()
+        self.assertEqual(found(fresh), ([], 100))
+        self.assertEqual(found(old), (["alt"], 90))
+        self.assertEqual(found(old, fresh), ([], 100))    # später grün markiert
+        self.assertEqual(found(""), (["datum"], 100))     # nur ein Hinweis
+
     def test_gap_in_the_numbers(self):
         files = album()
         del files[sorted(files)[1]]
@@ -103,7 +117,9 @@ class TestMarks(unittest.TestCase):
         a = self.make("A")
         marks.Marks().set(a, marks.OK)
         self.assertEqual(marks.Marks().get(a), marks.OK)
+        self.assertEqual(marks.Marks().confirmed(a), date.today().isoformat())
         marks.Marks().set(a, None)
+        self.assertEqual(marks.Marks().confirmed(a), "")
         self.assertIsNone(marks.Marks().get(a))
 
     def test_follows_a_renamed_folder_but_not_a_copy(self):

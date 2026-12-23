@@ -21,7 +21,8 @@ Eigener Zustand in `state_qt.json`. Beim ersten Start werden Favoriten, Ordner u
   nur der Nutzer (Punkt im Baum, Strg+G/Strg+R); gespeichert in `folder_marks.json`, umbenannte oder verschobene Ordner
   werden an den Titellängen wiedererkannt. Cover entstehen in `covermaker.py`, Ersetztes kommt in den Papierkorb.
 - Album-Punkte (test18): `check.POINTS` verteilt 100 Punkte auf Cover, Sterne, Tags, Nummern, Dateinamen, Genre, Werbung und
-  andere Dateien; Anzeige als Kreis in der Prüfleiste und auf „Prüfen“. Alter der Sterne zählt noch nicht (Datei kennt keins).
+  andere Dateien; Anzeige als Kreis in der Prüfleiste und auf „Prüfen“. Sterne, die vor mehr als
+  zwei Jahren vergeben wurden (`SEPLAYER_RATED` in der Datei oder Tag der grünen Markierung), kosten halbe Punkte.
 - Tray-Icon: Klick = Wiedergabe/Pause; die exe holt es unter Windows 11 selbst aus dem versteckten Bereich (`trayicon.py`).
 - Pfadzeile mit anklickbaren Ebenen, Sterne des laufenden Titels in der Player-Leiste.
 - Wiedergabe über QtMultimedia statt pygame (auch M4A/WMA).

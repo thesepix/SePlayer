@@ -2364,6 +2364,28 @@ class TestCheck(QtCase):
         self.win.go_back()
         self.assertIs(self.win.pages.currentWidget(), page)
 
+    def test_old_stars_are_confirmed_from_the_menu_or_by_green(self):
+        path = os.path.join(self.album, "01 - Alpha.wav")
+        with mock.patch.object(taglib.time, "strftime", return_value="2020-01-01"):
+            taglib.write_rating(path, 4)
+        taglib.write_rating(path, 4, confirm=False)
+        self.assertEqual(taglib.read_metadata(path)["rated"], "2020-01-01")
+        self.open("Music", "Album1")
+        self.assertIn("alt", self.checked())
+        self.win._mark(self.album, "ok")
+        self.settle(100)
+        self.assertNotIn("alt", self.checked())
+        self.win._mark(self.album, None)
+        self.settle(100)
+        self.assertIn("alt", self.checked())
+        self.repair("bestätigen")
+        self.assertEqual(taglib.read_metadata(path)["rated"], time.strftime("%Y-%m-%d"))
+        self.assertEqual(taglib.read_metadata(path)["rating"], 4)
+        self.settle(400)
+        self.assertNotIn("alt", self.checked())
+        taglib.write_rating(path, 0)
+        self.assertEqual(taglib.read_metadata(path)["rated"], "")
+
     def test_points_in_bar_and_list(self):
         for n in ("01 - Alpha", "02 - Beta"):
             taglib.write_rating(os.path.join(self.album, n + ".wav"), 5)

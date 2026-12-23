@@ -2,6 +2,7 @@
 Fremdes entsteht. Wird ein Ordner umbenannt oder verschoben, findet `adopt` ihn an den Titellängen wieder."""
 import json
 import os
+import time
 
 from . import state as statelib
 
@@ -20,7 +21,8 @@ class Marks:
             with open(self._file(), encoding="utf-8") as fh:
                 for m in json.load(fh)["marks"]:
                     if m["mark"] in (OK, TODO):
-                        self._marks[_key(m["path"])] = {"path": m["path"], "mark": m["mark"], "sign": m.get("sign") or ""}
+                        self._marks[_key(m["path"])] = {"path": m["path"], "mark": m["mark"], "sign": m.get("sign") or "",
+                                                    "at": m.get("at") or ""}
         except FileNotFoundError:
             pass
         except (OSError, ValueError, KeyError, TypeError, AttributeError):
@@ -43,9 +45,15 @@ class Marks:
         entry = self._marks.get(_key(path))
         return entry["mark"] if entry else None
 
+    def confirmed(self, path):
+        """Tag, an dem der Ordner grün wurde: Damit sind auch seine Sterne bestätigt. Sonst ""."""
+        entry = self._marks.get(_key(path))
+        return entry["at"] if entry and entry["mark"] == OK else ""
+
     def set(self, path, mark, sign=""):
         if mark:
-            self._marks[_key(path)] = {"path": os.path.normpath(path), "mark": mark, "sign": sign}
+            self._marks[_key(path)] = {"path": os.path.normpath(path), "mark": mark, "sign": sign,
+                                       "at": time.strftime("%Y-%m-%d")}
         else:
             self._marks.pop(_key(path), None)
         self._count()

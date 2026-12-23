@@ -8,6 +8,7 @@ import re
 import unicodedata
 from collections import Counter
 from dataclasses import dataclass, field
+from datetime import date, timedelta
 
 from . import djtags
 from . import tags as taglib
@@ -17,8 +18,10 @@ COVER_SIDE = 500
 COVER_MAX_KB = 100
 
 KINDS = {"cover": "Cover", "nummer": "Nummern", "name": "Dateinamen", "tags": "Tags", "genre": "Genre", "kommentar": "Werbung",
-         "sterne": "Sterne", "dateien": "Andere Dateien", "dj": "Ohne DJ-Tag"}
-HINTS = {"dj"}  # nur ein Hinweis, kein Fehler: nicht jede Musik ist fürs Auflegen
+         "sterne": "Sterne", "alt": "Alte Sterne", "dateien": "Andere Dateien", "dj": "Ohne DJ-Tag"}
+# nur Hinweise, keine Fehler: nicht jede Musik ist fürs Auflegen; wann alte Sterne vergeben wurden, weiß niemand mehr
+HINTS = {"dj", "datum"}
+STALE_YEARS = 2  # Entscheidung des Nutzers
 # So viel zählt jeder Bereich, zusammen 100. Betrifft ein Fehler nur einen Teil der Titel, kostet er nur diesen Teil.
 POINTS = {"cover": 20, "sterne": 20, "tags": 20, "nummer": 10, "name": 10, "genre": 10, "kommentar": 5, "dateien": 5}
 
@@ -52,7 +55,7 @@ def read(path):
     """Alles, was die Regeln über eine Datei wissen müssen."""
     facts = taglib.read_metadata(path)
     data = taglib.read_cover(path)
-    keep = ("track", "disc", "title", "artist", "album", "year", "genre", "comment", "rating", "duration",
+    keep = ("track", "disc", "title", "artist", "album", "year", "genre", "comment", "rating", "rated", "duration",
             "djtags", "old_comment")
     out = {k: facts[k] for k in keep}
     if facts["title"] == os.path.splitext(facts["filename"])[0] and not taglib.has_title(path):
@@ -206,9 +209,9 @@ def is_advert(comment):
     return bool(_ADVERT.search(comment or ""))
 
 
-def findings(folder, files, others, covers):
+def findings(folder, files, others, covers, confirmed=""):
     """`files`: {Pfad: read(Pfad)} des ganzen Albums, `others`: {Ordner: [Namen]}, `covers`: {Ordner: Cover.jpg};
-    bei CD1/CD2 genügt eine Cover.jpg im Albumordner."""
+    bei CD1/CD2 genügt eine Cover.jpg im Albumordner. `confirmed`: Tag, an dem der Nutzer das Album grün markiert hat."""
     out = []
     if not files:
         return out
@@ -235,6 +238,14 @@ def findings(folder, files, others, covers):
     unrated = [p for p, f in files.items() if not f["rating"]]
     if unrated:
         out.append(Finding("sterne", f"{len(unrated)} ohne Sterne", unrated))
+    today = date.today()
+    limit = (today - timedelta(days=round(365.25 * STALE_YEARS))).isoformat()
+    since = {p: max(f.get("rated") or "", confirmed) for p, f in files.items() if f["rating"]}
+    stale = [p for p, day in since.items() if day and day < limit]
+    if stale:
+        out.append(Finding("alt", f"{len(stale)} Bewertungen älter als {STALE_YEARS} Jahre" if len(stale) > 1 else
+                           f"1 Bewertung älter als {STALE_YEARS} Jahre", stale))
+    undated = [p for p, day in since.items() if not day]
     extra = sorted((os.path.join(d, n) for d in {*parts, folder} for n in others.get(d, ())
                     if n.casefold() != COVER_NAME.casefold()), key=str.casefold)
     if extra:
@@ -247,6 +258,8 @@ def findings(folder, files, others, covers):
     plain = [p for p, f in files.items() if not djtags.effective(f["djtags"], f["old_comment"])]
     if plain:
         out.append(Finding("dj", f"{len(plain)} ohne DJ-Tag", plain))
+    if undated:
+        out.append(Finding("datum", f"Sterne ohne Datum: {len(undated)}", undated))
     return out
 
 
@@ -256,6 +269,10 @@ def score(found, count):
     for kind, most in POINTS.items():
         mine = [f for f in found if f.kind == kind]
         share = len({p for f in mine for p in f.paths}) / max(count, 1)
+        if kind == "sterne":  # veraltet ist halb so schlimm wie gar nicht bewertet
+            old = [f for f in found if f.kind == "alt"]
+            share += sum(len(f.paths) for f in old) / max(count, 1) / 2
+            mine = mine + old
         if kind == "cover":  # die Cover.jpg selbst zählt halb, das Einbetten die andere Hälfte
             share = share / 2 + (0.5 if any(not f.paths for f in mine) else 0)
         elif kind == "tags":  # mehrere Felder: fehlt nur das Jahr, sind die übrigen Tags noch etwas wert
