@@ -25,7 +25,7 @@ from . import TEST_EDITION, __version__, theme
 from .checkindex import CheckIndex, check_album
 from .checkview import NEXT, CheckPage, from_names
 from .collection import ArtistTile, Collection, Job, album_folder, cd_folders
-from .covermaker import CoverDialog
+from .covermaker import CoverDialog, TrashDialog, trash
 from .dialogs import ConvertDialog, OrganizeDialog, PreferencesDialog, PropertiesDialog
 from .djindex import DjIndex
 from .djview import CommentsDialog
@@ -500,6 +500,7 @@ class MainWindow(QMainWindow):
         bar.numbers.connect(self._numbers_from_names)
         bar.names.connect(self._names_from_tags)
         bar.adverts.connect(self._clear_adverts)
+        bar.trash.connect(self._trash_others)
         bar.djtags.connect(self._write_old_djtags)
         self.library.dj.chosen.connect(self.show_dj)
         self.library.dj.comments.clicked.connect(self._show_old_comments)
@@ -764,6 +765,19 @@ class MainWindow(QMainWindow):
                              list(dict.fromkeys(" ".join(result.files[p]["comment"].split())[:90] for p in paths))):
             done = sum(self.model.write_fields(self._track_of(p), {"comment": ""}) for p in paths)
             self.message(f"{done} Kommentare geleert")
+
+    def _trash_others(self):
+        result = self.library.check.result
+        paths = next((f.paths for f in result.findings if f.kind == "dateien"), [])
+        dialog = TrashDialog(self, result.path, paths)
+        if not dialog.exec():
+            return
+        chosen = dialog.chosen()
+        stuck = trash(chosen)
+        if stuck:
+            QMessageBox.warning(self, "Papierkorb", "Ließ sich nicht löschen:\n" + "\n".join(stuck[:10]))
+        self.message(f"{len(chosen) - len(stuck)} Datei(en) in den Papierkorb gelegt")
+        self._look_at_album()
 
     def _write_old_djtags(self):
         """Was die Spalte DJ aus dem alten Kommentar abliest, fest in die Datei schreiben. Der Kommentar bleibt stehen."""

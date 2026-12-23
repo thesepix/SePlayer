@@ -76,6 +76,7 @@ class CheckBar(QFrame):
     names = Signal()
     adverts = Signal()
     djtags = Signal()
+    trash = Signal()
 
     def __init__(self):
         super().__init__()
@@ -94,6 +95,7 @@ class CheckBar(QFrame):
         self.fix.setObjectName("small")
         self.fix.setFocusPolicy(Qt.NoFocus)
         self.fix.setMenu(QMenu(self.fix))
+        self.fix.menu().aboutToShow.connect(self._fill_menu)
         lay = QHBoxLayout(self)
         lay.setContentsMargins(12, 6, 10, 6)
         lay.setSpacing(8)
@@ -107,6 +109,8 @@ class CheckBar(QFrame):
     def _on_link(self, link):
         if link == "cover":
             self.cover.emit()
+        elif self.result.findings[int(link)].kind == "dateien":
+            self.trash.emit()
         else:
             self.pick.emit(self.result.findings[int(link)].paths)
 
@@ -116,8 +120,6 @@ class CheckBar(QFrame):
 
     def show_result(self, result):
         self.result = result
-        menu = self.fix.menu()
-        menu.clear()
         if result is None:
             self.text.setText(f"<span style='color:{theme.colors['dim']}'>Wird geprüft …</span>")
             self.fix.hide()
@@ -136,18 +138,28 @@ class CheckBar(QFrame):
         if not result.errors():
             parts.insert(0, f"<span style='color:{good}'>Keine&nbsp;Fehler&nbsp;gefunden</span>")
         self.text.setText(" &nbsp;·&nbsp; ".join(parts))
-        kinds = {f.kind for f in result.findings}
-        if "cover" in kinds:
-            menu.addAction("Cover machen …", self.cover)
-        if from_names(result):
-            menu.addAction("Titelnummern aus den Dateinamen übernehmen …", self.numbers)
-        if "name" in kinds:
-            menu.addAction("Dateien nach den Tags umbenennen …", self.names)
-        if "kommentar" in kinds:
-            menu.addAction("Werbung aus den Kommentaren löschen …", self.adverts)
-        if any(not f["djtags"] and djtags.effective("", f["old_comment"]) for f in result.files.values()):
-            menu.addAction("DJ-Tags aus alten Kommentaren schreiben …", self.djtags)
-        self.fix.setVisible(not menu.isEmpty())
+        self.fix.setVisible(bool(self.repairs()))
+
+    def repairs(self):
+        """[(Text, Signal)]: was sich an diesem Album reparieren lässt."""
+        if not self.result:
+            return []
+        kinds = {f.kind for f in self.result.findings}
+        old_tags = any(not f["djtags"] and djtags.effective("", f["old_comment"]) for f in self.result.files.values())
+        return [(text, signal) for text, signal, wanted in (
+            ("Cover machen …", self.cover, "cover" in kinds),
+            ("Dateien nach den Tags umbenennen …", self.names, "name" in kinds),
+            ("DJ-Tags aus alten Kommentaren schreiben …", self.djtags, old_tags),
+            ("Herumliegende Dateien löschen …", self.trash, "dateien" in kinds),
+            ("Titelnummern aus den Dateinamen übernehmen …", self.numbers, bool(from_names(self.result))),
+            ("Werbung aus den Kommentaren löschen …", self.adverts, "kommentar" in kinds)) if wanted]
+
+    def _fill_menu(self):
+        """Erst beim Aufklappen füllen: So verschwindet kein Eintrag unter der Maus, wenn gerade neu geprüft wird."""
+        menu = self.fix.menu()
+        menu.clear()
+        for text, signal in self.repairs():
+            menu.addAction(text, signal.emit)  # das Signal selbst nimmt Qt hier stillschweigend nicht an
 
 
 def from_names(result):

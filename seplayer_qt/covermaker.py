@@ -51,7 +51,8 @@ def load(path):
 
 
 def sources(folder, files):
-    """[(Beschriftung, Pfad oder None, QImage)], größtes zuerst: Bilder im Ordner und das Cover aus den Dateien."""
+    """[(Beschriftung, Pfad oder None, QImage)]: Bilder im Ordner und das Cover aus den Dateien. Zuerst eine genügend
+    große Cover.jpg (die hat der Nutzer schon ausgesucht), dann nach Größe."""
     out = []
     for d in dict.fromkeys([folder, *(os.path.dirname(f) for f in files)]):
         try:
@@ -73,7 +74,8 @@ def sources(folder, files):
                 out.append((f"aus der Datei {os.path.basename(f)}", None, image))
         if len(seen) >= 6:
             break
-    return sorted(out, key=lambda s: -min(s[2].width(), s[2].height()))
+    side = lambda s: min(s[2].width(), s[2].height())
+    return sorted(out, key=lambda s: (s[0].casefold() != COVER_NAME.casefold() or side(s) < COVER_SIDE, -side(s)))
 
 
 def save_cover(folder, data):
@@ -90,6 +92,45 @@ def save_cover(folder, data):
     except OSError as exc:
         return str(exc)
     return ""
+
+
+def trash(paths):
+    """In den Papierkorb, nie endgültig weg. Rückgabe: Namen, bei denen es nicht ging."""
+    return [os.path.basename(p) for p in paths if os.path.exists(p) and not QFile.moveToTrash(p)]
+
+
+class TrashDialog(QDialog):
+    """Dateien, die neben der Musik liegen: abhaken, was in den Papierkorb soll."""
+
+    def __init__(self, parent, folder, paths):
+        super().__init__(parent)
+        self.setWindowTitle("Herumliegende Dateien")
+        self.resize(560, 320)
+        self.list = QListWidget()
+        self.list.setSelectionMode(QListWidget.NoSelection)
+        for path in paths:
+            item = QListWidgetItem(os.path.relpath(path, folder))
+            item.setData(Qt.UserRole, path)
+            item.setFlags(Qt.ItemIsEnabled | Qt.ItemIsUserCheckable)
+            item.setCheckState(Qt.Checked)
+            self.list.addItem(item)
+        ok, cancel = QPushButton("In den Papierkorb"), QPushButton("Abbrechen")
+        ok.setDefault(True)
+        ok.clicked.connect(self.accept)
+        cancel.clicked.connect(self.reject)
+        foot = QHBoxLayout()
+        foot.addStretch(1)
+        foot.addWidget(ok)
+        foot.addWidget(cancel)
+        lay = QVBoxLayout(self)
+        lay.addWidget(QLabel("Diese Dateien gehören nicht zu deinem Album. Welche sollen in den Papierkorb?"))
+        lay.addWidget(self.list, 1)
+        lay.addLayout(foot)
+        self.list.itemChanged.connect(lambda _item: ok.setEnabled(bool(self.chosen())))
+
+    def chosen(self):
+        items = map(self.list.item, range(self.list.count()))
+        return [i.data(Qt.UserRole) for i in items if i.checkState() == Qt.Checked]
 
 
 class CoverDialog(QDialog):
@@ -138,7 +179,12 @@ class CoverDialog(QDialog):
         top.addLayout(right)
         self.embed = QCheckBox(f"Auch in {'die Datei' if len(self.files) == 1 else f'alle {len(self.files)} Dateien'} einbetten")
         self.embed.setChecked(True)
-        self.trash = QCheckBox("Ausgangsbild danach in den Papierkorb")
+        self.others = [p for _l, p, _i in sources(folder, self.files)
+                       if p and os.path.basename(p).casefold() != COVER_NAME.casefold()]
+        self.trash = QCheckBox("1 altes Bild löschen" if len(self.others) == 1 else f"{len(self.others)} alte Bilder löschen")
+        self.trash.setToolTip("Kommt in den Papierkorb:\n" + "\n".join(map(os.path.basename, self.others)))
+        self.trash.setChecked(len(self.others) <= 3)  # viele Bilder sind eher ein eingescanntes Beiheft
+        self.trash.setVisible(bool(self.others))
         self.ok = QPushButton("Cover machen")
         self.ok.setDefault(True)
         self.ok.clicked.connect(self.make)
@@ -168,7 +214,7 @@ class CoverDialog(QDialog):
             self._show(0)
 
     def _show(self, row):
-        path, image = self._images[row] if 0 <= row < len(self._images) else (None, None)
+        _path, image = self._images[row] if 0 <= row < len(self._images) else (None, None)
         self.data = shrink(image) if image else b""
         self.view.set_cover(self.data or None)
         self.ok.setEnabled(bool(self.data))
@@ -176,11 +222,6 @@ class CoverDialog(QDialog):
         if image and min(image.width(), image.height()) < COVER_SIDE and max(image.width(), image.height()) < COVER_SIDE:
             text += "\nDas Ausgangsbild ist kleiner, das Cover wird unscharf."
         self.info.setText(text)
-        inside = path and os.path.normcase(os.path.dirname(path)).startswith(os.path.normcase(self.folder)) \
-            and os.path.basename(path).casefold() != COVER_NAME.casefold()
-        self.trash.setVisible(bool(inside))
-        if not inside:
-            self.trash.setChecked(False)
 
     # ---------- eigene Bilder ----------
     def add_file(self, path):
@@ -227,7 +268,6 @@ class CoverDialog(QDialog):
         row = self.list.currentRow()
         if not self.data or not 0 <= row < len(self._images):
             return
-        source = self._images[row][0]
         error = save_cover(self.folder, self.data)
         if error:
             QMessageBox.warning(self, "Cover", f"Cover.jpg konnte nicht gespeichert werden:\n{error}")
@@ -235,8 +275,9 @@ class CoverDialog(QDialog):
         if self.embed.isChecked():
             self.failed = embed(self, self.files, self.data, self.guard)
             self.done_files.emit(self.files)
-        if self.trash.isChecked() and self.trash.isVisibleTo(self) and source:
-            QFile.moveToTrash(source)
+        stuck = trash(self.others) if self.trash.isChecked() else []
+        if stuck:
+            QMessageBox.warning(self, "Cover", "Ließ sich nicht in den Papierkorb legen:\n" + "\n".join(stuck[:10]))
         if self.failed:
             QMessageBox.warning(self, "Cover", "Cover.jpg liegt im Ordner, ließ sich aber nicht einbetten in:\n"
                                 + "\n".join(self.failed[:10]))

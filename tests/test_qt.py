@@ -2200,6 +2200,14 @@ class TestCheck(QtCase):
     def bar(self):
         return self.win.library.check
 
+    def repair(self, text):
+        """„Beheben“ aufklappen und den Eintrag wirklich anklicken."""
+        menu = self.bar().fix.menu()
+        menu.popup(self.bar().mapToGlobal(QPoint(0, 0)))
+        action = next(a for a in menu.actions() if text in a.text())
+        QTest.mouseClick(menu, Qt.LeftButton, Qt.NoModifier, menu.actionGeometry(action).center())
+        self.settle(5)
+
     def checked(self):
         bar = self.bar()
         self.wait(lambda: bar.isVisible() and bar.result and self.win.checks._job is None
@@ -2260,7 +2268,7 @@ class TestCheck(QtCase):
         taglib.write_metadata(path, {"track": ""})
         self.open("Music", "Album1")
         self.assertIn("nummer", self.checked())
-        self.bar().numbers.emit()
+        self.repair("Titelnummern")
         self.assertEqual(taglib.read_metadata(path)["track"], "2")
         self.question.assert_called_once()
 
@@ -2270,7 +2278,7 @@ class TestCheck(QtCase):
         self.open("Music", "Album1")
         self.checked()
         self.assertEqual(taglib.read_metadata(path)["djtags"], "")
-        self.bar().djtags.emit()
+        self.repair("DJ-Tags")
         self.assertEqual(taglib.read_metadata(path)["djtags"], djtags.effective("", "Breakcore All"))
         self.assertEqual(taglib.read_metadata(path)["comment"], "Breakcore All")
         track = next(t for t in self.win.model.tracks if t["path"] == path)
@@ -2283,7 +2291,7 @@ class TestCheck(QtCase):
         self.open("Music", "Album1")
         self.assertIn("cover", self.checked())
         self.assertNotIn("Cover&nbsp;passt", self.bar().text.text())
-        self.assertIn("Cover machen …", [a.text() for a in self.bar().fix.menu().actions()])
+        self.assertIn("Cover machen …", [text for text, _s in self.bar().repairs()])
         trashed = []
 
         def trash(path):
@@ -2298,8 +2306,8 @@ class TestCheck(QtCase):
 
         with mock.patch.object(covermaker.CoverDialog, "exec", run), \
                 mock.patch.object(covermaker.QFile, "moveToTrash", side_effect=trash):
-            self.bar().cover.emit()
-        self.assertEqual(trashed, ["Cover.jpg"])
+            self.repair("Cover machen")
+        self.assertEqual(trashed, ["Cover.jpg", "front.png"])
         cover = check.read_cover_file(self.album)
         self.assertEqual((cover["name"], cover["side"], check.cover_problem(cover)), ("Cover.jpg", (500, 500), ""))
         with open(os.path.join(self.album, "Cover.jpg"), "rb") as fh:
@@ -2307,8 +2315,29 @@ class TestCheck(QtCase):
         self.settle(400)
         self.assertNotIn("cover", self.checked())
         self.assertIn("Cover&nbsp;passt", self.bar().text.text())
-        self.assertNotIn("Cover machen …", [a.text() for a in self.bar().fix.menu().actions()])
+        self.assertNotIn("Cover machen …", [text for text, _s in self.bar().repairs()])
         self.assertFalse([n for n in os.listdir(self.album) if n.endswith(".neu")])
+
+    def test_click_on_loose_files_trashes_the_ticked_ones(self):
+        self.image("alt.jpg")
+        self.image("behalten.jpg")
+        self.open("Music", "Album1")
+        self.assertIn("dateien", self.checked())
+        trashed = []
+
+        def run(dialog):
+            self.assertEqual(len(dialog.chosen()), 2)
+            dialog.list.item(1).setCheckState(Qt.Unchecked)
+            return True
+
+        n = next(i for i, f in enumerate(self.bar().result.findings) if f.kind == "dateien")
+        self.assertIn(f"href='{n}'", self.bar().text.text())
+        with mock.patch.object(covermaker.TrashDialog, "exec", run), \
+                mock.patch.object(covermaker.QFile, "moveToTrash",
+                                  side_effect=lambda p: (trashed.append(p), os.remove(p), True)[-1]):
+            self.bar().text.linkActivated.emit(str(n))
+        self.assertEqual(trashed, [os.path.join(self.album, "alt.jpg")])
+        self.assertTrue(os.path.exists(os.path.join(self.album, "behalten.jpg")))
 
     def test_shrink_keeps_wide_covers_and_size_limit(self):
         import random
@@ -2391,6 +2420,23 @@ class TestCheck(QtCase):
         with mock.patch.object(covermaker.CoverDialog, "exec", lambda d: (d.make(), d.result())[1]):
             dialog._make_cover()
         self.assertEqual(dialog.cover_check.text(), "✓ Größe passt")
+
+    def test_names_and_adverts_from_the_menu(self):
+        path = os.path.join(self.album, "01 - Alpha.wav")
+        taglib.write_metadata(path, {"comment": "Visit https://band.bandcamp.com"})
+        self.open("Music", "Album1")
+        self.checked()
+        self.repair("Werbung")
+        self.assertEqual(taglib.read_metadata(path)["comment"], "")
+        with mock.patch.object(dialogs.OrganizeDialog, "exec", lambda d: d.rename()):
+            self.repair("umbenennen")
+        self.loaded()
+        self.assertEqual(sorted(os.listdir(self.album)), ["01 - Band - Alpha.wav", "02 - Band - Beta.wav"])
+
+    def test_cover_dialog_prefers_the_chosen_cover(self):
+        self.image("anderes.jpg", 3000, 3000)
+        self.image("cover.jpg", 2000, 2000)
+        self.assertEqual([s[0] for s in covermaker.sources(self.album, [])], ["cover.jpg", "anderes.jpg"])
 
     def test_no_repair_button_without_anything_to_repair(self):
         from seplayer_qt.checkindex import Result

@@ -230,11 +230,11 @@ def findings(folder, files, others, covers):
     unrated = [p for p, f in files.items() if not f["rating"]]
     if unrated:
         out.append(Finding("sterne", f"{len(unrated)} ohne Sterne", unrated))
-    extra = sorted({n for d in {*parts, folder} for n in others.get(d, ()) if n.casefold() != COVER_NAME.casefold()},
-                   key=str.casefold)
+    extra = sorted((os.path.join(d, n) for d in {*parts, folder} for n in others.get(d, ())
+                    if n.casefold() != COVER_NAME.casefold()), key=str.casefold)
     if extra:
-        shown = ", ".join(extra[:3]) + (f" und {len(extra) - 3} weitere" if len(extra) > 3 else "")
-        out.append(Finding("dateien", f"liegt noch herum: {shown}"))
+        shown = ", ".join(os.path.basename(p) for p in extra[:3]) + (f" und {len(extra) - 3} weitere" if len(extra) > 3 else "")
+        out.append(Finding("dateien", f"liegt noch herum: {shown}", extra))
     old = [p for p, f in files.items() if not f["djtags"] and djtags.effective("", f["old_comment"])]
     if old:
         out.append(Finding("dj", _several(len(old), "1 DJ-Tag steht nur im alten Kommentar",
