@@ -108,6 +108,9 @@ QToolTip {{ background: {c['bar']}; color: {c['fg']}; border: 1px solid {c['line
 #side {{ background: {c['side']}; }}
 #offer {{ background: {c['hover']}; border-top: 1px solid {c['line']}; }}
 #continue {{ background: {c['hover']}; border: 1px solid {c['line']}; border-radius: 8px; }}
+QPushButton#coverbadge {{ background: {c['good']}; color: #ffffff; border: 0; border-radius: 10px; padding: 3px 9px; font-weight: 600; }}
+QPushButton#coverbadge[bad="true"] {{ background: #c25a00; }}
+QPushButton#coverbadge[bad="true"]:hover {{ background: #d96a0a; }}
 #checkbar {{ background: {c['bar']}; border-bottom: 1px solid {c['line']}; }}
 #checklist {{ background: {c['bg']}; border: 0; }}
 QPushButton#tab[tight="true"] {{ padding: 4px 9px; }}

@@ -117,6 +117,14 @@ def cover_problem(cover):
     return ""
 
 
+def image_problem(data):
+    """Dasselbe für ein eingebettetes Bild."""
+    side, kb = jpeg_size(data), -(-len(data) // 1024)
+    if side and max(side) != COVER_SIDE:
+        return f"{side[0]}×{side[1]} statt {COVER_SIDE}×{COVER_SIDE}"
+    return "kein JPEG" if not side else f"mit {kb} KB zu groß" if kb > COVER_MAX_KB else ""
+
+
 def _several(n, one, many):
     return one if n == 1 else many.format(n)
 

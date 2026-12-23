@@ -22,7 +22,7 @@ from seplayer import tags as taglib
 from seplayer.util import title_from_filename
 
 from . import TEST_EDITION, __version__, theme
-from .checkindex import CheckIndex
+from .checkindex import CheckIndex, check_album
 from .checkview import NEXT, CheckPage, from_names
 from .collection import ArtistTile, Collection, Job, album_folder, cd_folders
 from .covermaker import CoverDialog
@@ -465,6 +465,8 @@ class MainWindow(QMainWindow):
         head.shuffle.clicked.connect(self._shuffle_shown_album)
         head.artist.clicked.connect(self._open_album_artist)
         head.folder.clicked.connect(self._show_library)
+        head.badge.clicked.connect(lambda: self._make_cover())
+        self.library.to_album.clicked.connect(lambda: self.show_album(self._check_target()))
         self.artist.folder.clicked.connect(lambda: self.goto_folder(self.artist.path))
         self.now.clicked.connect(self.show_playing)
         self.lists.folded.connect(lambda closed: self.state.update(playlists_closed=closed))
@@ -494,7 +496,7 @@ class MainWindow(QMainWindow):
         bar = self.library.check
         bar.marked.connect(lambda mark: self._mark(self._check_target(), mark))
         bar.pick.connect(self._select_paths)
-        bar.cover.connect(self._make_cover)
+        bar.cover.connect(lambda: self._make_cover())
         bar.numbers.connect(self._numbers_from_names)
         bar.names.connect(self._names_from_tags)
         bar.adverts.connect(self._clear_adverts)
@@ -645,13 +647,15 @@ class MainWindow(QMainWindow):
     # ---------- Prüfen und Ampel ----------
     def _check_target(self):
         """Das Album, zu dem der offene Ordner gehört; bei CD1/CD2 der Ordner darüber."""
-        if not self._folder or self._playlist or self._dj or (self._recursive and not self._album):
+        if not self._folder or self._playlist or self._dj:
+            return None
+        if self._recursive and not self._album and not cd_folders(self._folder):  # „Alle“
             return None
         return album_folder(os.path.normpath(self._folder))
 
     def _show_check_bar(self):
         bar, target = self.library.check, self._check_target()
-        wanted = target is not None and not self._album and self.state.get("check_bar", True)
+        wanted = target is not None and self.state.get("check_bar", True)
         if not wanted:
             bar.hide()
         elif not (bar.result and same_path(bar.result.path, target)):
@@ -663,7 +667,7 @@ class MainWindow(QMainWindow):
         if self._loader or not target:
             return
         self._show_check_bar()
-        if self.state.get("check_bar", True) and not self._album:
+        if self.state.get("check_bar", True):
             self.library.check.setVisible(self.model.rowCount() > 0)
         self.checks.look(target)
 
@@ -674,7 +678,10 @@ class MainWindow(QMainWindow):
         if target and same_path(target, result.path) and not self._loader:
             bar.show_result(result)
             bar.show_mark(self.marks.get(target))
-            bar.setVisible(bool(result.count) and not self._album and self.state.get("check_bar", True))
+            bar.setVisible(bool(result.count) and self.state.get("check_bar", True))
+            if self._album:
+                self.library.album.set_cover_state(" · ".join(f.text for f in result.findings if f.kind == "cover")
+                                                   if result.count else None)
 
     def _toggle_check_bar(self):
         self.state["check_bar"] = not self.state.get("check_bar", True)
@@ -769,10 +776,16 @@ class MainWindow(QMainWindow):
             self.message(f"{done} DJ-Tags geschrieben")
             self._check_timer.start()
 
-    def _make_cover(self):
+    def _make_cover(self, folder=None):
+        """Cover.jpg für das gezeigte Album oder `folder`. True, wenn eines entstanden ist."""
         result = self.library.check.result
+        if folder and not (result and same_path(result.path, folder)):
+            result = check_album(folder, {})
+        if not result:
+            return False
         dialog = CoverDialog(self, result.path, list(result.files), self.player.release_file)
-        if dialog.exec():
+        done = bool(dialog.exec())
+        if done:
             for path in result.files:
                 self.watch.note(path)
             for view in self._tile_views():
@@ -780,6 +793,7 @@ class MainWindow(QMainWindow):
             self._cover_changed()
             self.message("Cover.jpg ist fertig" + (" und in den Dateien" if dialog.embed.isChecked() and not dialog.failed else ""))
         self._look_at_album()
+        return done
 
     def show_check(self):
         self.pages.setCurrentWidget(self.check)
@@ -1658,6 +1672,7 @@ class MainWindow(QMainWindow):
             self._album = False
             self._set_playlist_order(False)
             self.tree.select_path(self._folder)
+            self._look_at_album()
         if not self._folder:
             folder = self.state.get("last_folder")
             if self._playlist or self._dj or not (isinstance(folder, str) and os.path.isdir(folder)):
@@ -2202,8 +2217,11 @@ class MainWindow(QMainWindow):
     def _open_properties(self):
         tracks = self.selected_tracks()
         if tracks:
+            folders = {album_folder(os.path.dirname(t["path"])) for t in tracks}
+            make = (lambda: self._make_cover(next(iter(folders)))) if len(folders) == 1 else None
             PropertiesDialog(self, tracks, self.player.release_file, self.model.refresh_track,
-                             self._cover_changed, self.model.on_rated).exec()
+                             self._cover_changed, self.model.on_rated, make).exec()
+            self._check_timer.start()
 
     def _open_organize(self, tracks=None):
         tracks = tracks or self.selected_tracks()
@@ -2301,6 +2319,7 @@ class MainWindow(QMainWindow):
         self._update_nav()
         self.library.title.setText(self._playlist.name if self._playlist else self._dj.replace("/", " ") if self._dj else
                                    display_name(self._folder) if self._folder else "")
+        self.library.to_album.setVisible(self.model.rowCount() > 0 and self._check_target() is not None)
         self._note_place()
         self._update_love()
         self._length = sum(t.get("duration") or 0 for t in self._visible_tracks()) if not self._loader else 0

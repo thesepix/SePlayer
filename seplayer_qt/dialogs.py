@@ -10,11 +10,12 @@ from PySide6.QtWidgets import (QButtonGroup, QCheckBox, QDialog, QDialogButtonBo
                                QGroupBox, QHBoxLayout, QLabel, QLineEdit, QListWidget, QMessageBox,
                                QPushButton, QRadioButton, QTabWidget, QVBoxLayout, QWidget)
 
-from seplayer import fileops, gonic
+from seplayer import check, fileops, gonic
 from seplayer import tags as taglib
 from seplayer.util import format_size, stars_text
 
 from .models import format_time
+from . import theme
 from .widgets import CoverView
 
 MAX_RESULTS = 500
@@ -47,9 +48,10 @@ def _failed_text(names):
 class PropertiesDialog(QDialog):
     """tracks: ausgewählte Titel (Mehrfachauswahl möglich)."""
 
-    def __init__(self, parent, tracks, guard, on_saved, on_cover_changed, on_rated=None):
+    def __init__(self, parent, tracks, guard, on_saved, on_cover_changed, on_rated=None, make_cover=None):
         super().__init__(parent)
         self.tracks, self.guard = tracks, guard
+        self.make_cover = make_cover
         self.on_saved, self.on_cover_changed, self.on_rated = on_saved, on_cover_changed, on_rated
         multi = len(tracks) > 1
         self.setWindowTitle(f"Eigenschaften — {len(tracks)} Dateien" if multi
@@ -134,9 +136,13 @@ class PropertiesDialog(QDialog):
         self.cover_info.setAlignment(Qt.AlignCenter)
         self.cover_info.setTextInteractionFlags(Qt.TextSelectableByMouse)
         lay.addWidget(self.cover_info)
+        self.cover_check = QLabel()
+        self.cover_check.setAlignment(Qt.AlignCenter)
+        lay.addWidget(self.cover_check)
         row = QHBoxLayout()
         row.addStretch(1)
-        for text, slot in (("Cover ersetzen …", self._pick_cover), ("Cover entfernen", self._remove_cover)):
+        make = (("Cover.jpg machen …", self._make_cover),) if self.make_cover else ()
+        for text, slot in (*make, ("Cover ersetzen …", self._pick_cover), ("Cover entfernen", self._remove_cover)):
             b = QPushButton(text)
             b.setAutoDefault(False)
             b.clicked.connect(slot)
@@ -151,6 +157,13 @@ class PropertiesDialog(QDialog):
         self.cover.set_cover(data)
         text = self.cover.info or ("Cover nicht lesbar" if data else "Kein Cover")
         self.cover_info.setText(f"Erste Datei: {text}" if len(self.tracks) > 1 else text)
+        problem = check.image_problem(data) if data else "kein Cover in der Datei"
+        self.cover_check.setText(f"Passt nicht: {problem}" if problem else "✓ Größe passt")
+        self.cover_check.setStyleSheet(f"color: {theme.colors['warn' if problem else 'good']}; font-weight: 600")
+
+    def _make_cover(self):
+        if self.make_cover():
+            self._show_cover()
 
     def _change_cover(self, action, what):
         failed = []

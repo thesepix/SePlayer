@@ -629,8 +629,10 @@ class FolderTree(QTreeView):
         if kind == "dir":
             mark, ring, clickable = self.mark_of(index.data(PATH))
             hover = clickable and index == self._hover
-            if mark or hover:
+            if mark or clickable:  # leerer Kreis: hier lässt sich markieren
+                p.setOpacity(1 if mark or hover else 0.4)
                 draw_mark(p, QPointF(row.right() - MARK_W / 2 - 1, cy), mark, 10, ring)
+                p.setOpacity(1)
                 p.setPen(theme.color("fg"))
                 text.setWidth(text.width() - MARK_W + 8)
         loved = kind == "dir" and self.loved(index.data(PATH))

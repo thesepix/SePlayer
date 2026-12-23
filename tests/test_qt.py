@@ -2349,6 +2349,49 @@ class TestCheck(QtCase):
             read.assert_not_called()
         self.assertEqual(len(other.results), 4)
 
+    def test_album_page_and_library_both_show_the_check(self):
+        self.image("cover.jpg", 2000, 2000)
+        self.open("Aaron")
+        self.win.show_album(self.album)
+        self.loaded()
+        self.assertIn("cover", self.checked())
+        badge = self.win.library.album.badge
+        self.assertTrue(badge.isVisible())
+        self.assertIn("2000×2000", badge.toolTip())
+        self.win.library.album.folder.click()
+        self.assertIn("cover", self.checked())
+        self.assertFalse(self.win._album)
+        self.assertTrue(self.win.library.to_album.isVisible())
+        self.win.library.to_album.click()
+        self.loaded()
+        self.assertTrue(self.win._album)
+        self.assertEqual(self.win._folder, self.album)
+        self.checked()
+
+    def test_folder_above_albums_has_no_check(self):
+        self.open("Music", "Album1")
+        self.checked()
+        self.win.show_folder(self.path("Music"), True)
+        self.loaded()
+        self.settle(400)
+        self.assertFalse(self.bar().isVisible())
+        self.assertFalse(self.win.library.to_album.isVisible())
+
+    def test_properties_say_whether_the_cover_fits(self):
+        path = os.path.join(self.album, "01 - Alpha.wav")
+        with open(self.image("big.jpg", 700, 700), "rb") as fh:
+            taglib.write_cover(path, fh.read(), "image/jpeg")
+        self.open("Music", "Album1")
+        self.checked()
+        track = next(t for t in self.win.model.tracks if t["path"] == path)
+        dialog = dialogs.PropertiesDialog(self.win, [track], self.win.player.release_file, lambda t: None,
+                                          self.win._cover_changed, None, lambda: self.win._make_cover(self.album))
+        self.addCleanup(dialog.deleteLater)
+        self.assertIn("700×700", dialog.cover_check.text())
+        with mock.patch.object(covermaker.CoverDialog, "exec", lambda d: (d.make(), d.result())[1]):
+            dialog._make_cover()
+        self.assertEqual(dialog.cover_check.text(), "✓ Größe passt")
+
     def test_no_repair_button_without_anything_to_repair(self):
         from seplayer_qt.checkindex import Result
         bar = checkview.CheckBar()

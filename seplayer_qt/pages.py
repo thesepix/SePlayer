@@ -46,6 +46,11 @@ class AlbumHead(QFrame):
         self.setObjectName("pagehead")
         self._path, self._job = None, None
         self.cover = CoverView(margin=0)
+        self.badge = QPushButton(self.cover)  # sagt gleich am Bild, ob es passt; Klick: Cover machen
+        self.badge.setObjectName("coverbadge")
+        self.badge.setCursor(Qt.PointingHandCursor)
+        self.badge.setFocusPolicy(Qt.NoFocus)
+        self.badge.hide()
         self.name = QLabel()
         self.name.setObjectName("albumtitle")
         self.name.setTextFormat(Qt.PlainText)
@@ -88,9 +93,26 @@ class AlbumHead(QFrame):
     def set_compact(self, compact):
         side = self.SMALL if compact else self.COVER
         self.cover.setFixedSize(side, side)
+        self._place_badge()
+
+    def _place_badge(self):
+        self.badge.adjustSize()
+        self.badge.move(6, self.cover.height() - self.badge.height() - 6)
+
+    def set_cover_state(self, problem):
+        """None: noch nicht geprüft, "": passt, sonst was nicht passt."""
+        self.badge.setVisible(problem is not None)
+        self.badge.setText("Cover passt nicht" if problem else "✓")
+        self.badge.setToolTip(f"{problem}\nKlick: Cover machen" if problem else
+                              "Das Cover passt: Cover.jpg mit 500×500 liegt im Ordner und steckt in jeder Datei")
+        self.badge.setProperty("bad", bool(problem))
+        self.badge.style().unpolish(self.badge)
+        self.badge.style().polish(self.badge)
+        self._place_badge()
 
     def show_album(self, path):
         self._path = path
+        self.set_cover_state(None)
         self.cover.set_cover(None)
         self.load_cover()
 
@@ -164,6 +186,13 @@ class LibraryPage(QWidget):
         self.filter.setMaximumWidth(230)
         hl.addWidget(self.heart)
         hl.addWidget(self.title, 3)
+        self.to_album = QPushButton("Albumseite")
+        self.to_album.setObjectName("homelink")
+        self.to_album.setCursor(Qt.PointingHandCursor)
+        self.to_album.setToolTip("Dieses Album mit großem Cover zeigen")
+        self.to_album.setFocusPolicy(Qt.NoFocus)
+        self.to_album.hide()
+        hl.addWidget(self.to_album)
         hl.addWidget(self.filter, 2)
         right = QWidget()
         rl = QVBoxLayout(right)
