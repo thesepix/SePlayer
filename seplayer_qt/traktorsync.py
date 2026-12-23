@@ -33,6 +33,7 @@ class TraktorSync(QObject):
         self._run = self._plan = None
         self._manual = self._was_open = self._writing = False
         self._due = self._seen = self._before = None  # wann fällig, Stand der NML nach dem letzten Lauf und beim letzten Blick
+        self._hold = 0.0         # nach einem Fehler: vorher kein neuer Versuch, auch wenn sich die NML ändert
         self._told = []          # von diesen Konflikten weiß der Nutzer schon
         self._look = QTimer(self, interval=LOOK_EVERY * 1000)
         self._look.timeout.connect(self._tick)
@@ -53,7 +54,7 @@ class TraktorSync(QObject):
     def configure(self, on, nml):
         self.stop()
         self.on, self.nml, self._seen, self._before, self._told = bool(on and nml), nml, None, None, []
-        self._last = traktor.last_run(nml) if self.on else ""
+        self._last, self._hold = traktor.last_run(nml) if self.on else "", 0.0
         self._set("" if not self.on else f"Zuletzt abgeglichen: {self._last}" if self._last else
                   "Noch nie abgeglichen. Der erste Abgleich zeigt dir zuerst, was er ändern würde.")
         if self.on:
@@ -84,6 +85,11 @@ class TraktorSync(QObject):
     def cancel(self):
         if self.busy:
             self._run.cancelled = True
+            self._due = None
+            try:  # erst die nächste Änderung löst wieder aus
+                self._seen = traktor.signature(self.nml)
+            except OSError:
+                pass
             self._end("Abgleich mit Traktor abgebrochen")
 
     # --- wann ---
@@ -91,7 +97,7 @@ class TraktorSync(QObject):
         if self.busy or not self._last:
             return
         if self.is_running():
-            self._was_open = True
+            self._was_open, self._hold = True, 0.0
             return
         try:
             now = traktor.signature(self.nml)
@@ -99,7 +105,7 @@ class TraktorSync(QObject):
             return
         calm, self._before = now == self._before, now  # Traktor schreibt beim Beenden noch
         due = self._was_open or self._seen not in (None, now) or (self._due is not None and time.monotonic() >= self._due)
-        if due and calm:
+        if due and calm and time.monotonic() >= self._hold:
             self._compare(manual=False)
 
     # --- Ablauf ---
@@ -216,9 +222,9 @@ class TraktorSync(QObject):
             self.note.emit(text, False)
 
     def _failed(self, error):
-        self._due = time.monotonic() + AFTER_ERROR
+        self._due = self._hold = time.monotonic() + AFTER_ERROR
         text = str(error) if isinstance(error, traktor.TraktorError) else f"Abgleich mit Traktor: {error}"
-        self._end(text + (" Neuer Versuch später." if self._last else " Bitte später noch einmal auf „Jetzt abgleichen“ klicken."))
+        self._end(text.rstrip(". ") + "." + (" Neuer Versuch später." if self._last else " Bitte später noch einmal auf „Jetzt abgleichen“ klicken."))
 
     def _end(self, text):
         self._next.stop()

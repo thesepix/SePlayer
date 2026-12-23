@@ -164,6 +164,7 @@ class TestNml(TraktorCase):
         for n in range(15):
             with mock.patch.object(traktor.time, "strftime", return_value=f"collection-2999{n:04}-000000.nml.gz"):
                 traktor.backup(self.nml)
+        traktor.prune()
         left = sorted(glob.glob(os.path.join(self.dir, "cfg", traktor.BACKUP_DIR, "*")))
         self.assertEqual((left[0], len(left)), (first, traktor.BACKUPS + 1))
 

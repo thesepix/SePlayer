@@ -1676,6 +1676,47 @@ class TestTraktor(QtCase):
             self.assertFalse(self.sync.busy)
         self.assertIn("abgebrochen", self.sync.status)
 
+    def looks(self, count=12):
+        for _ in range(count):
+            self.sync._tick()
+            self.done()
+
+    def test_failure_waits_even_if_traktor_changed_its_collection(self):
+        self.begin(153, 153)
+        folder = os.path.join(statelib.config_dir(), traktor.BACKUP_DIR)
+        before = os.listdir(folder) if os.path.isdir(folder) else []
+        self.win._rate_row(0, 5)
+        self.collection(153, 204)
+        replace = os.replace
+
+        def locked(src, dst):
+            if dst == self.nml:
+                raise PermissionError("gesperrt")
+            replace(src, dst)
+        with mock.patch.object(traktor.os, "replace", side_effect=locked), \
+                mock.patch.object(traktor, "plan", wraps=traktor.plan) as plan:
+            self.looks()
+            self.assertEqual(plan.call_count, 1)
+        self.assertEqual(os.listdir(folder) if os.path.isdir(folder) else [], before)
+        self.assertIn("gesperrt. Neuer Versuch später.", self.sync.status)
+        self.sync._hold = 0  # Wartezeit um
+        self.look()
+        self.assertEqual((self.stars(), self.rankings()), ([5, 4], [255, 204]))
+
+    def test_cancelled_run_does_not_start_again(self):
+        self.begin(153, 153)
+        self.collection(153, 204)
+        with mock.patch.object(traktor, "plan", side_effect=lambda nml, cancelled, progress: self.stop_waiting(cancelled)) as plan:
+            self.sync._tick()
+            self.sync._tick()
+            self.assertTrue(self.sync.busy)
+            self.sync.cancel()
+            self.looks()
+            self.assertEqual(plan.call_count, 1)
+        self.collection(255, 204)  # die nächste Änderung löst wieder aus
+        self.look()
+        self.assertEqual(self.stars(), [5, 4])
+
     @staticmethod
     def stop_waiting(cancelled):
         while not cancelled():

@@ -389,9 +389,9 @@ def finish(plan, written, running=is_running):
 def _replace(plan, data, running):
     if running():
         raise TraktorError("Traktor ist offen, seine Sammlung ist unverändert.")
-    backup(plan.nml)
-    fd, tmp = tempfile.mkstemp(prefix=".seplayer-", suffix=".tmp", dir=os.path.dirname(os.path.abspath(plan.nml)))
+    tmp, saved = "", backup(plan.nml)
     try:
+        fd, tmp = tempfile.mkstemp(prefix=".seplayer-", suffix=".tmp", dir=os.path.dirname(os.path.abspath(plan.nml)))
         with os.fdopen(fd, "wb") as fh:
             fh.write(data)
             fh.flush()
@@ -402,9 +402,11 @@ def _replace(plan, data, running):
             raise TraktorError("Die Traktor-Sammlung wurde gerade geändert.")
         os.replace(tmp, plan.nml)
     except BaseException:
-        with contextlib.suppress(OSError):
-            os.remove(tmp)
+        for path in (tmp, saved):  # an der Sammlung ist nichts geändert: diese Sicherung ist überflüssig
+            with contextlib.suppress(OSError):
+                os.remove(path)
         raise
+    prune()
 
 
 def backup(nml):
@@ -412,10 +414,20 @@ def backup(nml):
     folder = os.path.join(statelib.config_dir(), BACKUP_DIR)
     os.makedirs(folder, exist_ok=True)
     target = os.path.join(folder, time.strftime("collection-%Y%m%d-%H%M%S.nml.gz"))
-    with open(nml, "rb") as src, gzip.open(target + ".tmp", "wb", compresslevel=3) as dst:
-        shutil.copyfileobj(src, dst, 1 << 20)
-    os.replace(target + ".tmp", target)
+    try:
+        with open(nml, "rb") as src, gzip.open(target + ".tmp", "wb", compresslevel=3) as dst:
+            shutil.copyfileobj(src, dst, 1 << 20)
+        os.replace(target + ".tmp", target)
+    except BaseException:  # etwa Platte voll: keine halbe Sicherung liegen lassen
+        with contextlib.suppress(OSError):
+            os.remove(target + ".tmp")
+        raise
+    return target
+
+
+def prune():
+    """Erst nach geglücktem Schreiben: Fehlversuche sollen keine Sicherung verdrängen."""
+    folder = os.path.join(statelib.config_dir(), BACKUP_DIR)
     for old in sorted(glob.glob(os.path.join(glob.escape(folder), "collection-*.nml.gz")))[1:-BACKUPS]:
         with contextlib.suppress(OSError):
             os.remove(old)
-    return target
