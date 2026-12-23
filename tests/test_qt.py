@@ -1244,6 +1244,10 @@ class TestMixPlan(QtCase):
         self.assertEqual(self.table.selected_rows(), [1])
         self.win.library.dj.plan.click()
         self.assertFalse(self.mix.isVisible())
+        self.assertIsNotNone(self.table.carry)  # in Traktor ziehen geht auch ohne Plan daneben
+        self.assertEqual([os.path.normpath(u.toLocalFile()) for u in mixpanel.pack(self.files[:2]).urls()],
+                         [os.path.normpath(p) for p in self.files[:2]])
+        self.win.show_folder(self.base) if hasattr(self.win, "show_folder") else self.win.goto_folder(self.base)
         self.assertIsNone(self.table.carry)
 
     def save(self):

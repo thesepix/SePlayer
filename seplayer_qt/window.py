@@ -1111,13 +1111,16 @@ class MainWindow(QMainWindow):
             self.collect.hide()
         self._update_mix()
 
+    def _planning(self):
+        return bool(self._dj) and not self.state.get("mix_hidden")
+
     def _update_mix(self):
         """Sichtbar neben der DJ-Liste; dort heißt das Plus dann „in den Plan“."""
-        on = bool(self._dj) and not self.state.get("mix_hidden")
+        on = self._planning()
         self.library.dj.plan.setChecked(on)
         if on == self.mix.isHidden():
             self.library.show_plan(on)
-        self.table.carry = (lambda: start_drag(self.table, self.selected_tracks())) if on else None
+        self.table.carry = (lambda: start_drag(self.table, self.selected_tracks())) if self._dj else None
         if on:
             self.collect.hide()
             if self.plans.plans == [mixplan.Plan()]:  # noch nie benutzt
@@ -1723,7 +1726,7 @@ class MainWindow(QMainWindow):
         self.top.collect_btn.setVisible(self.link.sync is not None and self._mini_restore is None)
         self.top.collect_btn.set_icon("playlist_add", active=on)
         self.collect.pick.setText((target.name.replace("&", "&&") if target else "Playlist wählen") + "   ")
-        if self.table.carry:
+        if self._planning():
             planned = {os.path.normcase(p) for p in self.plans.current.paths}
             self.table.set_collected(lambda row: os.path.normcase(self._track_at(row)["path"]) in planned)
         else:
@@ -1768,7 +1771,7 @@ class MainWindow(QMainWindow):
     def _collect_row(self, row):
         rows = self.table.selected_rows()
         rows = rows if row in rows else [row]
-        if self.table.carry:
+        if self._planning():
             tracks = [self._track_at(r) for r in rows]
             if self._track_at(row)["path"] in self.plans.current:
                 self.mix.remove([t["path"] for t in tracks])
@@ -2877,6 +2880,8 @@ class MainWindow(QMainWindow):
             text += f"  ·  {len(selected)} ausgewählt"
             if len(selected) > 1:
                 text += f" ({format_time(sum(t.get('duration') or 0 for t in selected))})"
+        elif self._dj:
+            text += "  ·  Strg+A markiert alle, dann mit der Maus nach Traktor ziehen"
         self.foot.setText(text)
 
     def message(self, text, ms=4000):

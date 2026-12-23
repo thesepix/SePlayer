@@ -2,7 +2,7 @@
 import json
 import os
 
-from PySide6.QtCore import QMimeData, QPoint, QRect, QSize, Qt, Signal
+from PySide6.QtCore import QMimeData, QPoint, QRect, QSize, Qt, QUrl, Signal
 from PySide6.QtGui import QDrag, QFont, QPainter, QPixmap
 from PySide6.QtWidgets import (QAbstractItemView, QFrame, QHBoxLayout, QLabel, QLineEdit, QListWidget, QListWidgetItem,
                                QMenu, QPushButton, QStyle, QStyledItemDelegate, QVBoxLayout)
@@ -47,6 +47,7 @@ def start_drag(source, tracks):
 def pack(paths):
     mime = QMimeData()
     mime.setData(MIME, json.dumps(paths).encode("utf-8"))
+    mime.setUrls([QUrl.fromLocalFile(p) for p in paths])  # damit nimmt auch Traktor die Titel an
     return mime
 
 

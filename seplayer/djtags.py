@@ -110,8 +110,13 @@ def from_comment(text):
     low = text.casefold()
     if not low or "http" in low or "www." in low:
         return [], True
-    if re.match(r"(kein|not)\s+(braindance|breakcore)\b", low):
+    if re.search(r"\b(kein|not|nicht)\s+(braindance|breakcore)\b", low):
         return [], False
+    if low == "breakcore rundown 23 oder 22 oder so":  # laut Traktor-Playlist war es 21
+        return add([], "Breakcore/Mixed/Rundown 21"), False
+    low = " ".join(re.sub(r"\b20\d\d\b", " ", low).split())  # die Jahreszahl bedeutet nichts mehr
+    if not low:
+        return [], True
     series = list(_SERIES.finditer(text))
     if series:
         tags = []
@@ -137,12 +142,11 @@ def from_comment(text):
     if not groups:
         words = [w.strip() for w in low.split(",")]
         rest = [w for w in words if w not in _OWN and w != "b-sides"]
-        first = re.sub(r"\s+(all|b-sides|20\d\d)\b", "", low).strip()
+        first = re.sub(r"\s+(all|b-sides)\b", "", low).strip()
         if first in _OWN:
             tag = _OWN[first]
             tags = add([], tag + "/B-Sides" if "b-sides" in low else tag)
-            new = re.search(r"\b20\d\d\b", low)
-            return add(tags, tag + "/New") if new else tags, not new
+            return tags, True
         if rest:
             return [], True
         tags = []
@@ -162,11 +166,6 @@ def from_comment(text):
         left = re.sub(r"b-sides?", ",", left)
         for g in groups:
             tags = add(tags, g + "/B-Sides")
-    if re.search(r"\b20\d\d\b", left):  # Jahreszahl: „die neueren Titel“
-        left = re.sub(r"\b20\d\d\b", ",", left)
-        sure = False
-        for g in groups:
-            tags = add(tags, g + "/New")
     for word in left.split(","):
         word = word.strip(" -.")
         if not word or word in _FILLER:

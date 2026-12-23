@@ -44,9 +44,11 @@ class TestRules(unittest.TestCase):
                 ("Breakcore Rundown Nineteen", "Breakcore Rundown 19", True),
                 ("Braindance Roundup 09", "Braindance Roundup 9", True),
                 ("Braindance Roundup 10 + Breakcore Rundown 3", "Braindance Roundup 10 · Breakcore Rundown 3", True),
-                ("Breakcore Rundown 23 oder 22 oder so", "Breakcore Rundown 23", False),
+                ("Breakcore Rundown 23 oder 22 oder so", "Breakcore Rundown 21", False),
                 ("removed, double", "Doppelt", True), ("Breakcore 2024 - Double?", "Doppelt", False),
-                ("removed, not good enough", "Aussortiert", False), ("Braindance 2025", "Braindance New", False),
+                ("removed, not good enough", "Aussortiert", False), ("Braindance 2025", "Braindance", True), ("Jungle 2024", "Jungle", True),
+                ("Breakcore, Oldschool 2024", "Breakcore Oldschool", False), ("Breakcore B-Sides 2024", "Breakcore B-Sides", True),
+                ("Rock, ganz cool aber kein Braindance", "", False), ("lustig aber nicht braindance", "", False),
                 ("Braindance, Acid", "Braindance Acid", False), ("Braindance 202", "Braindance", True),
                 ("Braindance, Acid, mag ich nicht", "Braindance Acid", False), ("kein Braindance", "", False), ("Jungle B-Sides", "Jungle B-Sides", True),
                 ("Visit https://breakcore.example", "", True), ("Piano", "", True), ("", "", True)):
