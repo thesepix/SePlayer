@@ -83,6 +83,7 @@ object Lib {
     val ops = mutableStateListOf<Op>()
     val listens = mutableStateListOf<Listen>()
     val genres = mutableStateMapOf<String, OwnGenre>()
+    var ownGenres by mutableStateOf<List<String>>(emptyList())     // selbst eingetippt: „Footwork“, „Techno, Schranz“
     var recentGenres by mutableStateOf<List<String>>(emptyList())
     var bare by mutableStateOf<List<Album>>(emptyList())  // Alben der Sammlung ohne Genre
     var bareAt by mutableStateOf(0L)
@@ -111,6 +112,7 @@ object Lib {
             autoOffline = j.optBoolean("autoOffline", true)
             limitGb = j.optInt("limitGb", 5)
             recentGenres = strings(j, "genres")
+            ownGenres = strings(j, "ownGenres")
         }
         readObject("library")?.let { j ->
             j.objects("albums").map(Album::of).forEach { albums[it.id] = it }
@@ -194,6 +196,7 @@ object Lib {
 
     fun saveSettings() {
         val j = JSONObject().put("autoOffline", autoOffline).put("limitGb", limitGb).put("genres", JSONArray(recentGenres))
+            .put("ownGenres", JSONArray(ownGenres))
         login?.let { j.put("server", it.server).put("user", it.user).put("salt", it.salt).put("token", it.token) }
         newFolder?.let { j.put("newId", it.id).put("newName", it.name) }
         write("settings", j)
@@ -454,6 +457,22 @@ object Lib {
         saveWaiting()
         saveLibrary()
         scope.launch { flush() }
+    }
+
+    /** Damit ein selbst eingetipptes Genre beim nächsten Mal als Knopf dasteht. */
+    fun keepGenre(text: String) {
+        val parts = Genres.split(text)
+        val new = listOfNotNull(parts.firstOrNull()?.takeIf { it !in Genres.main },
+            parts.getOrNull(1)?.takeIf { it !in Genres.main[parts[0]].orEmpty() }?.let { "${parts[0]}, $it" })
+        ownGenres = (ownGenres + new).distinct()
+        saveSettings()
+    }
+
+    /** Nur der Knopf verschwindet, die Titel behalten ihr Genre. */
+    fun dropGenre(text: String) {
+        ownGenres = ownGenres.filter { it != text && !it.startsWith("$text,") }
+        recentGenres = recentGenres.filter { it != text && !it.startsWith("$text,") }
+        saveSettings()
     }
 
     fun noGenre(album: Album) = album.songs.count { Genres.split(genreOf(it)).isEmpty() }

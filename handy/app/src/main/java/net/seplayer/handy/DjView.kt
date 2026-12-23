@@ -2,6 +2,7 @@ package net.seplayer.handy
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.foundation.horizontalScroll
@@ -51,8 +52,9 @@ private const val SWITCH_ON = "Die DJ-Tags kommen vom PC: dort im SePlayer die D
     "die Tags auswählen. Danach stehen sie hier."
 
 @Composable
-fun Chip(text: String, on: Boolean, onClick: () -> Unit) =
-    Box(Modifier.clip(CircleShape).background(if (on) C.accent else C.bar).clickable(role = Role.Button, onClick = onClick)
+fun Chip(text: String, on: Boolean, onHold: (() -> Unit)? = null, onClick: () -> Unit) =
+    Box(Modifier.clip(CircleShape).background(if (on) C.accent else C.bar)
+        .combinedClickable(role = Role.Button, onLongClick = onHold, onClick = onClick)
         .semantics { selected = on }.heightIn(min = 40.dp).padding(16.dp, 0.dp), Alignment.Center) {
         Line(text, 15.sp, if (on) C.on else C.fg)
     }
