@@ -11,14 +11,14 @@ from seplayer.util import resource_path
 DARK = {
     "bg": "#1b1c1e", "side": "#232427", "bar": "#26282b", "line": "#34363a", "fg": "#e6e7e9",
     "dim": "#9a9da3", "off": "#4b4e54", "hover": "#2d3034", "sel": "#2c4f73", "sel_idle": "#3a3d42",
-    "sel_dim": "#b9c9d9", "sel_off": "#86a9cb", "idle_off": "#6c7077", "acc": "#5aa2e0", "acc_sel": "#9fd0ff",
+    "sel_dim": "#b9c9d9", "sel_off": "#4b719a", "idle_off": "#575b62", "acc": "#5aa2e0", "acc_sel": "#9fd0ff",
     "star": "#ffb400", "star_hover": "#ffd25e", "field": "#17181a", "heart": "#ff5c7a",
     "good": "#3fbf6b", "bad": "#ff5a4f", "warn": "#f0a35a",
 }
 LIGHT = {
     "bg": "#ffffff", "side": "#f3f4f5", "bar": "#eceef0", "line": "#d8dadd", "fg": "#1c1d1f",
     "dim": "#666a70", "off": "#c9ccd1", "hover": "#eef1f4", "sel": "#cfe2f5", "sel_idle": "#e1e4e8",
-    "sel_dim": "#4d5a68", "sel_off": "#a3bcd4", "idle_off": "#b3b8bf", "acc": "#1f6fb5", "acc_sel": "#145a98",
+    "sel_dim": "#4d5a68", "sel_off": "#b0c8df", "idle_off": "#b3b8bf", "acc": "#1f6fb5", "acc_sel": "#145a98",
     "star": "#e89b00", "star_hover": "#f7b733", "field": "#ffffff", "heart": "#e0294f",
     "good": "#1f9d4d", "bad": "#d8332a", "warn": "#b45a00",
 }

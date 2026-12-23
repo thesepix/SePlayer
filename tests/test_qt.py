@@ -1038,8 +1038,38 @@ class TestDj(QtCase):
         self.assertEqual(idx.data(), "Braindance New")
         self.assertIsNone(self.playing())
 
+    def test_playbar_button_prefers_marked_tracks(self):
+        def click(text):
+            m = QApplication.activePopupWidget()
+            a = next(a for a in m.actions() if a.text().startswith(text))
+            QTest.mouseClick(m, Qt.LeftButton, pos=m.actionGeometry(a).center())
+            self.settle(80)
+            return QApplication.activePopupWidget()
+        paths = [self.path("Aaron", n) for n in ("01 - Alpha.wav", "02 - Beta.wav")]
+        self.open("Aaron")
+        self.table.selectAll()
+        self.assertTrue(self.win.btn_dj.isEnabled())  # auch ohne laufenden Titel
+        self.win.play_row(0)
+        self.wait(self.win.player.is_playing)
+        self.table.selectAll()
+        QTest.mouseClick(self.win.btn_dj, Qt.LeftButton)
+        self.assertIn("2 markierte Titel", QApplication.activePopupWidget().actions()[0].text())
+        click("Breakcore")
+        self.assertEqual([taglib.read_dj(p)[0] for p in paths], ["Breakcore"] * 2)
+        m = click("Stattdessen für „")
+        self.assertIn("DJ-Tags für „", m.actions()[0].text())
+        click("Breakcore").close()
+        self.assertEqual([taglib.read_dj(p)[0] for p in paths], ["", "Breakcore"])
+        self.table.select_only(1)  # eine einzelne Zeile ist oft nur stehen geblieben: der laufende Titel gilt
+        QTest.mouseClick(self.win.btn_dj, Qt.LeftButton)
+        m = QApplication.activePopupWidget()
+        self.assertNotIn("Beta", m.actions()[0].text())
+        self.assertIn("Beta", m.actions()[1].text())
+        m.close()
+
     def test_playbar_button_and_page(self):
         self.open("Aaron")
+        self.table.clearSelection()
         self.assertFalse(self.win.btn_dj.isEnabled())
         self.win.play_row(0)
         self.wait(self.win.btn_dj.isEnabled)

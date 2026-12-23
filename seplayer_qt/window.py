@@ -14,7 +14,7 @@ from PySide6.QtCore import QByteArray, QEvent, QPersistentModelIndex, QPoint, Qt
 from PySide6.QtGui import QAction, QActionGroup, QIcon, QKeySequence, QShortcut
 from PySide6.QtWidgets import (QApplication, QFileDialog, QFrame, QHBoxLayout, QInputDialog, QLabel, QLineEdit,
                                QMainWindow, QMenu, QMessageBox, QPushButton, QSplitter, QStackedWidget,
-                               QSystemTrayIcon, QVBoxLayout, QWidget)
+                               QSystemTrayIcon, QVBoxLayout, QWidget, QWidgetAction)
 
 from seplayer import djlists, djtags, gonic, marks, mixplan
 from seplayer import state as statelib
@@ -1147,6 +1147,8 @@ class MainWindow(QMainWindow):
         self.model.blockSignals(False)
         for t in tracks:
             self.model.refresh_track(t)
+        if tracks and not failed:
+            self.message("DJ-Tags gesetzt: " + (f"{len(tracks)} Titel" if len(tracks) > 1 else f"„{tracks[0]['title']}“"))
         if failed:
             QMessageBox.warning(self, "DJ-Tags", "Konnte nicht geschrieben werden bei:\n" + "\n".join(failed[:10])
                                 + f"\n\n{taglib.last_error or ''}")
@@ -1200,20 +1202,39 @@ class MainWindow(QMainWindow):
         if tag:
             self._change_dj(tracks, lambda tags: djtags.add(tags, tag))
 
-    def _show_dj_menu(self):
+    def _show_dj_menu(self, _checked=False, tracks=None):
+        """Mehrere markierte Titel gehen vor, sonst gilt der laufende. Oben steht, wen es trifft, darunter der andere."""
         self._update_dj_button()  # der Klick selbst schaltet nichts um
-        track = self.player.current
-        if track:
-            m = self._dj_menu([track])
+        marked, playing = self.selected_tracks(), [self.player.current] if self.player.current else []
+        tracks = tracks or (marked if len(marked) > 1 or not playing else playing)
+        if tracks:
+            def name(which):
+                text = f"{len(which)} markierte Titel" if len(which) > 1 else f"„{which[0]['title']}“"
+                return self.fontMetrics().elidedText(text, Qt.ElideRight, 260).replace("&", "&&")
+            m = self._dj_menu(tracks)
+            first = m.actions()[0]
+            head = QWidgetAction(m)  # ein ausgegrauter Eintrag wäre kaum zu lesen
+            head.setText("DJ-Tags für " + name(tracks))
+            label = QLabel(head.text().replace("&&", "&"))
+            label.setTextFormat(Qt.PlainText)
+            label.setStyleSheet(f"font-weight: 600; padding: 7px 14px; color: {theme.colors['acc']}; background: transparent")
+            head.setDefaultWidget(label)
+            m.insertAction(first, head)
+            other = playing if tracks is marked else marked
+            if other and [t["path"] for t in other] != [t["path"] for t in tracks]:
+                turn = QAction("Stattdessen für " + name(other), m)
+                turn.triggered.connect(lambda: QTimer.singleShot(0, lambda: self._show_dj_menu(tracks=other)))
+                m.insertAction(first, turn)
+            m.insertSeparator(first)
             top, size = self.btn_dj.mapToGlobal(self.btn_dj.rect().topRight()), m.sizeHint()
             m.popup(QPoint(top.x() - size.width(), top.y() - size.height() - 4))
 
     def _update_dj_button(self):
         track = self.player.current
         text = djtags.short(djtags.of(track)) if track else ""
-        self.btn_dj.setEnabled(track is not None)
+        self.btn_dj.setEnabled(track is not None or bool(self.selected_tracks()))
         self.btn_dj.setChecked(bool(text))
-        self.btn_dj.setToolTip(f"DJ-Tags: {text}" if text else "DJ-Tags setzen")
+        self.btn_dj.setToolTip(f"DJ-Tags: {text}" if text else "DJ-Tags setzen: für die markierten Titel, sonst für den laufenden")
 
     def _load(self, paths, recursive, then, playlist=None, album=False, dj=None):
         """Ordner laden oder, mit `playlist`, deren Dateien in ihrer Reihenfolge."""
@@ -2322,6 +2343,7 @@ class MainWindow(QMainWindow):
     # ---------- Anzeige ----------
     def _on_selection(self, *_):
         self._update_foot()
+        self._update_dj_button()
 
     def _update_view(self):
         """Pfadzeile, Hinweis in der leeren Liste und Fußzeile."""
