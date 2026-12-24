@@ -18,6 +18,7 @@ class FakeMusicBrainz:
         self.discogs = []     # (ID, Name, [Einträge wie in der Antwort von Discogs])
         self.details = {}     # {ID der Ausgabe: Antwort}
         self.token = "abc"
+        self.pressings = {}   # {Gruppe: [Ausgaben wie in der Antwort]}
         self.discogs_calls = []
 
     def start(self, case):
@@ -38,7 +39,12 @@ class FakeMusicBrainz:
         if self.busy:
             self.busy -= 1
             raise urllib.error.HTTPError(request.full_url, 503, "busy", {}, None)
-        if url.path.endswith("/release"):
+        if url.path.endswith("/release") and "query" in params:
+            name = params["query"].split('"')[1].casefold()
+            data = {"releases": [{**r, "score": 100} for rs in self.pressings.values() for r in rs if name == r["title"].casefold()]}
+        elif url.path.endswith("/release") and params["release-group"] in self.pressings:
+            data = {"releases": self.pressings[params["release-group"]]}
+        elif url.path.endswith("/release"):
             data = {"releases": [{"date": day, "media": [{"tracks": [{"title": t} for t in disc]} for disc in discs]}
                                  for day, discs in self.editions.get(params["release-group"], ())]}
         elif url.path.endswith("release-group"):
@@ -58,6 +64,8 @@ class FakeMusicBrainz:
             raise fail(401)
         if path == "/oauth/identity":
             data = {"id": 1, "username": "hoerer"}
+        elif path == "/database/search" and params["type"] == "release":
+            data = {"results": [{"id": i} for i, d in self.details.items() if d.get("title") == params["release_title"]]}
         elif path == "/database/search":
             data = {"results": [{"id": i, "title": n, "type": "artist"} for i, n, _r in self.discogs]}
         elif path.startswith("/artists/"):
@@ -69,6 +77,16 @@ class FakeMusicBrainz:
             if data is None:
                 raise fail(404)
         return io.BytesIO(json.dumps(data).encode())
+
+
+def pressing(i, group, title, artist, tracks, day="", label="", catalog="", country="GB", first="", status="Official"):
+    """Ausgabe bei MusicBrainz; `tracks`: [(Titel, Sekunden)]."""
+    credit = [{"name": artist, "joinphrase": ""}]
+    return {"id": i, "title": title, "date": day, "country": country, "status": status, "artist-credit": credit,
+            "release-group": {"id": group, "first-release-date": first or day},
+            "label-info": [{"catalog-number": catalog, "label": {"name": label}}] if label else [],
+            "media": [{"format": "CD", "tracks": [{"position": n, "title": t, "length": s * 1000, "artist-credit": credit,
+                                                   "recording": {"id": f"rec-{t}"}} for n, (t, s) in enumerate(tracks, 1)]}]}
 
 
 def single(i, title, form, year=2005, role="Main"):

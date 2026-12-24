@@ -174,13 +174,13 @@ def split(artist, releases):
 
 class Service:
     """Geduldige Abfrage einer Datenbank."""
-    NAME, headers = "", {}
+    NAME, headers, waits = "", {}, None   # waits: eigene Pausen statt WAITS, wenn jemand vor dem Fenster wartet
 
     def __init__(self, stopped=lambda: False, sleep=time.sleep):
         self.stopped, self._sleep, self._last = stopped, sleep, 0.0
 
     def _fetch(self, url):
-        for wait in (*WAITS, None):
+        for wait in (*(WAITS if self.waits is None else self.waits), None):
             rest = PAUSE - (time.monotonic() - self._last)
             if rest > 0:
                 self._sleep(rest)

@@ -35,7 +35,7 @@ except ImportError:
     HAVE_QT = False
 
 from fake_gonic import PASSWORD, USER, FakeGonic
-from fake_musicbrainz import FakeMusicBrainz, details, master, single
+from fake_musicbrainz import FakeMusicBrainz, details, master, pressing, single
 from test_loudness import tone
 from test_traktor import make_nml
 
@@ -812,6 +812,38 @@ class TestWindow(QtCase):
         self.open(volume="laut", favorites=5, geometry=7, header="!", split_main=None, layout=window.LAYOUT,
                   last_folder=3, last_track=[], loop_mode="x", last_position="?")
         self.assertTrue(self.win.isVisible())
+
+    def test_compare_online_writes_what_is_ticked(self):
+        fake = FakeMusicBrainz().start(self)
+        fake.pressings["g"] = [pressing("r1", "g", "Album1", "The Band", [("Alpha", 30), ("Beta", 30)], "2001-05-04", "Warp", "W1")]
+        files = [self.path("Music", "Album1", n) for n in ("01 - Alpha.wav", "02 - Beta.wav")]
+        for f in files:
+            taglib.write_metadata(f, {"album": "Album1", "year": "2001"})
+        self.open("Music", "Album1")
+        seen = []
+
+        def run(dialog):
+            self.wait(lambda: dialog.found or "…" not in dialog.status.text(), msg="auf die Antwort")
+            seen.append([dialog.tree.topLevelItem(n).text(0) for n in range(dialog.tree.topLevelItemCount())])
+            seen.append(dialog.ok.text())
+            return 1
+        with mock.patch.object(window.OnlineDialog, "exec", run):
+            QTest.mouseClick(self.win.library.album.online, Qt.LeftButton)
+        self.assertEqual(seen, [["Fehlt bei dir", "Steht bei dir anders – nur anhaken, was wirklich falsch ist"],
+                                "Angehakte in 2 Dateien schreiben"])
+        meta = taglib.read_metadata(files[1])
+        self.assertEqual([meta[k] for k in ("label", "catalog", "date", "mb_track", "artist")], ["Warp", "W1", "2001-05-04", "rec-Beta", "Band"])
+        self.assertEqual(self.win.model.tracks[0]["label"], "Warp")
+
+    def test_tempo_and_key_columns(self):
+        self.open("Aaron")
+        track, model = self.win.model.tracks[0], self.win.model
+        track.update(bpm="174.000000", key="1d")
+        cell = lambda cid, role=Qt.DisplayRole: model.data(model.index(0, COLUMN_IDS.index(cid)), role)
+        self.assertEqual((cell("bpm"), cell("key"), cell("key", Qt.ToolTipRole)), ("174", "1d", "C-Dur"))
+        track.update(bpm="86.52", key="4m")
+        self.assertEqual((cell("bpm"), cell("key", Qt.ToolTipRole)), ("86,5", "fis-Moll"))
+        self.assertTrue(self.table.isColumnHidden(COLUMN_IDS.index("bpm")))
 
     def test_seek_bar_is_easy_to_hit(self):
         self.open("Aaron")

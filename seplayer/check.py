@@ -232,6 +232,20 @@ def is_advert(comment):
     return bool(_ADVERT.search(comment or ""))
 
 
+def lost_letters(path, f):
+    """{Feld: richtiger Text}, wenn im Tag Umlaute durch Leerzeichen oder „?“ ersetzt sind und der Dateiname sie noch hat."""
+    name, out = unicodedata.normalize("NFC", os.path.basename(path)), {}
+    for key in ("artist", "title"):
+        text = f[key].strip()
+        if not text or text in name:
+            continue
+        m = re.search("".join(f"(?:{re.escape(c)}|[^\\x00-\\x7f])" if c in " ?_\ufffd" else re.escape(c) for c in text), name)
+        better = "".join(n if n != c and ord(n) > 127 and n.isalpha() else c for c, n in zip(text, m[0])) if m else text
+        if better != text:
+            out[key] = better
+    return out
+
+
 def _album(folder, files, covers):
     """Was nur ein Album braucht: Cover, Nummern und Dateinamen."""
     out = []
@@ -248,7 +262,7 @@ def _album(folder, files, covers):
     if other and not problems:
         out.append(Finding("cover", _several(len(other), "1 Datei mit anderem Cover", "{} Dateien mit anderem Cover"), other))
     out += _numbers(files)
-    wrong = [p for p, f in files.items() if not name_fits(p, f)]
+    wrong = [p for p, f in files.items() if not name_fits(p, {**f, **lost_letters(p, f)})]
     if wrong:
         out.append(Finding("name", _several(len(wrong), "1 Dateiname passt nicht", "{} Dateinamen passen nicht"), wrong))
     return out
@@ -263,6 +277,9 @@ def findings(folder, files, others, covers, confirmed="", loose=False):
         return out
     if not loose:
         out += _album(folder, files, covers)
+    broken = [p for p, f in files.items() if lost_letters(p, f)]
+    if broken:
+        out.append(Finding("tags", _several(len(broken), "1 Umlaut im Tag kaputt", "{} Umlaute in Tags kaputt"), broken, "letters"))
     out += _tags(folder, files, loose)
     advert = [p for p, f in files.items() if is_advert(f["comment"])]
     if advert:

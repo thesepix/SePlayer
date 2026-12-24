@@ -15,11 +15,11 @@ from urllib.parse import quote_plus
 
 from PySide6.QtCore import QByteArray, QEvent, QPersistentModelIndex, QPoint, Qt, QThreadPool, QTimer, QUrl
 from PySide6.QtGui import QAction, QActionGroup, QDesktopServices, QIcon, QKeySequence, QShortcut
-from PySide6.QtWidgets import (QApplication, QFileDialog, QFrame, QHBoxLayout, QInputDialog, QLabel, QLineEdit,
+from PySide6.QtWidgets import (QApplication, QFileDialog, QHBoxLayout, QInputDialog, QLabel, QLineEdit,
                                QMainWindow, QMenu, QMessageBox, QPushButton, QSplitter, QStackedWidget,
                                QSystemTrayIcon, QVBoxLayout, QWidget, QWidgetAction)
 
-from seplayer import discogs, djlists, djtags, genres, gonic, inbox, marks, missing, mixplan, plays, rounds, smart, traktor
+from seplayer import check, discogs, djlists, djtags, genres, gonic, inbox, marks, missing, mixplan, plays, rounds, smart, traktor
 from seplayer import state as statelib
 from seplayer import tags as taglib
 from seplayer.util import title_from_filename
@@ -38,13 +38,14 @@ from .roundview import ROW, RoundPage, RoundSync
 from .gonic_link import GonicLink
 from .missingview import Finder, MissingPage
 from .numbers import Padder, short_numbers
+from .onlineview import OnlineDialog
 from .mixpanel import MixPanel, start_drag
 from .factsview import FactsPage
 from .home import RECENT_MAX, HomePage, NavBar, album_of, finished, remember_folder
 from .library import KIND, LIST_ID, PATH, FolderTree, PlaylistList, display_name, has_subfolders, same_path, subfolders
 from .models import (COLUMN_IDS, COLUMNS, GENRE_COL, TrackModel, TrackView, album_order, format_time, load_async,
                      scan_folder)
-from .pages import ArtistPage, LibraryPage, SavedPage, SearchPage, folder_tile
+from .pages import ArtistPage, LibraryPage, SavedPage, SearchPage, folder_tile, split_name
 from .player import Player
 from .smartview import RuleDialog, SmartPage
 from .stars import StarBar
@@ -492,6 +493,7 @@ class MainWindow(QMainWindow):
         head.artist.clicked.connect(self._open_album_artist)
         head.folder.clicked.connect(self._show_library)
         head.badge.clicked.connect(lambda: self._make_cover())
+        head.online.clicked.connect(self._compare_online)
         head.again.clicked.connect(lambda: self._again_entry(self._head)[1]())
         self.artist.folder.clicked.connect(lambda: self.goto_folder(self.artist.path))
         self.now.clicked.connect(self.show_playing)
@@ -854,6 +856,9 @@ class MainWindow(QMainWindow):
         if finding.fix == "pad":
             self._pad(finding.paths)
             return
+        if finding.fix == "letters":
+            self._mend_letters(finding.paths)
+            return
         kind, result = finding.kind, self.library.check.result
         old_tags = any(not result.files[p]["djtags"] and djtags.effective("", result.files[p]["old_comment"])
                        for p in finding.paths if p in result.files)
@@ -968,6 +973,15 @@ class MainWindow(QMainWindow):
                              [f"{n}  ←  {os.path.basename(p)}" for p, n in plan.items()]):
             done = sum(self.model.write_fields(self._track_of(p), {"track": f"{n:02d}"}) for p, n in plan.items())
             self.message(f"{done} Titelnummern geschrieben")
+
+    def _mend_letters(self, paths):
+        """Verlorene Umlaute in den Tags aus dem Dateinamen holen."""
+        files = self.library.check.result.files
+        plan = {p: check.lost_letters(p, files[p]) for p in paths if p in files}
+        lines = [f"{files[p][key]}  →  {text}" for p, fields in plan.items() for key, text in fields.items()]
+        if self._ask_changes("Umlaute", "Im Tag fehlt ein Umlaut, im Dateinamen steht er noch. So in den Tag schreiben?", lines):
+            done = sum(self.model.write_fields(self._track_of(p), fields) for p, fields in plan.items())
+            self.message("1 Titel berichtigt" if done == 1 else f"{done} Titel berichtigt")
 
     def _names_from_tags(self):
         result = self.library.check.result
@@ -1672,6 +1686,37 @@ class MainWindow(QMainWindow):
         if self.player.current:
             self.now_stars.set_rating(self.model.shown_rating(self.player.current))
         self._update_again()
+
+    def _compare_online(self):
+        paths = scan_folder(self._head, True) if self._head else []
+        if not paths:
+            return
+        dialog = OnlineDialog(self, split_name(os.path.basename(self._head))[0], paths, self.finder.token)
+        if dialog.exec():
+            self._write_online(dialog.chosen())
+
+    def _write_online(self, plan):
+        failed = []
+        QApplication.setOverrideCursor(Qt.WaitCursor)
+        try:
+            for path, fields in plan.items():
+                with self.player.release_file(path):
+                    if not taglib.write_metadata(path, fields):
+                        failed.append(os.path.basename(path))
+                        continue
+                self.watch.note(path)
+                new = taglib.read_metadata(path)
+                for track in {id(t): t for t in (*self.model.tracks, self.player.current) if t and t["path"] == path}.values():
+                    track.update(new)
+                    self.model.refresh_track(track)
+        finally:
+            QApplication.restoreOverrideCursor()
+        self._check_timer.start()
+        if failed:
+            QMessageBox.warning(self, "Online vergleichen", f"Bei {len(failed)} Dateien ging es nicht:\n" + "\n".join(failed[:10])
+                                + f"\n\n{taglib.last_error or ''}")
+        else:
+            self.message(f"Angaben in {len(plan)} Datei{'en' if len(plan) != 1 else ''} geschrieben")
 
     def _update_again(self):
         if self._head:
@@ -3495,6 +3540,8 @@ class MainWindow(QMainWindow):
             self.main.setSizes([190, 990])
         self.library.restore(s.get("tree_width"), s.get("mix_width"))
         if fits and self.table.horizontalHeader().restoreState(_unb64(s.get("header"))):
+            for i in range(int(_number(s.get("column_count"), 16)), len(COLUMNS)):
+                self.table.setColumnHidden(i, True)  # Spalten, die es beim Speichern noch nicht gab
             self.table.take_widths()
         self.left.setVisible(not (fits and s.get("side_hidden")))
         self.top.theme_btn.set_icon("moon" if self.dark else "sun")
@@ -3534,6 +3581,7 @@ class MainWindow(QMainWindow):
         if self._mini_restore is None:  # im Mini-Player gilt weiter die Größe des großen Fensters
             self.state.update(geometry=_b64(self.saveGeometry()), split_side=_b64(self.main.saveState()),
                               tree_width=self.library.wanted, mix_width=self.library.plan_width, side_hidden=self.left.isHidden(), layout=LAYOUT)
+        self.state["column_count"] = len(COLUMNS)
         header, compact = self.table.horizontalHeader(), self.table.compact
         self.table.set_compact(False)  # gemerkt werden die Spalten, wie der Nutzer sie eingestellt hat
         if self._folder_sort:  # Playlist offen: die Sortierung der Ordner merken

@@ -35,6 +35,9 @@ Eigener Zustand in `state_qt.json`. Beim ersten Start werden Favoriten, Ordner u
 - Entf löscht Kommentar, DJ-Tags oder Genre der markierten Titel (`MainWindow._clear_field`). Steht ein DJ-Tag nur im alten
   Kommentar, kommt er vorher ins eigene Feld.
 - Abspielleiste: `widgets.SeekBar`, 38 Punkte hohe Trefferfläche. Eine Bewegung beim Spielen (test37) wollte der Nutzer nicht.
+- „Online vergleichen“ (test39): `seplayer/online.py`, `seplayer_qt/onlineview.py`. Erkennt die Ausgabe an Titeln und Längen
+  (MusicBrainz, sonst Discogs) und schreibt nur Angehaktes. Felder wie bei Picard (`tags.EXTRA_FIELDS`). In der Datei darf ein
+  genaues Datum stehen, im Player zählt das Jahr (`tags._keep_date`).
 - `seplayer/rounds.py`, `seplayer_qt/roundview.py`, am Handy `Round.kt`: „Neu bewerten“. Der gemeinsame Stand liegt in
   Playlists wie „Neu bewerten, früher 4“ und „Neu bewertet am 2026-12-23“; die alten Sterne werden nur ausgeblendet.
 - `seplayer/genres.py`: Genres zum Antippen, Hauptgenre plus Unterart; dieselbe Liste steht in der App (`Genres.kt`).

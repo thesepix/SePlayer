@@ -30,6 +30,10 @@ COLUMNS = [
     ("filename", "Datei", 220),
     ("path", "Pfad", 320),
     ("dj", "DJ", 155),
+    ("bpm", "Tempo", 64),
+    ("key", "Tonart", 64),
+    ("label", "Label", 130),
+    ("catalog", "Katalognummer", 120),
 ]
 COLUMN_IDS = [c[0] for c in COLUMNS]
 RATING_COL = COLUMN_IDS.index("rating")
@@ -37,7 +41,7 @@ OLD_STARS = Qt.UserRole + 40  # Sterne vor der Runde „Neu bewerten“
 TITLE_COL = COLUMN_IDS.index("title")
 DJ_COL, GENRE_COL = COLUMN_IDS.index("dj"), COLUMN_IDS.index("genre")
 DEFAULT_VISIBLE = ("nr", "title", "artist", "album", "rating", "duration", "comment", "dj")
-RIGHT_ALIGNED = {"nr", "duration", "year", "disc", "bitrate", "size"}
+RIGHT_ALIGNED = {"bpm", "nr", "duration", "year", "disc", "bitrate", "size"}
 # direkt in der Liste änderbar: Spalte -> Tag-Feld
 EDITABLE = {"nr": "track", "disc": "disc", "title": "title", "artist": "artist",
             "album": "album", "genre": "genre", "year": "year", "comment": "comment"}
@@ -49,7 +53,31 @@ def format_time(seconds):
     return f"{s // 3600}:{s // 60 % 60:02d}:{s % 60:02d}" if s >= 3600 else f"{s // 60}:{s % 60:02d}"
 
 
+# Open Key, wie Traktor die Tonart schreibt: 1d = C-Dur, 1m = a-Moll, jede Zahl weiter eine Quinte höher
+_DUR = ("C", "G", "D", "A", "E", "H", "Fis", "Des", "As", "Es", "B", "F")
+_MOLL = ("a", "e", "h", "fis", "cis", "gis", "es", "b", "f", "c", "g", "d")
+_OPEN_KEY = re.compile(r"\s*(\d{1,2})([dm])\s*$", re.I)
+
+
+def key_name(text):
+    """„1d“ -> „C-Dur“; leer, wenn es keine Open-Key-Angabe ist."""
+    m = _OPEN_KEY.match(str(text or ""))
+    if not m or not 1 <= int(m[1]) <= 12:
+        return ""
+    return _DUR[int(m[1]) - 1] + "-Dur" if m[2].lower() == "d" else _MOLL[int(m[1]) - 1] + "-Moll"
+
+
+def _bpm(track):
+    try:
+        return float(str(track.get("bpm") or 0).replace(",", "."))
+    except ValueError:
+        return 0.0
+
+
 def _display(track, col):
+    if col == "bpm":
+        value = round(_bpm(track), 1)
+        return f"{value:g}".replace(".", ",") if value > 0 else ""
     if col == "duration":
         return format_time(track.get("duration"))
     if col == "format":
@@ -68,6 +96,11 @@ def _display(track, col):
 
 
 def _sort_key(track, col):
+    if col == "bpm":
+        return _bpm(track)
+    if col == "key":
+        m = _OPEN_KEY.match(str(track.get("key") or ""))
+        return f"{int(m[1]):02d}{m[2].lower()}" if m else f"99{track.get('key') or ''}".casefold()
     if col in ("duration", "rating", "bitrate", "size"):
         return float(track.get(col) or 0)
     if col in ("nr", "disc"):  # ohne Nummer ans Ende, gleiche Nummern nach Titel
@@ -139,6 +172,8 @@ class TrackModel(QAbstractTableModel):
                 if text and not track.get("djtags"):
                     text += "\n(aus dem alten Kommentar)"
                 return text or "Klicken, um DJ-Tags zu setzen"
+            if col == "key":
+                return key_name(track.get("key")) or track.get("key") or None
             if col == "rating":
                 entry = self.round_of(track["path"])
                 return None if not entry else f"Früher {'★' * entry.old or 'ohne Sterne'}" if entry.done else \

@@ -18,7 +18,7 @@ import time
 
 from mutagen import File as MutagenFile
 from mutagen.id3 import (APIC, COMM, ID3, POPM, TALB, TCOM, TCON, TDRC, TIT2,
-                         TPE1, TPE2, TPOS, TRCK, TXXX)
+                         TPE1, TPE2, TPOS, TPUB, TRCK, TXXX, UFID)
 
 AUDIO_EXTENSIONS = {
     ".mp3", ".flac", ".ogg", ".oga", ".wav", ".opus",
@@ -48,6 +48,18 @@ TEXT_FIELDS = {
     "disc": (["TPOS"], "discnumber"),
     "comment": (["COMM"], "comment"),
 }
+
+# Weitere Angaben: Feld -> (ID3, Vorbis). Namen wie bei Picard und Traktor; geschrieben werden nur die aus ONLINE_FIELDS.
+EXTRA_FIELDS = {
+    "bpm": ("TBPM", ("BPM",)),
+    "key": ("TKEY", ("INITIALKEY", "KEY")),
+    "label": ("TPUB", ("LABEL", "ORGANIZATION", "PUBLISHER")),
+    "catalog": ("TXXX:CATALOGNUMBER", ("CATALOGNUMBER",)),
+    "mb_album": ("TXXX:MusicBrainz Album Id", ("MUSICBRAINZ_ALBUMID",)),
+    "mb_group": ("TXXX:MusicBrainz Release Group Id", ("MUSICBRAINZ_RELEASEGROUPID",)),
+    "mb_track": ("UFID:http://musicbrainz.org", ("MUSICBRAINZ_TRACKID",)),
+}
+ONLINE_FIELDS = ("label", "catalog", "mb_album", "mb_group", "mb_track")
 
 ID3_FRAME_CLASS = {
     "title": TIT2, "artist": TPE1, "album": TALB, "albumartist": TPE2,
@@ -306,6 +318,60 @@ def _read_text(tags, field):
         return ""
     values = tags.get(vorbis_key)
     return str(values[0]) if values else ""
+
+
+def _id3_extra(tags, spec):
+    """Die Frames zu einem Eintrag aus EXTRA_FIELDS; bei TXXX zählt Groß/Klein nicht."""
+    kind, _colon, desc = spec.partition(":")
+    if kind == "TXXX":
+        return [f for f in tags.getall("TXXX") if f.desc.casefold() == desc.casefold()]
+    return [f for f in tags.getall(kind) if kind != "UFID" or f.owner == desc]
+
+
+def _read_extra(tags, field):
+    spec, names = EXTRA_FIELDS[field]
+    if hasattr(tags, "getall"):
+        frames = _id3_extra(tags, spec)
+        if frames and spec.startswith("UFID"):
+            return frames[0].data.decode("ascii", "ignore")
+        return _frame_text(frames[0]).strip() if frames else ""
+    for name in names:
+        try:
+            values = tags.get(name)
+        except (KeyError, ValueError):
+            continue
+        if values:
+            return str(values[0]).strip()
+    return ""
+
+
+def _write_extra(tags, fields):
+    for field in ONLINE_FIELDS:
+        if field not in fields:
+            continue
+        spec, names = EXTRA_FIELDS[field]
+        value = fields[field]
+        if hasattr(tags, "getall"):
+            for frame in _id3_extra(tags, spec):
+                tags.delall(frame.HashKey)
+            kind, _colon, desc = spec.partition(":")
+            if value:
+                tags.add(TXXX(encoding=3, desc=desc, text=[value]) if kind == "TXXX" else
+                         UFID(owner=desc, data=value.encode("ascii")) if kind == "UFID" else TPUB(encoding=3, text=[value]))
+        else:
+            for name in names:
+                if name in tags:
+                    del tags[name]
+            if value:
+                tags[names[0]] = [value]
+
+
+def _keep_date(tags, fields):
+    """Im Player steht nur das Jahr. Bleibt es gleich, bleibt in der Datei auch das genaue Datum."""
+    year = str(fields.get("year") or "").strip()
+    if len(year) == 4 and _read_text(tags, "year").startswith(year):
+        return {k: v for k, v in fields.items() if k != "year"}
+    return fields
 
 
 DJ_FIELD = "DJTAGS"
@@ -568,7 +634,7 @@ def _read_riff_info(path):
 
 def read_metadata(path):
     """Liest alle Tags einer Audiodatei (inkl. technischer Infos)."""
-    meta = {key: "" for key in TEXT_FIELDS}
+    meta = {key: "" for key in (*TEXT_FIELDS, *EXTRA_FIELDS, "date")}
     meta.update({
         "duration": 0.0, "bitrate": 0, "sample_rate": 0, "channels": 0,
         "size": 0, "rating": 0, "djtags": "", "old_comment": "", "rated": "",
@@ -598,6 +664,9 @@ def read_metadata(path):
                 meta[field] = _read_text(tags, field)
             meta["djtags"], meta["old_comment"] = _read_dj(tags), _old_comment(tags)
             meta["rated"] = _read_rated(tags)
+            for field in EXTRA_FIELDS:
+                meta[field] = _read_extra(tags, field)
+            meta["date"] = meta["year"]
             meta["year"] = meta["year"][:4]
             meta["track"] = meta["track"].split("/")[0]
             meta["disc"] = meta["disc"].split("/")[0]
@@ -627,6 +696,8 @@ def has_title(path):
 
 
 def _write_id3(tag, fields):
+    fields = _keep_date(tag, fields)
+    _write_extra(tag, fields)
     for key, frame_cls in ID3_FRAME_CLASS.items():
         if key in fields:
             try:
@@ -645,6 +716,8 @@ def _write_id3(tag, fields):
 
 
 def _write_vorbis(tags, fields):
+    fields = _keep_date(tags, fields)
+    _write_extra(tags, fields)
     for key, (_id3_keys, vorbis_key) in TEXT_FIELDS.items():
         if key in fields:
             if fields[key]:

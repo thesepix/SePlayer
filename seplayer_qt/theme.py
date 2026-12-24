@@ -177,6 +177,9 @@ QPushButton:default {{ background: {c['acc']}; color: {'#0d1b28' if c['bg'] == D
 QPushButton:disabled {{ color: {c['off']}; background: {c['bar']}; border-color: {c['line']}; }}
 QRadioButton::indicator {{ width: 13px; height: 13px; border-radius: 7px; border: 1px solid {c['dim']};
     background: {c['field']}; }}
+#online::item {{ padding: 4px 0; }}
+#online::indicator {{ width: 13px; height: 13px; border-radius: 3px; border: 1px solid {c['dim']}; background: {c['field']}; }}
+#online::indicator:checked {{ border: 1px solid {c['acc']}; background: {c['acc']}; }}
 QRadioButton::indicator:hover {{ border-color: {c['acc']}; }}
 QRadioButton::indicator:checked {{ border-color: {c['acc']}; background: qradialgradient(cx:0.5, cy:0.5, radius:0.5,
     fx:0.5, fy:0.5, stop:0 {c['acc']}, stop:0.55 {c['acc']}, stop:0.65 {c['field']}, stop:1 {c['field']}); }}

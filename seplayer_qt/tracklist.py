@@ -22,7 +22,7 @@ EDIT_SLACK = 8           # so weit darf die Maus dabei zittern
 SCROLL_MS = 30           # Takt des Mitscrollens, wenn man beim Markieren über den Rand zieht
 FLEX_MIN = 70
 ROOMY = 105              # so breit sollen Textspalten neben dem Mix-Plan mindestens sein
-FLEX_COLS = [COLUMN_IDS.index(c) for c in ("title", "artist", "album", "comment", "genre", "filename", "path", "dj")]
+FLEX_COLS = [COLUMN_IDS.index(c) for c in ("title", "artist", "album", "comment", "genre", "filename", "path", "dj", "label")]
 
 
 class RowDelegate(QStyledItemDelegate):
@@ -223,7 +223,7 @@ class TrackTable(QTableView):
         for i in self._tucked:
             self.setColumnHidden(i, False)
         self._tucked.clear()
-        for cid in ("comment", "nr", "path", "filename", "bitrate", "size", "format", "genre", "disc", "year", "album"):
+        for cid in ("comment", "nr", "path", "filename", "bitrate", "size", "format", "catalog", "label", "genre", "disc", "year", "album"):
             shown = [i for i in range(len(COLUMNS)) if not self.isColumnHidden(i)]
             need = sum(ROOMY if i in FLEX_COLS else self.columnWidth(i) for i in shown)
             if not self.compact or need <= self.viewport().width():
