@@ -197,7 +197,7 @@ class Collection(QObject):
     def __init__(self, parent=None):
         super().__init__(parent)
         self.index, self.ready = Index(), False
-        self._roots, self._read_at, self._job = None, 0.0, None
+        self._roots, self._read_at, self._job = None, float("-inf"), None
 
     def refresh(self, roots, force=False):
         """Neu lesen, wenn sich die Ordner geändert haben, der Stand alt ist oder `force`."""

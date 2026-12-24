@@ -106,10 +106,12 @@ class ArtistPictures(QObject):
             except Exception as exc:  # unerwartete Antwort
                 return name, "", 0, 0, None, f"Unerwartete Antwort von Discogs ({type(exc).__name__})"
         self._net = Job(work)
-        self._net.signals.done.connect(lambda answer: self._on_answer(following, *answer))
+        self._asked = following
+        self._net.signals.done.connect(self._on_answer)
         QThreadPool.globalInstance().start(self._net)
 
-    def _on_answer(self, asked, name, who, n, count, data, problem):
+    def _on_answer(self, answer):
+        (name, who, n, count, data, problem), asked = answer, self._asked
         self._net = None
         if problem:
             self._rest.start()
@@ -203,10 +205,11 @@ class AlbumStyles(QObject):
             except Exception:  # nicht erreichbar oder unerwartete Antwort: später wieder
                 return want, None
         self._net = Job(work)
-        self._net.signals.done.connect(lambda answer: self._on_answer(*answer))
+        self._net.signals.done.connect(self._on_answer)
         QThreadPool.globalInstance().start(self._net)
 
-    def _on_answer(self, want, found):
+    def _on_answer(self, answer):
+        want, found = answer
         self._net = None
         if found is None:
             self._rest.start()

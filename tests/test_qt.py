@@ -1137,10 +1137,18 @@ class TestHome(QtCase):
     def test_collection_recovers_from_an_error(self):
         from seplayer_qt import collection
         c = collection.Collection()
-        with mock.patch.object(collection, "scan", side_effect=ValueError), mock.patch.object(collection.errorlog, "write"):
+        with mock.patch.object(collection.time, "monotonic", return_value=60.0) as clock:  # Rechner gerade erst gestartet
+            with mock.patch.object(collection, "scan", side_effect=ValueError), mock.patch.object(collection.errorlog, "write"):
+                c.refresh([self.base])
+                for _ in range(400):
+                    self.app.processEvents()
+                    if c._job is None:
+                        break
+                    QTest.qWait(5)
+            self.assertIsNone(c._job)
             c.refresh([self.base])
-            self.wait(lambda: c._job is None, msg="Fehler")
-        c.refresh([self.base])
+            self.assertIsNotNone(c._job)
+            self.assertTrue(clock.called)
         self.wait(lambda: c.ready, msg="zweiter Versuch")
         self.assertTrue(c.index.newest)
 

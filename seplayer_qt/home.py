@@ -210,9 +210,12 @@ class ContinueCard(QFrame):
             self.picture.show_image(None)
             self.stop()
             self._job = _Covers([folder], round(_Picture.SIZE * self.devicePixelRatioF()))
-            self._job.signals.loaded.connect(
-                lambda path, image: self.picture.show_image(image) if path == self._folder else None)
+            self._job.signals.loaded.connect(self._on_cover)  # eine Methode: Qt löst sie, wenn das Fenster verschwindet
             QThreadPool.globalInstance().start(self._job)
+
+    def _on_cover(self, path, image):
+        if path == self._folder:
+            self.picture.show_image(image)
 
     def stop(self):
         if self._job:

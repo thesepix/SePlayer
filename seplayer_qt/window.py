@@ -1827,12 +1827,13 @@ class MainWindow(QMainWindow):
         self.message("Sucht die Titel zusammen …", 60000)
 
         def work(cancelled):
-            return {p: taglib.read_rating(p) for p in scan_folder(folder, True, cancelled) if not cancelled()}
+            return folder, {p: taglib.read_rating(p) for p in scan_folder(folder, True, cancelled) if not cancelled()}
         self._again_job = Job(work)
-        self._again_job.signals.done.connect(lambda found: self._ask_round(folder, found))
+        self._again_job.signals.done.connect(self._ask_round)
         QThreadPool.globalInstance().start(self._again_job)
 
-    def _ask_round(self, folder, found):
+    def _ask_round(self, answer):
+        folder, found = answer
         self.message("")
         if not found:
             self.message("Hier liegt keine Musik")
