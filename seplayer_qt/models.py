@@ -202,6 +202,12 @@ class TrackModel(QAbstractTableModel):
         return ok
 
     def write_fields(self, track, fields):
+        if fields.get("comment") == "" and not track.get("djtags") and djtags.of(track):
+            # der DJ-Tag stand nur im alten Kommentar: erst übernehmen, sonst ginge er mit verloren
+            if not self.write_dj(track, djtags.of(track)):
+                return False
+        if "track" in fields:
+            fields = {**fields, "track": taglib.tidy_track(fields["track"])}
         with self._guard(track):
             ok = taglib.write_metadata(track["path"], fields)
         if ok:

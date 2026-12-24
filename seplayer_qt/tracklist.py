@@ -15,6 +15,7 @@ from .stars import STAR_GAP, paint_stars, stars_from_x, stars_rect
 ROW_H = 26
 PAD = 10
 DOUBLE_CLICK_SLACK = 16  # so weit darf die Maus zwischen zwei Klicks verrutschen (Qt erlaubt nur 4)
+CLEARABLE = {"comment": "Kommentar", "dj": "DJ-Tags", "genre": "Genre"}  # lässt sich mit Entf löschen
 EDIT_DELAY = 600         # ms Stillhalten nach einem Klick, dann wird das Feld bearbeitet: in der schon markierten Zeile …
 EDIT_DELAY_NEW = 900     # … und in einer, die der Klick erst markiert hat (Durchklicken soll nichts öffnen)
 EDIT_SLACK = 8           # so weit darf die Maus dabei zittern
@@ -132,6 +133,7 @@ class TrackTable(QTableView):
     rate_clicked = Signal(int, int)  # Zeile, Sterne
     dj_clicked = Signal(object)      # Bildschirmposition unter der Zelle; gilt für die markierten Titel
     genre_clicked = Signal(object)   # genauso für die Spalte „Genre“
+    clear_asked = Signal(str)        # Entf in der Spalte Kommentar, DJ oder Genre; gilt für die markierten Titel
     collect_clicked = Signal(int)    # Plus/Häkchen einer Zeile
     focus_tree = Signal()
     toggle_play = Signal()
@@ -361,6 +363,11 @@ class TrackTable(QTableView):
         if self.state() != QAbstractItemView.EditingState and mods == Qt.NoModifier:
             if key == Qt.Key_F2:  # selbst behandelt: unter macOS kennt Qt F2 nicht als Bearbeiten-Taste
                 self.edit_cell(self.currentIndex())
+                return
+            if key == Qt.Key_Delete:
+                column = self.currentIndex().column()
+                if self.selected_rows() and COLUMN_IDS[column] in CLEARABLE and not self.isColumnHidden(column):
+                    self.clear_asked.emit(COLUMN_IDS[column])
                 return
             if key in (Qt.Key_Return, Qt.Key_Enter):
                 rows = self.selected_rows()

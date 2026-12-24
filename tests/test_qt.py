@@ -589,6 +589,36 @@ class TestList(QtCase):
         self.assertTrue(next(a for a in menu.actions() if a.text() == "Jungle").isChecked())
         menu.close()
 
+    def test_delete_key_clears_comment_and_dj_tags(self):
+        self.open("Aaron")
+        comment = COLUMN_IDS.index("comment")
+        self.table.setColumnHidden(comment, False)
+        tracks = [self.win._track_at(r) for r in (0, 1)]
+        for t in tracks:
+            self.win.model.write_fields(t, {"comment": "Breakcore B-Sides"})
+        self.table.setFocus()
+        QTest.mouseClick(self.table.viewport(), Qt.LeftButton,
+                         pos=self.table.visualRect(self.win.proxy.index(0, comment)).center())
+        self.key(Qt.Key_Delete, self.table)
+        path = tracks[0]["path"]
+        self.assertEqual(taglib.read_metadata(path)["comment"], "")
+        self.assertEqual(taglib.read_dj(path)[0], "Breakcore; Breakcore/B-Sides")  # der Tag aus dem Kommentar bleibt
+        self.assertTrue(taglib.read_metadata(tracks[1]["path"])["comment"])
+        self.table.selectAll()
+        with mock.patch.object(QMessageBox, "question", return_value=QMessageBox.No) as ask:
+            self.win._clear_field("dj")
+            self.assertTrue(taglib.read_dj(path)[0])
+            ask.return_value = QMessageBox.Yes
+            next(a for a in self.win._dj_menu(tracks).actions() if a.text() == "DJ-Tags löschen").trigger()
+        self.assertEqual([window.djtags.short(window.djtags.of(t)) for t in tracks], ["", ""])
+        self.assertTrue(taglib.read_metadata(tracks[1]["path"])["comment"])  # der Kommentar bleibt
+        self.table.setCurrentIndex(self.win.proxy.index(0, TITLE_COL))
+        self.key(Qt.Key_Delete, self.table)
+        self.assertEqual(self.meta_title(tracks[0]), "Alpha")
+
+    def meta_title(self, track):
+        return taglib.read_metadata(track["path"])["title"]
+
     def test_rejected_is_on_top_of_the_dj_menu(self):
         self.open("Aaron")
         track = self.win.model.tracks[0]
@@ -2493,8 +2523,8 @@ class TestDialogs(QtCase):
         d.pattern.setText("# title")
         d.rename()
         self.loaded()
-        self.assertEqual(sorted(os.listdir(self.path("Aaron"))), ["02 - Beta.wav", "1 Alpha.wav"])
-        self.assertEqual(self.playing(), self.path("Aaron", "1 Alpha.wav"))
+        self.assertEqual(sorted(os.listdir(self.path("Aaron"))), ["01 Alpha.wav", "02 - Beta.wav"])
+        self.assertEqual(self.playing(), self.path("Aaron", "01 Alpha.wav"))
 
     def test_titles_from_filenames_asks_first(self):
         self.open("Aaron")
@@ -3229,7 +3259,7 @@ class TestCheck(QtCase):
         self.open("Music", "Album1")
         self.assertIn("nummer", self.checked())
         self.hint("nummer")
-        self.assertEqual(taglib.read_metadata(path)["track"], "2")
+        self.assertEqual(taglib.read_metadata(path)["track"], "02")
         self.question.assert_called_once()
 
     def test_dj_tags_from_old_comments_and_the_button_reach_the_file(self):
@@ -3384,6 +3414,31 @@ class TestCheck(QtCase):
         self.wait(lambda: self.album in shown(), msg="beim Umstellen")
         self.win._loose_entry(self.album)[1]()
         self.wait(lambda: shown() == [music], msg="beim Zurückstellen")
+
+    def test_short_numbers_of_the_whole_collection(self):
+        gonic.save_config({"enabled": False, "music_dir": self.base})
+        raw = lambda p: str(taglib.MutagenFile(p).tags.getall("TRCK")[0].text[0])
+        files = [self.path(*d, n + ".wav") for d in (("Aaron",), ("Music", "Album1")) for n in ("01 - Alpha", "02 - Beta")]
+        from mutagen.id3 import TRCK
+        for n, f in enumerate(files):
+            audio = taglib.MutagenFile(f)
+            audio.tags.setall("TRCK", [TRCK(encoding=3, text=[f"{n % 2 + 1}/2"])])
+            audio.save()
+        self.open("Music", "Album1")
+        self.assertIn("nummer", self.checked())
+        self.hint("nummer")                       # ein Klick richtet das offene Album
+        self.assertEqual([raw(f) for f in files], ["1/2", "2/2", "01/2", "02/2"])
+        self.assertEqual(self.win.model.tracks[0]["track"], "01")
+        page = self.win.check
+        self.win.nav.buttons["check"].click()
+        self.wait(lambda: self.win.checks.ready and not self.win.checks.scanning, msg="beim Durchsehen")
+        self.assertTrue(page.numbers.isVisible())
+        page.numbers_go.click()
+        self.assertIn("Sicherung", self.question.call_args[0][2])
+        self.wait(lambda: not self.win.padder.running and not self.win.checks.scanning, msg="beim Schreiben")
+        self.assertEqual([raw(f) for f in files], ["01/2", "02/2", "01/2", "02/2"])
+        self.wait(lambda: not self.win.checks.scanning and not any(f.fix for r in self.win.checks.results.values() for f in r.findings
+                  if r.path in (self.path("Aaron"), self.album)), msg="beim Nachsehen")
 
     def test_second_scan_reads_nothing_again(self):
         self.open("Aaron")

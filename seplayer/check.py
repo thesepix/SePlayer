@@ -40,6 +40,7 @@ class Finding:
     kind: str
     text: str
     paths: list = field(default_factory=list)
+    fix: str = ""   # „pad“: SePlayer kann es ohne Rückfrage richten
 
 
 def is_loose(folder, above, chosen=None):
@@ -147,6 +148,12 @@ def _several(n, one, many):
     return one if n == 1 else many.format(n)
 
 
+def is_short_number(path, f):
+    """Einstellige Titelnummer? M4A speichert nur die Zahl selbst, dort gibt es keine führende Null."""
+    text = str(f["track"])
+    return not path.lower().endswith((".m4a", ".mp4")) and taglib.tidy_track(text) != text
+
+
 def _numbers(files):
     out, missing, odd, groups = [], [], [], {}
     for path, f in files.items():
@@ -169,6 +176,9 @@ def _numbers(files):
             gaps += sorted(set(range(1, max(count) + 1)) - set(count))
     if double:
         out.append(Finding("nummer", "Nummern doppelt vergeben", double))
+    short = [p for p, f in files.items() if is_short_number(p, f)]
+    if short:
+        out.append(Finding("nummer", _several(len(short), "1 Nummer einstellig", "{} Nummern einstellig"), short, "pad"))
     if gaps:
         shown = ", ".join(map(str, gaps[:6])) + (" …" if len(gaps) > 6 else "")
         out.append(Finding("nummer", f"Nummer {shown} fehlt in der Reihe" if len(gaps) == 1

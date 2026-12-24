@@ -18,7 +18,7 @@ GOOD = {"name": "Cover.jpg", "side": (500, 500), "kb": 60, "md5": "c"}
 def album(n=3, **over):
     files = {}
     for i in range(1, n + 1):
-        f = {"track": str(i), "disc": "", "title": f"Stück {i}", "artist": "Band", "album": "Hello", "year": "1996",
+        f = {"track": f"{i:02d}", "disc": "", "title": f"Stück {i}", "artist": "Band", "album": "Hello", "year": "1996",
              "genre": "IDM", "comment": "", "rating": 4, "rated": date.today().isoformat(), "duration": 100.0 + i, "djtags": "Ambient", "old_comment": "",
              "cover": "c", **over}
         files[os.path.join(DIR, f"{i:02d} - Band - Stück {i}.mp3")] = f
@@ -83,6 +83,16 @@ class TestRules(unittest.TestCase):
                 (at("Band", "[1996] Hello"), False, (False, True), True)):
             with self.subTest(folder=folder, chosen=chosen):
                 self.assertEqual(bool(check.is_loose(folder, above, chosen)), loose)
+
+    def test_numbers_have_two_digits(self):
+        files = album(track="1", title="", artist="")
+        path = sorted(files)[0]
+        self.assertTrue(check.is_short_number(path, files[path]))
+        self.assertFalse(check.is_short_number(path[:-3] + "m4a", files[path]))  # kann keine führende Null
+        for text, want in (("1", "01"), ("1/12", "01/12"), ("12", "12"), ("01", "01"), ("A1", "A1"), ("", ""), ("0", "0"), ("101", "101")):
+            self.assertEqual(check.taglib.tidy_track(text), want)
+        found = [f for f in check.findings(DIR, self.change(0, track="1"), {}, {DIR: GOOD}) if f.fix == "pad"]
+        self.assertEqual([(f.kind, len(f.paths)) for f in found], [("nummer", 1)])
 
     def test_old_stars(self):
         def found(day, confirmed=""):

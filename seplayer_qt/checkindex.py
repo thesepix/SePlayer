@@ -244,6 +244,17 @@ class CheckIndex(QObject):
             folder, self._next = self._next, None
             self.look(folder)
 
+    def padded(self, path):
+        """Nummer wurde gerade zweistellig geschrieben: Angaben anpassen, statt die Datei neu zu lesen (auch im Hintergrund)."""
+        known = self._known.get(path)
+        if known:
+            try:
+                st = os.stat(path)
+            except OSError:
+                return
+            facts = {**known[1], "track": check.taglib.tidy_track(str(known[1]["track"]))}
+            self._known[path] = ((st.st_mtime_ns, st.st_size), facts)
+
     def refresh(self, root, force=False):
         if not root or not os.path.isdir(root) or (self._scan and self._root == root):
             return

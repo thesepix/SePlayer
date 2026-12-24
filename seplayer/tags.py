@@ -12,6 +12,7 @@ automatisch den \\\\?\\-Präfix; read-only-Dateien werden einmalig schreibbar ge
 """
 import base64
 import os
+import re
 import stat
 import time
 
@@ -652,10 +653,29 @@ def _write_vorbis(tags, fields):
                 del tags[vorbis_key]
 
 
+def tidy_track(text):
+    """Titelnummern stehen immer zweistellig da: „1“ wird „01“, „1/12“ wird „01/12“."""
+    return re.sub(r"^\s*([1-9])\s*(?=$|/)", r"0\1", text or "")
+
+
+def pad_track(path):
+    """Die Titelnummer einer Datei zweistellig machen; „von 12“ dahinter bleibt. True, wenn sie es danach ist."""
+    try:
+        tags = getattr(MutagenFile(_open_path(path)), "tags", None)
+        text = _read_text(tags, "track") if tags is not None else ""
+    except Exception as exc:
+        return _err(exc)
+    if not text and path.lower().endswith(".wav"):
+        text = read_metadata(path)["track"]  # stand nur in den RIFF-Angaben
+    return tidy_track(text) == text or write_metadata(path, {"track": text})
+
+
 def write_metadata(path, fields):
     """Text-Tags schreiben (leerer Wert löscht das Feld). True bei Erfolg."""
     global last_error
     last_error = None
+    if "track" in fields:
+        fields = {**fields, "track": tidy_track(fields["track"])}
     try:
         if path.lower().endswith(".mp3"):
             # direkt über ID3 (ohne v1-Übernahme, v1 bleibt byte-identisch) — wie write_rating

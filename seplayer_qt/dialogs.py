@@ -12,7 +12,7 @@ from PySide6.QtWidgets import (QButtonGroup, QCheckBox, QDialog, QDialogButtonBo
                                QGroupBox, QHBoxLayout, QLabel, QLineEdit, QListWidget, QListWidgetItem, QMenu, QMessageBox,
                                QPushButton, QRadioButton, QTabWidget, QVBoxLayout, QWidget)
 
-from seplayer import check, discogs, fileops, genres, gonic, missing, traktor
+from seplayer import check, discogs, djtags, fileops, genres, gonic, missing, traktor
 from seplayer import tags as taglib
 from seplayer.util import format_size, stars_text
 
@@ -235,12 +235,18 @@ class PropertiesDialog(QDialog):
         values = {key: e.text().strip() for key, e in self.entries.items()}
         stars = self.stars.checkedId()
         fields, rate = fileops.plan_save(self.tracks, values, self.prefill, stars, self.prefill_stars)
+        if "track" in fields:
+            fields["track"] = taglib.tidy_track(fields["track"])
         failed = []
         for t in self.tracks:
             ok_fields = ok_rating = True
             if fields or rate:
                 with self.guard(t["path"]):
-                    if fields:
+                    if fields.get("comment") == "" and not t.get("djtags") and djtags.of(t):
+                        # der DJ-Tag stand nur im alten Kommentar: erst übernehmen
+                        if ok_fields := taglib.write_dj(t["path"], djtags.of(t)):
+                            t["djtags"] = djtags.of(t)
+                    if fields and ok_fields:
                         ok_fields = taglib.write_metadata(t["path"], fields)
                     if rate:
                         ok_rating = taglib.write_rating(t["path"], stars, confirm=stars != t.get("rating"))

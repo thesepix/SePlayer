@@ -340,6 +340,7 @@ class _List(QListView):
 
 class CheckPage(QWidget):
     again = Signal()
+    pad = Signal()                  # alle einstelligen Nummern umschreiben, oder damit aufhören
 
     def __init__(self):
         super().__init__()
@@ -395,6 +396,20 @@ class CheckPage(QWidget):
         hl.addLayout(top)
         hl.addLayout(below)
         head.setMinimumWidth(10)  # ein schmales Fenster bleibt schmal
+        self.numbers = QFrame()
+        self.numbers.setObjectName("checkbar")
+        nl = QHBoxLayout(self.numbers)
+        nl.setContentsMargins(18, 6, 18, 6)
+        self.numbers_text = QLabel()
+        self.numbers_go = QPushButton()
+        self.numbers_go.setObjectName("pill")
+        self.numbers_go.setFocusPolicy(Qt.NoFocus)
+        self.numbers_go.clicked.connect(self.pad)
+        nl.addWidget(self.numbers_text)
+        nl.addSpacing(8)
+        nl.addWidget(self.numbers_go)
+        nl.addStretch(1)
+        self.numbers.hide()
         self.list = _List()
         self.empty = QLabel()
         self.empty.setObjectName("hint")
@@ -404,6 +419,7 @@ class CheckPage(QWidget):
         lay.setContentsMargins(0, 0, 0, 0)
         lay.setSpacing(0)
         lay.addWidget(head)
+        lay.addWidget(self.numbers)
         lay.addWidget(self.list, 1)
         lay.addWidget(self.empty, 1)
         self.sort_by("path")
@@ -422,6 +438,14 @@ class CheckPage(QWidget):
     def set_results(self, results, root):
         self._results, self.list.root = results, root or ""
         self.fill()
+
+    def set_numbers(self, short, running=None):
+        """Zeile unter dem Kopf: wie viele Nummern einstellig sind, oder `running` = (fertig, alle)."""
+        number = lambda n: f"{n:,}".replace(",", ".")
+        self.numbers.setVisible(bool(short or running))
+        self.numbers_text.setText(f"Schreibt Titelnummern: {number(running[0])} von {number(running[1])}" if running else
+                                  f"{number(short)} Titelnummern sind einstellig" if short != 1 else "1 Titelnummer ist einstellig")
+        self.numbers_go.setText("Anhalten" if running else "Alle zweistellig schreiben …")
 
     def set_status(self, text, empty=""):
         self.status.setText(text)

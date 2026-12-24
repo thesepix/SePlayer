@@ -37,6 +37,7 @@ from .phoneinbox import PhoneInbox
 from .roundview import ROW, RoundPage, RoundSync
 from .gonic_link import GonicLink
 from .missingview import Finder, MissingPage
+from .numbers import Padder, short_numbers
 from .mixpanel import MixPanel, start_drag
 from .factsview import FactsPage
 from .home import RECENT_MAX, HomePage, NavBar, album_of, finished, remember_folder
@@ -48,7 +49,7 @@ from .player import Player
 from .smartview import RuleDialog, SmartPage
 from .stars import StarBar
 from .statsview import History, StatsPage
-from .tracklist import TrackTable
+from .tracklist import CLEARABLE, TrackTable
 from .traktorsync import TraktorSync
 from .trayicon import show_in_taskbar
 from .watch import FolderWatch
@@ -502,6 +503,7 @@ class MainWindow(QMainWindow):
         self.btn_dj.clicked.connect(self._show_dj_menu)
         self.table.dj_clicked.connect(lambda pos: self._dj_menu(self.selected_tracks()).popup(pos))
         self.table.genre_clicked.connect(self._show_genre_menu)
+        self.table.clear_asked.connect(self._clear_field)
         self.model.on_dj = lambda track: self.dj.set(
             track["path"], track.get("djtags") or "", track.get("old_comment") or "")
         self.nav.dj.connect(lambda: self.show_dj())
@@ -524,6 +526,10 @@ class MainWindow(QMainWindow):
         self.checks.verdict, self.checks.loose = self.marks.verdict, self.marks.is_loose
         self.finder.loose = lambda folder: folder in self.checks.results and self.checks.results[folder].loose
         self.check.list.menu.connect(self._check_menu)
+        self.padder = Padder(self, self.checks)
+        self.padder.progress.connect(lambda done, total: self.check.set_numbers(0, (done, total)) if self.padder.running else None)
+        self.padder.done.connect(self._on_padded)
+        self.check.pad.connect(self._pad_all)
         self.check.list.opened.connect(self._open_checked)
         self.check.list.mark.connect(self._mark_menu)
         self.check.again.connect(lambda: self._refresh_checks(force=True))
@@ -843,6 +849,9 @@ class MainWindow(QMainWindow):
 
     def _repair(self, finding, pos):
         """Hinweis angeklickt: gleich die passende Reparatur, als Dialog oder als kleines Menü."""
+        if finding.fix == "pad":
+            self._pad(finding.paths)
+            return
         kind, result = finding.kind, self.library.check.result
         old_tags = any(not result.files[p]["djtags"] and djtags.effective("", result.files[p]["old_comment"])
                        for p in finding.paths if p in result.files)
@@ -871,6 +880,54 @@ class MainWindow(QMainWindow):
         self._add_overrule(m, finding)
         m.setAttribute(Qt.WA_DeleteOnClose)
         m.popup(pos)
+
+    # ---------- Zweistellige Titelnummern ----------
+    def _pad(self, paths):
+        """Wenige Dateien, auch die gerade laufende; liefert die, bei denen es nicht ging."""
+        failed = []
+        for path in paths:
+            with self.player.release_file(path):
+                ok = taglib.pad_track(path)
+            if not ok:
+                failed.append(path)
+                continue
+            self.checks.padded(path)
+            self.watch.note(path)
+            track = next((t for t in (*self.model.tracks, self.player.current) if t and t["path"] == path), None)
+            if track:
+                track["track"] = taglib.tidy_track(track["track"])
+                self.model.refresh_track(track)
+        self._check_timer.start()
+        if failed:
+            QMessageBox.warning(self, "Titelnummern", "Konnte nicht geschrieben werden bei:\n" + "\n".join(
+                os.path.basename(p) for p in failed[:10]) + f"\n\n{taglib.last_error or ''}")
+        else:
+            self.message(f"{len(paths)} Titelnummer{'n' if len(paths) != 1 else ''} zweistellig geschrieben")
+        return failed
+
+    def _pad_all(self):
+        if self.padder.running:
+            self.padder.halt()
+            return
+        paths = short_numbers(self.checks.results.values())
+        number = f"{len(paths):,}".replace(",", ".")
+        if paths and QMessageBox.question(
+                self, "Titelnummern", f"In {number} Dateien wird die Titelnummer zweistellig geschrieben, also „01“ statt „1“. "
+                "Sonst ändert sich nichts.\n\nBei vielen Dateien dauert das eine Weile. Du kannst inzwischen weiterhören und "
+                "jederzeit anhalten. Danach überträgt dein Abgleich die geänderten Dateien neu. Sieh vorher nach, "
+                "ob deine letzte Sicherung frisch ist.\n\nJetzt schreiben?") == QMessageBox.Yes:
+            self.check.set_numbers(0, (0, len(paths)))
+            self.padder.start(paths)
+
+    def _on_padded(self, done, failed, stopped):
+        busy = [p for p in failed if self.player.current and same_path(p, self.player.current["path"])]
+        left = [p for p in failed if p not in busy]
+        if busy and not self._pad(busy):  # lief gerade und war deshalb gesperrt
+            done += len(busy)
+        self.message(f"{done} Titelnummern zweistellig geschrieben" + (", angehalten" if stopped else "")
+                     + (f". Bei {len(left)} Dateien ging es nicht" if left else ""), 15000)
+        self._refresh_checks(force=True)
+        self._check_timer.start()
 
     def _overrule(self, finding, pos):
         m = QMenu(self)
@@ -907,7 +964,7 @@ class MainWindow(QMainWindow):
         plan = from_names(self.library.check.result)
         if self._ask_changes("Titelnummern", f"{len(plan)} Titelnummern in die Dateien schreiben?",
                              [f"{n}  ←  {os.path.basename(p)}" for p, n in plan.items()]):
-            done = sum(self.model.write_fields(self._track_of(p), {"track": str(n)}) for p, n in plan.items())
+            done = sum(self.model.write_fields(self._track_of(p), {"track": f"{n:02d}"}) for p, n in plan.items())
             self.message(f"{done} Titelnummern geschrieben")
 
     def _names_from_tags(self):
@@ -1008,6 +1065,8 @@ class MainWindow(QMainWindow):
                                   + (f"  ·  {number(loose)} Ordner mit Einzeltiteln" if loose else ""))
 
     def _on_checked(self):
+        if not self.padder.running:
+            self.check.set_numbers(len(short_numbers(self.checks.results.values())))
         if self.marks.adopt({r.path: r.sign for r in self.checks.results.values()}):
             self._marks_changed()
         self.check.set_results(self.checks.results, self._check_root())
@@ -1531,6 +1590,8 @@ class MainWindow(QMainWindow):
                 box(tag, tag.replace("/", " "), menu)
         m.addSeparator()
         m.addAction("Neues Genre …", lambda: self._new_dj_genre(tracks))
+        if self._filled(tracks, "dj"):
+            m.addAction("DJ-Tags löschen", lambda: (m.close(), self._clear_field("dj", tracks)))
         sync()
         return m
 
@@ -1772,6 +1833,31 @@ class MainWindow(QMainWindow):
         text, own = ", ".join(genres.split(text)[:2]), self.state.setdefault("own_genres", [])
         if genres.is_own(text) and text not in own:
             own.append(text)
+
+    @staticmethod
+    def _filled(tracks, col):
+        """Titel, bei denen in der Spalte etwas steht."""
+        return [t for t in tracks if (djtags.split(djtags.of(t)) if col == "dj" else t.get(col))]
+
+    def _clear_field(self, col, tracks=None):
+        """Kommentar, DJ-Tags oder Genre löschen; bei mehreren Titeln erst nach Rückfrage."""
+        tracks, what = self._filled(tracks or self.selected_tracks(), col), CLEARABLE[col]
+        if not tracks:
+            self.message(f"{what}: hier steht nichts")
+            return
+
+        def text(t):
+            return djtags.short(djtags.of(t)) if col == "dj" else " ".join(t[col].split())
+        if len(tracks) > 1 and not self._ask_changes(what, f"{what} bei {len(tracks)} Titeln löschen?",
+                                                     list(dict.fromkeys(text(t)[:90] for t in tracks))):
+            return
+        old = text(tracks[0])[:60]
+        if col == "dj":
+            self._change_dj(tracks, lambda _tags: [])
+        elif not all([self.model.write_fields(t, {col: ""}) for t in tracks]):
+            return  # der Fehler wurde schon gemeldet
+        if not self._filled(tracks, col):
+            self.message(f"{what} gelöscht: " + (f"{len(tracks)} Titel" if len(tracks) > 1 else f"„{old}“"), 7000)
 
     def _show_genre_menu(self, pos):
         m = self._genre_menu(self.selected_tracks())
@@ -2916,7 +3002,8 @@ class MainWindow(QMainWindow):
         n = f" ({len(tracks)} Dateien)" if len(tracks) > 1 else ""
         m = QMenu(self)
         m.setAttribute(Qt.WA_DeleteOnClose)
-        cell = self.table.editable_index(self.table.indexAt(pos))
+        clicked = self.table.indexAt(pos)
+        cell = self.table.editable_index(clicked)
         head = self.model.headerData(cell.column(), Qt.Horizontal)
         edit = QAction(f"{head} bearbeiten", m)
         edit.triggered.connect(lambda _=False, c=QPersistentModelIndex(cell): self.table.edit_cell(
@@ -2938,6 +3025,14 @@ class MainWindow(QMainWindow):
             a = QAction(text, m)
             a.triggered.connect(lambda _=False, slot=slot: slot())
             actions.append(a)
+        for col, what in CLEARABLE.items():
+            if self._filled(tracks, col):
+                a = QAction(f"{what} löschen{n}", m)
+                a.triggered.connect(lambda _=False, col=col: self._clear_field(col, tracks))
+                if COLUMN_IDS[clicked.column()] == col:
+                    a.setShortcut(QKeySequence(Qt.Key_Delete))
+                    a.setShortcutContext(Qt.WidgetShortcut)
+                actions.append(a)
         a = QAction("In den Mix-Plan" + n, m)
         a.triggered.connect(lambda: self._add_to_mix(tracks))
         actions.append(a)
@@ -3460,6 +3555,7 @@ class MainWindow(QMainWindow):
         self.collection.stop()
         self.dj.stop()
         self.checks.stop()
+        self.padder.close()
         for view in self._tile_views():
             view.stop()
         self._album_want = None
