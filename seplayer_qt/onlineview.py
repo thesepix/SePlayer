@@ -22,6 +22,7 @@ class OnlineDialog(QDialog):
         super().__init__(parent)
         self.setWindowTitle(f"Online vergleichen: {name}")
         self.name, self.files, self.found, self._stopped, self._picked = name, [], [], False, False
+        self.answered = False  # kam eine Antwort? Auch „nicht zu finden“ ist eine, eine Störung nicht
         self.status = QLabel(ASKING.format("MusicBrainz"))
         self.status.setWordWrap(True)
         self.pick = QComboBox()
@@ -105,7 +106,7 @@ class OnlineDialog(QDialog):
         return self.found[self.pick.currentIndex()]
 
     def _show(self, files, found, problem):
-        self.files, self.found = files, found
+        self.files, self.found, self.answered = files, found, bool(found or not problem)
         if not found:
             self.status.setText(f"{problem} Versuch es später noch einmal.".strip() if problem else
                                 "Dieses Album ist online nicht zu finden, oder es passt keine Ausgabe sicher zu deinen Dateien.")

@@ -19,7 +19,8 @@ from PySide6.QtWidgets import (QApplication, QFileDialog, QHBoxLayout, QInputDia
                                QMainWindow, QMenu, QMessageBox, QPushButton, QSplitter, QStackedWidget,
                                QSystemTrayIcon, QVBoxLayout, QWidget, QWidgetAction)
 
-from seplayer import artistpic, check, discogs, djlists, djtags, genres, gonic, inbox, marks, missing, mixplan, plays, rounds, smart, traktor
+from seplayer import artistpic, check, compared, discogs, djlists, djtags, genres, gonic, inbox, marks, missing, mixplan, plays, rounds, smart
+from seplayer import traktor
 from seplayer import state as statelib
 from seplayer.fileops import rename_folder
 from seplayer import tags as taglib
@@ -276,6 +277,7 @@ class MainWindow(QMainWindow):
         self.lost = MissingPage(self.finder)
         self.history = History(self.state.get("listenbrainz_user") or "", self)
         self.facts = FactsPage(self.finder)
+        self.compared = compared.Compared()
         self.pictures = ArtistPictures(lambda: self.finder.token, self)
         self.styles = AlbumStyles(self.pictures, self)
         self._more_of = None
@@ -1762,12 +1764,24 @@ class MainWindow(QMainWindow):
         self._update_again()
 
     def _compare_online(self):
-        paths = scan_folder(self._head, True) if self._head else []
+        folder = self._head
+        paths = scan_folder(folder, True) if folder else []
         if not paths:
             return
-        dialog = OnlineDialog(self, split_name(os.path.basename(self._head))[0], paths, self.finder.token)
-        if dialog.exec():
+        dialog = OnlineDialog(self, split_name(os.path.basename(folder))[0], paths, self.finder.token)
+        write = dialog.exec()
+        if dialog.answered:
+            try:
+                self.compared.put(folder, dialog.files, dialog.match.edition.source if dialog.found else "")
+            except OSError:
+                pass  # nur das Häkchen fehlt dann beim nächsten Start
+        if write:
             self._write_online(dialog.chosen())
+        self._update_compared()
+
+    def _update_compared(self):
+        if self._head:
+            self.library.album.set_compared(self.compared.get(self._head, self.model.tracks))
 
     def _write_online(self, plan):
         failed = []
@@ -3351,6 +3365,7 @@ class MainWindow(QMainWindow):
             self.library.album.set_text(name, target is not None, self.model.rowCount(),
                                         format_time(self._length) if self._length else "", part)
             self.library.album.set_release(release_text(self.model.tracks))
+            self._update_compared()
             self._update_mine()
             self._update_side(name, target)
             self._update_again()

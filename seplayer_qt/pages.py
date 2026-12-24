@@ -94,7 +94,7 @@ class AlbumHead(QFrame):
         self.online.setObjectName("pill")
         self.online.setCursor(Qt.PointingHandCursor)
         self.online.setFocusPolicy(Qt.NoFocus)
-        self.online.setToolTip("Zeigt, was bei MusicBrainz über das Album steht und in deinen Dateien fehlt")
+        self.set_compared(None)
         self.play = IconButton("play", "Album abspielen", (46, 46), round_=True)
         self.shuffle = IconButton("shuffle", "In zufälliger Reihenfolge abspielen", (42, 40))
         self.shuffle.icon_size = 24
@@ -224,6 +224,24 @@ class AlbumHead(QFrame):
         self.again.setText("Wird neu bewertet" if running else "Neu bewerten")
         self.again.setToolTip("Klick: nicht mehr neu bewerten, die alten Sterne gelten wieder" if running else
                               "Noch einmal hören und bewerten, ohne die alten Sterne zu sehen")
+
+    def set_compared(self, seen):
+        """`seen`: (Tag, Quelle) aus seplayer.compared; None: noch nicht verglichen."""
+        day, source = seen or ("", "")
+        when = f" am {day[8:]}.{day[5:7]}.{day[:4]}" if day else ""
+        if not seen:
+            text, tip = "Online vergleichen", "Zeigt, was bei MusicBrainz über das Album steht und in deinen Dateien fehlt"
+        elif not source:
+            text, tip = "Online nicht gefunden", f"Gesucht{when}\nKlick: noch einmal suchen"
+        elif day:
+            text, tip = "✓ Online verglichen", f"Verglichen{when}, gefunden bei {source}\nKlick: noch einmal vergleichen"
+        else:
+            text, tip = "✓ Online verglichen", "Die Kennung von MusicBrainz steht in den Dateien\nKlick: noch einmal vergleichen"
+        self.online.setText(text)
+        self.online.setToolTip(tip)
+        self.online.setProperty("state", "done" if source else "none" if seen else "")
+        self.online.style().unpolish(self.online)
+        self.online.style().polish(self.online)
 
     def set_release(self, text):
         self.release.setText(text)

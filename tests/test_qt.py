@@ -820,7 +820,8 @@ class TestWindow(QtCase):
         for f in files:
             taglib.write_metadata(f, {"album": "Album1", "year": "2001"})
         self.open("Music", "Album1")
-        seen = []
+        pill, seen = self.win.library.album.online, []
+        self.assertEqual(pill.text(), "Online vergleichen")
 
         def run(dialog):
             self.wait(lambda: dialog.found or "…" not in dialog.status.text(), msg="auf die Antwort")
@@ -836,6 +837,35 @@ class TestWindow(QtCase):
         self.assertEqual(self.win.model.tracks[0]["label"], "Warp")
         self.assertEqual(self.win.library.album.release.text(), "Warp  ·  W1  ·  erschienen am 04.05.2001")
         self.assertTrue(self.win.library.album.release.isVisible())
+        self.assertEqual((pill.text(), pill.property("state")), ("✓ Online verglichen", "done"))
+        self.assertIn("gefunden bei MusicBrainz", pill.toolTip())
+        self.go("Music", "Album2")
+        self.assertEqual((pill.text(), pill.property("state")), ("Online vergleichen", ""))
+        self.go("Music", "Album1")
+        self.assertEqual(pill.text(), "✓ Online verglichen")
+
+    def test_compare_online_remembers_only_real_answers(self):
+        fake = FakeMusicBrainz().start(self)
+        for name in ("01 - Alpha.wav", "02 - Beta.wav"):
+            taglib.write_metadata(self.path("Music", "Album1", name), {"album": "Album1"})
+        self.open("Music", "Album1")
+        pill = self.win.library.album.online
+
+        def click(ready):
+            def run(dialog):
+                if ready:
+                    self.wait(lambda: dialog.answered, msg="auf die Antwort")
+                dialog.reject()
+                return 0
+            with mock.patch.object(window.OnlineDialog, "exec", run):
+                QTest.mouseClick(pill, Qt.LeftButton)
+        click(False)  # zugemacht, bevor etwas kam
+        self.assertEqual(pill.text(), "Online vergleichen")
+        click(True)
+        self.assertEqual((pill.text(), pill.property("state")), ("Online nicht gefunden", "none"))
+        fake.pressings["g"] = [pressing("r1", "g", "Album1", "The Band", [("Alpha", 30), ("Beta", 30)], "2001", "Warp", "W1")]
+        click(True)  # nur angesehen, nichts übernommen
+        self.assertEqual(pill.text(), "✓ Online verglichen")
 
     def test_year_mismatch_offers_both_ways(self):
         old = self.path("Music", "[1998] Loada")

@@ -135,6 +135,8 @@ QListWidget#albums {{ background: {c['bg']}; border: 0; border-radius: 0; paddin
 #home {{ background: {c['bg']}; }}
 QLabel#homehead {{ font-size: 15px; font-weight: 700; }}
 QPushButton#pill {{ background: transparent; border: 1px solid {c['off']}; border-radius: 11px; padding: 2px 11px; color: {c['fg']}; }}
+QPushButton#pill[state="done"] {{ color: {c['good']}; border-color: {c['good']}; }}
+QPushButton#pill[state="none"] {{ color: {c['dim']}; }}
 QPushButton#pill:hover {{ background: {c['hover']}; border-color: {c['acc']}; }}
 QPushButton#homelink {{ background: transparent; border: 0; padding: 2px 4px; color: {c['acc']}; }}
 QPushButton#homelink:hover {{ text-decoration: underline; }}

@@ -37,6 +37,7 @@ Eigener Zustand in `state_qt.json`. Beim ersten Start werden Favoriten, Ordner u
 - Abspielleiste: `widgets.SeekBar`, 38 Punkte hohe Trefferfläche. Eine Bewegung beim Spielen (test37) wollte der Nutzer nicht.
 - Albumkopf rechts (test41): `seplayer/artistpic.py`, `seplayer_qt/headside.py`. Künstlerbild (Artist.jpg im Künstlerordner, sonst
   Discogs, gemerkt unter `artist_pics`), weitere Alben, Stil laut Discogs (`album_styles.json`, nie in die Dateien).
+- „✓ Online verglichen“ (test42): `seplayer/compared.py`, gemerkt in `online_compared.json` oder an der MusicBrainz-Kennung erkannt.
 - „Online vergleichen“ (test39): `seplayer/online.py`, `seplayer_qt/onlineview.py`. Erkennt die Ausgabe an Titeln und Längen
   (MusicBrainz, sonst Discogs) und schreibt nur Angehaktes. Felder wie bei Picard (`tags.EXTRA_FIELDS`). In der Datei darf ein
   genaues Datum stehen, im Player zählt das Jahr (`tags._keep_date`).
