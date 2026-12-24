@@ -172,10 +172,12 @@ class TestTree(QtCase):
 
     def test_fast_walk_loads_only_last_folder(self):
         self.open("Aaron")
-        with mock.patch.object(window, "load_async", wraps=window.load_async) as load:
+        with mock.patch.object(window, "load_async", wraps=window.load_async) as load, \
+                mock.patch("seplayer_qt.library.KEY_DELAY_MS", 1000):  # auch auf einem ausgelasteten Rechner schnell genug
             for _ in range(3):
                 self.key(Qt.Key_Down)
             load.assert_not_called()
+            self.wait(lambda: load.called, msg="Laden")
             self.settle(300)
             self.assertEqual([c.args[0] for c in load.call_args_list], [[self.path("zebra")]])
 
@@ -2205,7 +2207,11 @@ class TestTraktor(QtCase):
         self.addCleanup(ask.stop)
 
     def collection(self, *rankings):
+        before = os.stat(self.nml).st_mtime_ns if os.path.exists(self.nml) else 0
         make_nml(self.nml, list(zip(self.files, rankings, strict=True)))
+        after = os.stat(self.nml).st_mtime_ns
+        if after <= before + 10**7:  # Linux zählt grob: zweimal kurz hintereinander hätte dieselbe Uhrzeit
+            os.utime(self.nml, ns=(before + 10**8,) * 2)
 
     def rankings(self):
         return [e.ranking for e in traktor.Collection(self.nml).entries]
