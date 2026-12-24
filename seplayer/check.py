@@ -24,6 +24,9 @@ HINTS = {"dj", "alt", "datum"}  # alte Sterne kosten nichts: Der Nutzer will nur
 STALE_YEARS = 2
 # So viel zählt jeder Bereich, zusammen 100. Betrifft ein Fehler nur einen Teil der Titel, kostet er nur diesen Teil.
 POINTS = {"cover": 20, "sterne": 20, "tags": 20, "nummer": 10, "name": 10, "genre": 10, "kommentar": 5, "dateien": 5}
+# Einzeltitel: Ordner, der kein Album ist. Cover, Nummern, Dateinamen, Album und Jahr sind dort egal.
+LOOSE_POINTS = {"sterne": 40, "tags": 30, "genre": 20, "kommentar": 10}
+_LOOSE_NAMES = {"intros"}
 
 _JUNK_GENRE = re.compile(r"^(\(?\d+\)?|other|genre|unknown|misc|none|null|-+|\?+|default|<.*>)$", re.I)
 _ADVERT = re.compile(r"https?://|www\.|\bvisit\b.*\.(com|net|org)|bandcamp\.com|exact audio copy|\bripped\b", re.I)
@@ -37,6 +40,16 @@ class Finding:
     kind: str
     text: str
     paths: list = field(default_factory=list)
+
+
+def is_loose(folder, above, chosen=None):
+    """Einzeltitel statt Album? `above`: unter dem Ordner liegen noch Alben; `chosen`: (hier selbst?, Einzeltitel?),
+    was der Nutzer hier oder weiter oben festgelegt hat. „[1996] Name“ ist immer ein Album, auch mit Unterordnern."""
+    if chosen and (chosen[1] or chosen[0]):
+        return chosen[1]
+    if not chosen and any(norm(part) in _LOOSE_NAMES for part in folder.split(os.sep)):
+        return True
+    return above and not re.match(r"^\[\d{4}\]", os.path.basename(folder))
 
 
 def norm(text):
@@ -177,19 +190,19 @@ def name_fits(path, f):
     return norm(f["artist"]) in rest and norm(f["title"]) in rest and " - " in m[2]
 
 
-def _tags(folder, files):
+def _tags(folder, files, loose=False):
     out = []
-    for key, what in (("title", "Titelnamen"), ("artist", "Interpret"), ("album", "Album"), ("year", "Jahr")):
+    for key, what in (("title", "Titelnamen"), ("artist", "Interpret"), ("album", "Album"), ("year", "Jahr"))[:2 if loose else 4]:
         bad = [p for p, f in files.items() if not str(f[key]).strip()]
         if bad:
             out.append(Finding("tags", f"{len(bad)} ohne {what}", bad))
     names = Counter(f["album"].strip() for f in files.values() if f["album"].strip())
-    if len({norm(n) or n for n in names}) > 1:
+    if len({norm(n) or n for n in names}) > 1 and not loose:
         usual = norm(names.most_common(1)[0][0])
         out.append(Finding("tags", f"{len(names)} verschiedene Albumnamen",
                            [p for p, f in files.items() if f["album"].strip() and norm(f["album"]) != usual]))
     m = re.match(r"^\[(\d{4})\]", os.path.basename(folder))
-    if m and m[1] != "0000":  # [0000] = Jahr unbekannt
+    if m and m[1] != "0000" and not loose:  # [0000] = Jahr unbekannt
         bad = [p for p, f in files.items() if f["year"] and f["year"] != m[1]]
         if bad:
             out.append(Finding("tags", f"Jahr {files[bad[0]]['year']} statt {m[1]}", bad))
@@ -209,12 +222,9 @@ def is_advert(comment):
     return bool(_ADVERT.search(comment or ""))
 
 
-def findings(folder, files, others, covers, confirmed=""):
-    """`files`: {Pfad: read(Pfad)} des ganzen Albums, `others`: {Ordner: [Namen]}, `covers`: {Ordner: Cover.jpg};
-    bei CD1/CD2 genügt eine Cover.jpg im Albumordner. `confirmed`: Tag, an dem der Nutzer das Album grün markiert hat."""
+def _album(folder, files, covers):
+    """Was nur ein Album braucht: Cover, Nummern und Dateinamen."""
     out = []
-    if not files:
-        return out
     parts = sorted({os.path.dirname(p) for p in files})
     whole = covers.get(folder)
     problems = list(dict.fromkeys(filter(None, (cover_problem(covers.get(p) or whole) for p in parts))))
@@ -231,7 +241,19 @@ def findings(folder, files, others, covers, confirmed=""):
     wrong = [p for p, f in files.items() if not name_fits(p, f)]
     if wrong:
         out.append(Finding("name", _several(len(wrong), "1 Dateiname passt nicht", "{} Dateinamen passen nicht"), wrong))
-    out += _tags(folder, files)
+    return out
+
+
+def findings(folder, files, others, covers, confirmed="", loose=False):
+    """`files`: {Pfad: read(Pfad)} des ganzen Albums, `others`: {Ordner: [Namen]}, `covers`: {Ordner: Cover.jpg};
+    bei CD1/CD2 genügt eine Cover.jpg im Albumordner. `confirmed`: Tag, an dem der Nutzer das Album grün markiert hat.
+    `loose`: Einzeltitel, kein Album."""
+    out = []
+    if not files:
+        return out
+    if not loose:
+        out += _album(folder, files, covers)
+    out += _tags(folder, files, loose)
     advert = [p for p, f in files.items() if is_advert(f["comment"])]
     if advert:
         out.append(Finding("kommentar", _several(len(advert), "Werbung in 1 Kommentar", "Werbung in {} Kommentaren"), advert))
@@ -246,9 +268,9 @@ def findings(folder, files, others, covers, confirmed=""):
         out.append(Finding("alt", f"{len(stale)} Bewertungen älter als {STALE_YEARS} Jahre" if len(stale) > 1 else
                            f"1 Bewertung älter als {STALE_YEARS} Jahre", stale))
     undated = [p for p, day in since.items() if not day]
-    extra = sorted((os.path.join(d, n) for d in {*parts, folder} for n in others.get(d, ())
+    extra = sorted((os.path.join(d, n) for d in {folder, *map(os.path.dirname, files)} for n in others.get(d, ())
                     if n.casefold() != COVER_NAME.casefold()), key=str.casefold)
-    if extra:
+    if extra and not loose:
         shown = ", ".join(os.path.basename(p) for p in extra[:3]) + (f" und {len(extra) - 3} weitere" if len(extra) > 3 else "")
         out.append(Finding("dateien", f"liegt noch herum: {shown}", extra))
     old = [p for p, f in files.items() if not f["djtags"] and djtags.effective("", f["old_comment"])]
@@ -263,10 +285,10 @@ def findings(folder, files, others, covers, confirmed=""):
     return out
 
 
-def score(found, count):
+def score(found, count, loose=False):
     """(Punkte von 100, [(Bereich, erreicht, möglich)]). 100 gibt es nur ganz ohne Fehler."""
     parts = []
-    for kind, most in POINTS.items():
+    for kind, most in (LOOSE_POINTS if loose else POINTS).items():
         mine = [f for f in found if f.kind == kind]
         share = len({p for f in mine for p in f.paths}) / max(count, 1)
         if kind == "cover":  # die Cover.jpg selbst zählt halb, das Einbetten die andere Hälfte

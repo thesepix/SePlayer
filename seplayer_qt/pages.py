@@ -37,9 +37,10 @@ def split_name(folder):
 
 
 class AlbumHead(QFrame):
-    """Oben auf der Albumseite: großes Cover, Name, Künstler, Abspielen, Zufall und Herz."""
+    """Über den Titeln eines Albums: großes Cover, Name, Künstler, Abspielen, Zufall, Herz und „Neu bewerten“."""
 
     COVER, SMALL = 176, 96
+    _compact = False
 
     def __init__(self):
         super().__init__()
@@ -62,6 +63,11 @@ class AlbumHead(QFrame):
         self.artist.setMinimumWidth(10)
         self.info = QLabel()
         self.info.setObjectName("hint")
+        self.again = QPushButton("Neu bewerten")
+        self.again.setObjectName("pill")
+        self.again.setCursor(Qt.PointingHandCursor)
+        self.again.setFocusPolicy(Qt.NoFocus)
+        self.again.hide()
         self.play = IconButton("play", "Album abspielen", (46, 46), round_=True)
         self.shuffle = IconButton("shuffle", "In zufälliger Reihenfolge abspielen", (42, 40))
         self.shuffle.icon_size = 24
@@ -69,18 +75,23 @@ class AlbumHead(QFrame):
         self.folder = QPushButton("In der Bibliothek zeigen")
         self.folder.setObjectName("homelink")
         self.folder.setCursor(Qt.PointingHandCursor)
-        buttons = QHBoxLayout()
+        self.buttons = buttons = QHBoxLayout()
         buttons.setSpacing(8)
         for w in (self.play, self.shuffle, self.heart):
             buttons.addWidget(w)
         buttons.addStretch(1)
         buttons.addWidget(self.folder)
+        facts = QHBoxLayout()
+        facts.setSpacing(12)
+        facts.addWidget(self.info)
+        facts.addWidget(self.again)
+        facts.addStretch(1)
         text = QVBoxLayout()
         text.setSpacing(3)
         text.addStretch(1)
         text.addWidget(self.name)
         text.addWidget(self.artist, 0, Qt.AlignLeft)
-        text.addWidget(self.info)
+        text.addLayout(facts)
         text.addSpacing(8)
         text.addLayout(buttons)
         lay = QHBoxLayout(self)
@@ -91,7 +102,9 @@ class AlbumHead(QFrame):
         self.set_compact(False)
 
     def set_compact(self, compact):
-        side = self.SMALL if compact else self.COVER
+        side, self._compact = self.SMALL if compact else self.COVER, compact
+        if self.badge.property("bad"):
+            self.badge.setText("Passt nicht" if compact else "Cover passt nicht")
         self.cover.setFixedSize(side, side)
         self._place_badge()
 
@@ -102,7 +115,7 @@ class AlbumHead(QFrame):
     def set_cover_state(self, problem):
         """None: noch nicht geprüft, "": passt, sonst was nicht passt."""
         self.badge.setVisible(problem is not None)
-        self.badge.setText("Cover passt nicht" if problem else "✓")
+        self.badge.setText(("Passt nicht" if self._compact else "Cover passt nicht") if problem else "✓")
         self.badge.setToolTip(f"{problem}\nKlick: Cover machen" if problem else
                               "Das Cover passt: Cover.jpg mit 500×500 liegt im Ordner und steckt in jeder Datei")
         self.badge.setProperty("bad", bool(problem))
@@ -138,18 +151,26 @@ class AlbumHead(QFrame):
             self._job.cancelled = True
             self._job = None
 
-    def set_text(self, artist, linked, tracks, length):
+    def set_again(self, possible, running):
+        self.again.setVisible(possible)
+        self.again.setText("Wird neu bewertet" if running else "Neu bewerten")
+        self.again.setToolTip("Klick: nicht mehr neu bewerten, die alten Sterne gelten wieder" if running else
+                              "Noch einmal hören und bewerten, ohne die alten Sterne zu sehen")
+
+    def set_text(self, artist, linked, tracks, length, part=""):
+        """`part`: Name des CD-Ordners, wenn nur diese CD offen ist."""
         name, year = split_name(os.path.basename(self._path))
         self.name.setText(name)
         self.artist.setText(artist.replace("&", "&&"))
         self.artist.setVisible(bool(artist))
         self.artist.setEnabled(linked)
-        self.info.setText("  ·  ".join(x for x in (year, f"{tracks} Titel" if tracks else "", length) if x))
+        self.info.setText("  ·  ".join(x for x in (year, part, f"{tracks} Titel" if tracks else "", length) if x))
 
 
 class LibraryPage(QWidget):
-    """Links der Baum mit A–Z, rechts die Titel; darüber Herz des Ordners und das Filterfeld. Als Albumseite
-    ohne Baum und mit großem Albumkopf: dieselbe Liste, damit Sterne, Menü und Bearbeiten überall gleich gehen."""
+    """Links der Baum mit A–Z, rechts die Titel; darüber Herz des Ordners und das Filterfeld, bei
+    einem Album der große Albumkopf. Die Albumseite ist dasselbe ohne Baum, damit Sterne, Menü und Bearbeiten
+    überall gleich gehen."""
 
     def __init__(self, tree, table, plan):
         super().__init__()
@@ -171,7 +192,7 @@ class LibraryPage(QWidget):
         head = self.head = QFrame()
         head.setObjectName("pagehead")
         head.setFixedHeight(38)
-        hl = QHBoxLayout(head)
+        hl = self.head_row = QHBoxLayout(head)
         hl.setContentsMargins(8, 0, 10, 0)
         self.heart = HeartButton()
         self.title = QLabel()
@@ -186,13 +207,6 @@ class LibraryPage(QWidget):
         self.filter.setMaximumWidth(230)
         hl.addWidget(self.heart)
         hl.addWidget(self.title, 3)
-        self.to_album = QPushButton("Albumseite")
-        self.to_album.setObjectName("homelink")
-        self.to_album.setCursor(Qt.PointingHandCursor)
-        self.to_album.setToolTip("Dieses Album mit großem Cover zeigen")
-        self.to_album.setFocusPolicy(Qt.NoFocus)
-        self.to_album.hide()
-        hl.addWidget(self.to_album)
         hl.addWidget(self.filter, 2)
         right = QWidget()
         rl = QVBoxLayout(right)
@@ -227,6 +241,7 @@ class LibraryPage(QWidget):
             self.wanted = tree
         if not self.plan.isHidden():
             self.plan_width = plan
+        self._fit_head()
 
     def show_plan(self, on):
         self.plan.setVisible(on)
@@ -234,11 +249,37 @@ class LibraryPage(QWidget):
         self._share()
 
     def set_mode(self, album, tree, dj=False):
+        """Neben dem Baum bleibt der Kopf erst einmal, wie er ist: `set_head` folgt, sobald die Titel da sind."""
         self.dj.setVisible(dj)
+        self.folders.setVisible(tree)
+        self.set_head(album or tree and self._wants_head)
+        self._share()
+
+    def set_head(self, album):
+        """Großer Albumkopf statt der schmalen Zeile; neben dem Baum wandert das Filterfeld mit hinein."""
+        self._wants_head, tree = album, not self.folders.isHidden()
+        if tree and self.isVisible() and (self._right() < 400 or self.height() < 330):
+            album = False  # winziges Fenster: lieber Titel zeigen
         self.album.setVisible(album)
         self.head.setVisible(not album)
-        self.folders.setVisible(tree)
-        self._share()
+        self.album.folder.setVisible(not tree)
+        home = self.album if album and tree else self.head
+        if self.filter.parentWidget() is not home:
+            if home is self.album:
+                self.album.buttons.addWidget(self.filter, 2)
+            else:
+                self.head_row.addWidget(self.filter, 2)
+            self.filter.show()
+
+    _wants_head = False
+
+    def _right(self):
+        return self.width() - (0 if self.folders.isHidden() else self.split.sizes()[0])
+
+    def _fit_head(self):
+        """Kleines Cover, wo wenig Platz ist."""
+        self.album.set_compact(self.height() < 460 or self._right() < 620)
+        self.set_head(self._wants_head)
 
     def restore(self, width, plan=None):
         self.plan_width = plan if isinstance(plan, int) and 200 < plan < 2000 else self.plan_width
@@ -255,10 +296,10 @@ class LibraryPage(QWidget):
             total = self.width() - self.split.handleWidth()
             plan = max(self.plan.minimumWidth(), min(self.plan_width, round(total * 0.45)))
             self.split.setSizes([0, total - plan, plan])
+        self._fit_head()
 
     def resizeEvent(self, event):
         super().resizeEvent(event)
-        self.album.set_compact(self.height() < 460)
         self._share()
 
     def take_focus(self):

@@ -85,6 +85,7 @@ class Finder(QObject):
         self._start()
 
     _albums = None
+    loose = staticmethod(lambda _folder: False)  # Einzeltitel sind kein Album zum Vergleichen; setzt das Fenster
 
     def set_online(self, on):
         if on != self.online:
@@ -109,7 +110,7 @@ class Finder(QObject):
 
     def look(self, folder, files):
         """Ein Album wurde gerade frisch gelesen: stimmt es jetzt?"""
-        which = compare.album_of(folder, files)
+        which = None if self.loose(folder) else compare.album_of(folder, files)
         entry = self.entries.get(which[0]) if which else None
         fact = _fact(folder, files, which[1], entry, self._editions) if entry else None
         if (fact or folder in self.facts) and fact != self.facts.get(folder):
@@ -179,7 +180,7 @@ class Finder(QObject):
                 self._editions = editions
                 by_artist, facts, jobs, sure = {}, {}, deque(), {}
                 for folder, files in albums.items():
-                    which = compare.album_of(folder, files)
+                    which = None if self.loose(folder) else compare.album_of(folder, files)
                     if which:
                         by_artist.setdefault(which[0], []).append((folder, which[1]))
 

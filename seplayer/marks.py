@@ -4,6 +4,7 @@ import json
 import os
 import time
 
+from . import check
 from . import state as statelib
 
 FILE = "folder_marks.json"
@@ -16,10 +17,12 @@ def _key(path):
 
 class Marks:
     def __init__(self):
-        self._marks, self._below, self._albums = {}, {}, {}
+        self._marks, self._below, self._albums, self._loose = {}, {}, {}, {}
         try:
             with open(self._file(), encoding="utf-8") as fh:
-                for m in json.load(fh)["marks"]:
+                data = json.load(fh)
+                self._loose = {_key(p): bool(on) for p, on in (data.get("loose") or {}).items()}
+                for m in data["marks"]:
                     if m["mark"] in (OK, TODO) or m.get("fine"):
                         self._marks[_key(m["path"])] = {"path": m["path"], "mark": m["mark"], "sign": m.get("sign") or "",
                                                     "at": m.get("at") or "", "fine": list(m.get("fine") or ())}
@@ -38,7 +41,7 @@ class Marks:
     def _save(self):
         tmp = self._file() + ".tmp"
         with open(tmp, "w", encoding="utf-8") as fh:
-            json.dump({"marks": list(self._marks.values())}, fh, ensure_ascii=False, indent=1)
+            json.dump({"marks": list(self._marks.values()), "loose": self._loose}, fh, ensure_ascii=False, indent=1)
         os.replace(tmp, self._file())
 
     def get(self, path):
@@ -58,6 +61,28 @@ class Marks:
         fine = [k for k in self.fine(path) if k != kind] + [kind] * bool(on)
         old = self._marks.get(_key(path)) or {"mark": None, "at": "", "sign": ""}
         self._put(path, old["mark"], sign or old["sign"], old["at"], fine)
+
+    def chosen_loose(self, path):
+        """(Hier selbst festgelegt?, Einzeltitel?) vom nächsten Ordner aufwärts, sonst None."""
+        at = start = _key(path)
+        while at not in self._loose:
+            at, last = os.path.dirname(at), at
+            if at == last:
+                return None
+        return at == start, self._loose[at]
+
+    def is_loose(self, path, above=None):
+        """Einzeltitel statt Album (check.is_loose); `above`: liegen darunter noch Alben?"""
+        return bool(check.is_loose(path, self.below(path)[0] > 0 if above is None else above, self.chosen_loose(path)))
+
+    def set_loose(self, path, on):
+        """Gilt auch für alles darunter; was dort einzeln festgelegt war, ist damit überholt. None: wieder von selbst erkennen."""
+        key = _key(path)
+        self._loose = {k: v for k, v in self._loose.items() if not k.startswith(key.rstrip(os.sep) + os.sep)}
+        self._loose[key] = on
+        if on is None:
+            del self._loose[key]
+        self._save()
 
     def verdict(self, path):
         """Was der Nutzer zu diesem Ordner gesagt hat, für die Prüfung."""

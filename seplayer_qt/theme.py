@@ -133,6 +133,8 @@ QLineEdit#cell {{ border-radius: 0; padding: 0 8px; border-color: {c['acc']}; }}
 QListWidget#albums {{ background: {c['bg']}; border: 0; border-radius: 0; padding: 6px; }}
 #home {{ background: {c['bg']}; }}
 QLabel#homehead {{ font-size: 15px; font-weight: 700; }}
+QPushButton#pill {{ background: transparent; border: 1px solid {c['off']}; border-radius: 11px; padding: 2px 11px; color: {c['fg']}; }}
+QPushButton#pill:hover {{ background: {c['hover']}; border-color: {c['acc']}; }}
 QPushButton#homelink {{ background: transparent; border: 0; padding: 2px 4px; color: {c['acc']}; }}
 QPushButton#homelink:hover {{ text-decoration: underline; }}
 QPushButton#nav {{ background: transparent; border: 0; border-radius: 6px; padding: 5px 12px; text-align: left;

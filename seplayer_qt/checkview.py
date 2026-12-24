@@ -179,7 +179,9 @@ class CheckBar(QFrame):
         for kind in fine:
             parts.append(f"<a href='fine:{kind}' title='Klick: doch wieder melden' style='color:{theme.colors['dim']}; "
                          f"text-decoration:none'>{check.KINDS.get(kind, 'Datum').replace(' ', '&nbsp;')}:&nbsp;passt&nbsp;so</a>")
-        if "cover" not in fine and not any(f.kind == "cover" for f in result.findings):  # der Nutzer will sehen, dass es passt
+        if result.loose:
+            parts.insert(0, f"<span style='color:{theme.colors['dim']}'>Einzeltitel</span>")
+        elif "cover" not in fine and not any(f.kind == "cover" for f in result.findings):  # der Nutzer will sehen, dass es passt
             parts.insert(0, f"<a href='cover' title='Cover.jpg mit 500×500 liegt im Ordner und steckt in jeder Datei. "
                             f"Klick: anderes Cover nehmen' style='color:{good}; text-decoration:none'>✓&nbsp;Cover&nbsp;passt</a>")
         if not result.errors():
@@ -284,6 +286,7 @@ class _RowDelegate(QStyledItemDelegate):
 class _List(QListView):
     opened = Signal(str)
     mark = Signal(str, object)      # Punkt links angeklickt: Ordner, Stelle für das Menü
+    menu = Signal(object, object)   # rechte Maustaste: Result, Stelle für das Menü
 
     def __init__(self):
         super().__init__()
@@ -297,6 +300,13 @@ class _List(QListView):
         self.setMouseTracking(True)
         self.setVerticalScrollMode(QListView.ScrollPerPixel)
         self.setAccessibleName("Geprüfte Alben")
+        self.setContextMenuPolicy(Qt.CustomContextMenu)
+        self.customContextMenuRequested.connect(self._on_menu)
+
+    def _on_menu(self, pos):
+        index = self.indexAt(pos)
+        if index.isValid():
+            self.menu.emit(index.data(RESULT), self.viewport().mapToGlobal(pos))
 
     def mouseMoveEvent(self, event):
         row = self.indexAt(event.position().toPoint()).row()
@@ -348,9 +358,11 @@ class CheckPage(QWidget):
         top.addWidget(title)
         top.addSpacing(12)
         self.states = {}
-        for key, text, tip in (("open", "Noch nicht fertig", "Alles, was nicht grün ist"), (TODO, "Rot", "Von dir rot markiert"),
+        for key, text, tip in (("open", "Noch nicht fertig", "Alle Alben, die nicht grün sind"), (TODO, "Rot", "Von dir rot markiert"),
                                (OK, "Grün", "Von dir grün markiert"),
-                               ("broken", "Grün mit Fehlern", "Grün markiert, aber die Prüfung findet etwas"), ("all", "Alle", "")):
+                               ("broken", "Grün mit Fehlern", "Grün markiert, aber die Prüfung findet etwas"), ("all", "Alle", ""),
+                               ("loose", "Einzeltitel", "Intros und Titel, die lose bei einem Künstler oder Label liegen. "
+                                "Hier zählen nur Sterne, Titel, Interpret und Genre")):
             chip = self.states[key] = _chip(text, lambda _=False, k=key: self._choose(state=k))
             chip.setToolTip(tip)
             top.addWidget(chip)
@@ -426,7 +438,7 @@ class CheckPage(QWidget):
 
     def _in_state(self, r):
         mark = self.mark_of(r.path)
-        return {"open": mark != OK, "all": True, "broken": mark == OK and bool(r.errors())}.get(self.state, mark == self.state)
+        return {"open": mark != OK and not r.loose, "loose": mark != OK and r.loose, "all": True, "broken": mark == OK and bool(r.errors())}.get(self.state, mark == self.state)
 
     def fill(self):
         self.list.mark_of, self.list.kind = self.mark_of, self.kind
@@ -442,7 +454,7 @@ class CheckPage(QWidget):
             chip.setChecked(key == self.state)
         if self.kind:
             shown = [r for r in shown if any(f.kind == self.kind for f in r.findings)]
-        elif self.state == "open":
+        elif self.state in ("open", "loose"):
             shown = [r for r in shown if r.errors()]
         current, scroll = self.list.currentIndex(), self.list.verticalScrollBar().value()
         path = current.data(RESULT).path if current.isValid() else None

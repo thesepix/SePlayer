@@ -157,6 +157,7 @@ class MainWindow(QMainWindow):
         self._mini_restore = None
         self._dj = None      # gezeigter DJ-Tag, z. B. „Breakcore/New“
         self._album = False  # zeigt die Liste gerade die Albumseite?
+        self._head = None  # Album im großen Kopf, auf der Albumseite oder neben dem Baum
         self._here, self._trail = None, []  # gezeigte Seite und der Weg dorthin (Zurück)
         self.favorites = []  # Ordner mit Herz, die nur SePlayer kennt
 
@@ -488,7 +489,7 @@ class MainWindow(QMainWindow):
         head.artist.clicked.connect(self._open_album_artist)
         head.folder.clicked.connect(self._show_library)
         head.badge.clicked.connect(lambda: self._make_cover())
-        self.library.to_album.clicked.connect(lambda: self.show_album(self._check_target()))
+        head.again.clicked.connect(lambda: self._again_entry(self._head)[1]())
         self.artist.folder.clicked.connect(lambda: self.goto_folder(self.artist.path))
         self.now.clicked.connect(self.show_playing)
         self.lists.folded.connect(lambda closed: self.state.update(playlists_closed=closed))
@@ -518,7 +519,9 @@ class MainWindow(QMainWindow):
         self.tree.mark_of = self._tree_mark
         self.tree.mark_clicked.connect(lambda path: self._mark(path, NEXT[self.marks.get(path)]))
         self.check.mark_of = self.marks.get
-        self.checks.verdict = self.marks.verdict
+        self.checks.verdict, self.checks.loose = self.marks.verdict, self.marks.is_loose
+        self.finder.loose = lambda folder: folder in self.checks.results and self.checks.results[folder].loose
+        self.check.list.menu.connect(self._check_menu)
         self.check.list.opened.connect(self._open_checked)
         self.check.list.mark.connect(self._mark_menu)
         self.check.again.connect(lambda: self._refresh_checks(force=True))
@@ -751,7 +754,9 @@ class MainWindow(QMainWindow):
             bar.show_result(result)
             bar.show_mark(self.marks.get(target))
             bar.setVisible(bool(result.count) and self.state.get("check_bar", True))
-            if self._album:
+            if not self._album and result.count and result.loose == bool(self._head):
+                self._update_view()  # erst jetzt steht fest, ob es ein Album ist
+            if self._head and same_path(self._head, target):
                 self.library.album.set_cover_state(" · ".join(f.text for f in result.findings if f.kind == "cover")
                                                    if result.count else None)
 
@@ -789,6 +794,32 @@ class MainWindow(QMainWindow):
             action = m.addAction(text, lambda mark=mark: self._mark(path, mark))
             action.setCheckable(True)
             action.setChecked(mark == now)
+        m.popup(pos)
+
+    # ---------- Einzeltitel ----------
+    def _is_loose(self, path):
+        """Einzeltitel statt Album? Was die Prüfung am Ordner gesehen hat, gilt; vorher die Übersicht der Sammlung."""
+        shown = self.library.check.result
+        result = shown if shown and same_path(shown.path, path) else self.checks.results.get(path)
+        return result.loose if result else self.marks.is_loose(path)
+
+    def _loose_entry(self, path):
+        on = not self._is_loose(path)
+        return "Als Einzeltitel prüfen" if on else "Als Album prüfen", lambda: self._set_loose(path, on)
+
+    def _set_loose(self, path, on, below=False):
+        self.marks.set_loose(path, on)
+        self.library.check.result = None
+        self._look_at_album()
+        self._refresh_checks(force=True)
+        self.message(f"„{display_name(path)}“ wird jetzt als {'Einzeltitel' if on else 'Alben' if below else 'Album'} geprüft")
+
+    def _check_menu(self, result, pos):
+        m = QMenu(self)
+        m.setAttribute(Qt.WA_DeleteOnClose)
+        for text, slot in sorted([self._loose_entry(result.path), ("Im Dateimanager öffnen", lambda: reveal(result.path)),
+                                  ("In der Bibliothek zeigen", lambda: self._open_checked(result.path))]):
+            m.addAction(text, slot)
         m.popup(pos)
 
     def _marks_changed(self):
@@ -968,9 +999,11 @@ class MainWindow(QMainWindow):
         elif not self._check_root():
             self.check.set_status("", "Trage zuerst in den Einstellungen beim Musikserver deinen Musikordner ein.")
         else:
-            results = self.checks.results.values()
-            self.check.set_status(f"{number(len(results))} Alben geprüft, im Schnitt "
-                                  f"{sum(r.score[0] for r in results) / len(results):.0f} Punkte" if results else "")
+            results = [r for r in self.checks.results.values() if not r.loose]
+            loose = len(self.checks.results) - len(results)
+            self.check.set_status((f"{number(len(results))} Alben geprüft, im Schnitt "
+                                   f"{sum(r.score[0] for r in results) / len(results):.0f} Punkte" if results else "")
+                                  + (f"  ·  {number(loose)} Ordner mit Einzeltiteln" if loose else ""))
 
     def _on_checked(self):
         if self.marks.adopt({r.path: r.sign for r in self.checks.results.values()}):
@@ -1250,7 +1283,8 @@ class MainWindow(QMainWindow):
 
     # ---------- Ordner ----------
     def show_folder(self, path, recursive=False, then=None):
-        """Titel eines Ordners laden (im Hintergrund); `then(tracks)` läuft danach."""
+        """Titel eines Ordners laden (im Hintergrund); `then(tracks)` läuft danach. Bei CD1/CD2 gleich alle CDs."""
+        recursive = recursive or bool(cd_folders(path))
         self._folder, self._recursive = path, recursive
         self._load([path], recursive, then)
 
@@ -1258,9 +1292,10 @@ class MainWindow(QMainWindow):
         """Albumseite: Titel in der Reihenfolge des Albums, CD1/CD2 zusammen."""
         self.search.clear()
         self.lists.selectionModel().clearSelection()
-        if not (self._album and self._folder and same_path(self._folder, path)):
+        if not (self._head and same_path(self._head, path)):
             self.model.set_tracks([])  # sonst stünden kurz fremde Titel unter dem Album
             self.library.album.show_album(path)
+        self._head = path
         self._folder, self._recursive = path, bool(cd_folders(path))
         self._load([path], self._recursive, then or (lambda _tracks: self.table.take_focus()), album=True)
 
@@ -1569,6 +1604,11 @@ class MainWindow(QMainWindow):
         self.table.viewport().update()
         if self.player.current:
             self.now_stars.set_rating(self.model.shown_rating(self.player.current))
+        self._update_again()
+
+    def _update_again(self):
+        if self._head:
+            self.library.album.set_again(self.link.sync is not None, bool(self._in_round(self._head)))
 
     def _in_round(self, folder):
         """Titel der Runde in und unter diesem Ordner."""
@@ -1817,6 +1857,8 @@ class MainWindow(QMainWindow):
         """Ordner laden oder, mit `playlist`, deren Dateien in ihrer Reihenfolge."""
         self._want += 1
         self._playlist, self._album, self._dj = playlist, album, dj
+        if playlist or dj:
+            self._head = None
         self.pages.setCurrentWidget(self.library)
         self.library.set_mode(album, not (playlist or album or dj), bool(dj))
         self._update_mix()
@@ -1838,8 +1880,8 @@ class MainWindow(QMainWindow):
         if self._fresh:
             self._fresh = False
             self.model.playing_path = self.player.current["path"] if self.player.current else None
-            self._set_playlist_order(bool(self._playlist or self._album or self._dj))
-            self.model.set_tracks(album_order(tracks) if self._album else tracks)
+            self._set_playlist_order(bool(self._playlist or self._dj or self._whole_album()))
+            self.model.set_tracks(album_order(tracks) if self._whole_album() else tracks)
             self.table.scrollToTop()
         else:
             self.model.append_tracks(tracks)
@@ -2099,8 +2141,8 @@ class MainWindow(QMainWindow):
             self._unlove(album)
 
     def _shown_path(self):
-        """Wovon das Herz (und Strg+D) gerade handelt: Künstlerseite oder offener Ordner."""
-        return self.artist.path if self.pages.currentWidget() is self.artist else self._folder
+        """Wovon das Herz (und Strg+D) gerade handelt: Künstlerseite, Album im Kopf oder offener Ordner."""
+        return self.artist.path if self.pages.currentWidget() is self.artist else self._head or self._folder
 
     def _love_shown(self):
         if self._shown_path():
@@ -2111,7 +2153,7 @@ class MainWindow(QMainWindow):
         path = self._shown_path()
         self.library.heart.setVisible(bool(self._folder))
         self.library.heart.set_loved(self.is_loved(self._folder), "Ordner")
-        self.library.album.heart.set_loved(self.is_loved(self._folder), "Album")
+        self.library.album.heart.set_loved(self.is_loved(self._head), "Album")
         self.artist.heart.set_loved(self.is_loved(path), "Künstler")
         for view in [self.tree, *self._tile_views()]:
             view.viewport().update()
@@ -2345,7 +2387,7 @@ class MainWindow(QMainWindow):
         self.library.set_mode(False, True)
         if self._album:  # von der Albumseite: derselbe Ordner, jetzt mit Baum und gewohnter Sortierung
             self._album = False
-            self._set_playlist_order(False)
+            self._set_playlist_order(self._whole_album())
             self.tree.select_path(self._folder)
             self._look_at_album()
         if not self._folder:
@@ -2372,13 +2414,14 @@ class MainWindow(QMainWindow):
             self._loader = None
         self._then = self._growing_queue = self._playlist = self._folder = None
         self._recursive = self._album = False
-        self._dj = None
+        self._dj = self._head = None
         self.tree.forget_pending()
         self.lists.forget_pending()
         self.watch.pause()
         self._set_playlist_order(False)
         self.model.set_tracks([])
         self.library.set_mode(False, True)
+        self.library.set_head(False)
         self.pages.setCurrentWidget(self.library)
 
     def _open_tile(self, album):
@@ -2406,10 +2449,25 @@ class MainWindow(QMainWindow):
             return
         self.show_album(album.path)
 
+    def _whole_album(self):
+        """Steht ein ganzes Album in der Liste, also alle CDs? Dann gilt die Reihenfolge des Albums."""
+        return self._album or self._recursive and self._check_target() is not None
+
+    def _show_head(self):
+        """Neben dem Baum: großer Kopf, sobald Titel eines Albums da sind. Bis dahin bleibt der alte, wie die Liste."""
+        if self._album or self._playlist or self._dj or self._loader and self._fresh:
+            return
+        path = self._check_target() if self.model.rowCount() else None
+        path = None if path and self._is_loose(path) else path
+        if path and not (self._head and same_path(self._head, path)):
+            self.library.album.show_album(path)
+        self._head = path
+        self.library.set_head(path is not None)
+
     def _album_plays(self):
-        """Gehört der laufende Titel zum Album auf der Albumseite?"""
+        """Gehört der laufende Titel zum Album im Kopf?"""
         cur = self.player.current
-        return bool(cur and self._album and same_path(album_folder(os.path.dirname(cur["path"])), self._folder))
+        return bool(cur and self._head and same_path(album_folder(os.path.dirname(cur["path"])), self._head))
 
     def _play_shown_album(self):
         if self._album_plays():
@@ -2436,7 +2494,7 @@ class MainWindow(QMainWindow):
         return (names.pop() or "" if len(names) == 1 else ""), None
 
     def _open_album_artist(self):
-        path = self._album_artist(self._folder)[1]
+        path = self._album_artist(self._head)[1]
         if path and any(same_path(path, a.path) for _n, a in self.collection.index.artists):
             self.show_artist(path)
         elif path:
@@ -2658,7 +2716,7 @@ class MainWindow(QMainWindow):
             else:
                 known[path] = track
         order = [known[f] for f in files if f in known]
-        if self._album:
+        if self._whole_album():
             order = album_order(order)
         if [t["path"] for t in self.model.tracks] != [t["path"] for t in order]:
             table = self.table
@@ -2740,8 +2798,9 @@ class MainWindow(QMainWindow):
         self.link.refresh_lists(now=True)
 
     def _reload(self):
-        if self._album:
+        if self._head:
             self.library.album.load_cover()
+        if self._album:
             self.show_album(self._folder)
         elif self._folder:
             self.show_folder(self._folder, self._recursive)
@@ -2778,6 +2837,13 @@ class MainWindow(QMainWindow):
             entries += [(text, lambda to=to: self._mark(path, None if now == to else to)) for to, text in (
                 (marks.OK, "Grün wegnehmen" if now == marks.OK else "Grün markieren: fertig"),
                 (marks.TODO, "Rot wegnehmen" if now == marks.TODO else "Rot markieren: noch offen"))]
+        chosen, below = self.marks.chosen_loose(path), self.marks.below(path)[0] > 0
+        covered = chosen[1] if chosen else self.marks.is_loose(path, False)  # auch alles darunter?
+        if below:
+            entries.append(("Alles hierin als Alben prüfen" if covered else "Alles hierin als Einzeltitel prüfen",
+                            lambda: self._set_loose(path, None if chosen == (True, True) else not covered, True)))
+        if self.marks.is_album(path) and not (below and covered):
+            entries.append(self._loose_entry(path))
         if self.link.sync:
             entries += [("Zu Playlist hinzufügen", None), self._again_entry(path)]
         self._fill_sorted(m, entries, lambda: scan_folder(path, True))
@@ -3011,14 +3077,16 @@ class MainWindow(QMainWindow):
         self._update_nav()
         self.library.title.setText(self._playlist.name if self._playlist else self._dj.replace("/", " ") if self._dj else
                                    display_name(self._folder) if self._folder else "")
-        self.library.to_album.setVisible(self.model.rowCount() > 0 and self._check_target() is not None)
+        self._show_head()
         self._note_place()
         self._update_love()
         self._length = sum(t.get("duration") or 0 for t in self._visible_tracks()) if not self._loader else 0
-        if self._album:
-            name, target = self._album_artist(self._folder)
+        if self._head and not (self._loader and self._fresh and not self._album):
+            name, target = self._album_artist(self._head)
+            part = "" if same_path(self._folder, self._head) else display_name(self._folder)
             self.library.album.set_text(name, target is not None, self.model.rowCount(),
-                                        format_time(self._length) if self._length else "")
+                                        format_time(self._length) if self._length else "", part)
+            self._update_again()
             self._mark_album()
         self._update_foot()
 
@@ -3058,7 +3126,7 @@ class MainWindow(QMainWindow):
             if parent == path:
                 break
             path = parent
-        return parts + [("Alle", self._folder)] if self._recursive and not self._album else parts
+        return parts + [("Alle", self._folder)] if self._recursive and not self._whole_album() else parts
 
     def _update_foot(self):
         if self._foot_timer.isActive():
@@ -3125,7 +3193,7 @@ class MainWindow(QMainWindow):
     def _cover_changed(self):
         self._cover_path = None
         self._update_cover()
-        if self._album:
+        if self._head:
             self.library.album.load_cover()
 
     # ---------- Player ----------

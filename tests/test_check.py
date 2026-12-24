@@ -65,6 +65,25 @@ class TestRules(unittest.TestCase):
         bad = album(rating=0, genre="", comment="www.x.com", track="", title="", artist="", album="", year="", cover="")
         self.assertEqual(points({p.replace(" - ", "_"): f for p, f in bad.items()}, ["a.txt"], None), 0)
 
+    def test_loose_tracks_need_less(self):
+        files = album(track="", album="", year="", cover="")
+        found = check.findings(DIR, files, {DIR: ["a.txt"]}, {DIR: None}, loose=True)
+        self.assertEqual((found, check.score(found, 3, True)[0]), ([], 100))
+        found = check.findings(DIR, album(artist="", rating=0), {}, {}, loose=True)
+        self.assertEqual([f.kind for f in found], ["tags", "sterne"])
+        self.assertEqual(sum(check.LOOSE_POINTS.values()), 100)
+
+    def test_which_folder_is_loose(self):
+        at = lambda *parts: os.path.join("X:" + os.sep, *parts)
+        for folder, above, chosen, loose in (
+                (at("Band"), True, None, True), (at("Band"), False, None, False),
+                (at("Band", "[1996] Hello"), True, None, False),            # Album mit Unterordner
+                (at("#Intros", "Lustiges"), False, None, True), (at("#Intros", "Lustiges"), False, (False, False), False),
+                (at("Band"), True, (True, False), False), (at("Band"), True, (False, False), True),
+                (at("Band", "[1996] Hello"), False, (False, True), True)):
+            with self.subTest(folder=folder, chosen=chosen):
+                self.assertEqual(bool(check.is_loose(folder, above, chosen)), loose)
+
     def test_old_stars(self):
         def found(day, confirmed=""):
             files = album(rated=day)
@@ -132,6 +151,17 @@ class TestMarks(unittest.TestCase):
         os.rename(a, new)
         self.assertTrue(m.adopt({new: "s"}))
         self.assertEqual((marks.Marks().get(new), marks.Marks().get(a)), (marks.OK, None))
+
+    def test_loose_choice_covers_everything_below(self):
+        a, m = self.make("K", "A"), marks.Marks()
+        above = os.path.dirname(a)
+        m.set_loose(a, False)
+        m.set_loose(above, True)
+        self.assertEqual(marks.Marks().chosen_loose(a), (False, True))
+        m.set_loose(a, False)
+        self.assertEqual((m.is_loose(a, False), m.is_loose(above, True)), (False, True))
+        m.set_loose(above, None)
+        self.assertIsNone(marks.Marks().chosen_loose(a))
 
     def test_summary_above(self):
         a, b = self.make("K", "A"), self.make("K", "B")

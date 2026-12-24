@@ -958,6 +958,36 @@ class TestAlbumPage(QtCase):
         head = self.show("Aaron")
         self.assertEqual((head.artist.text(), head.artist.isEnabled()), ("Band", False))
 
+    def test_library_shows_the_head_beside_the_tree(self):
+        self.open("Aaron")
+        page, head = self.win.library, self.win.library.album
+        self.assertEqual((head.isVisible(), page.head.isVisible(), page.folders.isVisible()), (True, False, True))
+        self.assertEqual((head.name.text(), head.folder.isVisible(), page.filter.isVisible()), ("Aaron", False, True))
+        self.assertFalse(head.again.isVisible())  # ohne Musikserver
+        page.filter.setText("beta")
+        self.assertEqual(len(self.win._visible_tracks()), 1)
+        page.filter.clear()
+        head.play.click()
+        self.wait(self.playing)
+        self.wait(lambda: head.play.name == "pause")
+        self.go("Music")  # kein Album: die schmale Zeile, das Filterfeld wieder dort
+        self.assertEqual((head.isVisible(), page.head.isVisible(), page.filter.isVisible()), (False, True, True))
+        self.show("Aaron")
+        self.assertEqual((page.folders.isVisible(), page.filter.isVisible(), head.folder.isVisible()), (False, False, True))
+        self.win._show_library()
+        self.assertTrue(head.isVisible() and page.filter.isVisible())
+
+    def test_library_shows_all_discs_or_just_one(self):
+        self.open("Music", "[1999] Töne")
+        head = self.win.library.album
+        order = [os.path.relpath(t["path"], self.album).split(os.sep)[0] for t in self.win._visible_tracks()]
+        self.assertEqual(order, ["CD1", "CD1", "CD2", "CD2", "CD10", "CD10"])
+        self.assertNotIn("Alle", [text for text, _path in self.win._path_parts()])
+        self.go("Music", "[1999] Töne", "CD2")
+        self.assertEqual((head.name.text(), self.win.model.rowCount()), ("Töne", 2))
+        self.assertIn("CD2", head.info.text())
+        self.assertEqual(self.win._shown_path(), self.album)  # das Herz gilt dem ganzen Album
+
     def test_play_pause_shuffle_and_rest_of_album(self):
         self.open()
         head = self.show("Aaron")
@@ -983,7 +1013,7 @@ class TestAlbumPage(QtCase):
         self.assertEqual([t["title"] for t in self.win._visible_tracks()], ["Alpha", "Beta"])
         head.folder.click()
         self.assertTrue(self.win.library.folders.isVisible())
-        self.assertFalse(head.isVisible())
+        self.assertTrue(head.isVisible())
         self.assertEqual(self.current(), "Aaron")
         self.assertEqual([t["title"] for t in self.win._visible_tracks()], ["Beta", "Alpha"])
         self.win.go_back()
@@ -2162,6 +2192,19 @@ class TestRound(TestFromPhone):
         self.assertEqual(self.win.again.status.text(), "1 von 1 Album fertig")
         self.assertEqual(self.win.link.playlists, [])  # die Playlists der Runde bleiben unsichtbar
 
+    def test_button_in_the_album_head(self):
+        self.open("Aaron")
+        button = self.win.library.album.again
+        self.wait(button.isVisible)
+        button.click()
+        self.wait(lambda: self.win.pages.currentWidget() is self.win.again, msg="beim Starten")
+        self.synced()
+        self.go("Aaron")
+        self.assertEqual(button.text(), "Wird neu bewertet")
+        button.click()
+        self.synced()
+        self.assertEqual((button.text(), self.names()), ("Neu bewerten", {}))
+
     def test_taking_stars_away_brings_the_old_ones_back(self):
         self.start()
         self.go("Aaron")
@@ -3285,6 +3328,29 @@ class TestCheck(QtCase):
         self.assertEqual(page.list.model().rows[-1].path, self.album)
         self.assertIn("im Schnitt", page.status.text())
 
+    def test_loose_tracks_have_their_own_tab(self):
+        gonic.save_config({"enabled": False, "music_dir": self.base})
+        loose = self.path("Music", "Lose.wav")
+        shutil.copy(self.path("Aaron", "01 - Alpha.wav"), loose)
+        self.open("Music")
+        self.assertNotIn("cover", self.checked())
+        self.assertTrue(self.bar().result.loose)
+        self.assertFalse(self.win.library.album.isVisible())   # kein Album, kein Albumkopf
+        self.win.nav.buttons["check"].click()
+        self.wait(lambda: self.win.checks.ready, msg="beim Durchsehen")
+        page, music = self.win.check, self.path("Music")
+        shown = lambda: [r.path for r in page.list.model().rows]
+        self.assertNotIn(music, shown())
+        self.assertIn("1 Ordner mit Einzeltiteln", page.status.text())
+        page.states["loose"].click()
+        self.assertEqual(shown(), [music])
+        text, change = self.win._loose_entry(self.album)
+        self.assertEqual(text, "Als Einzeltitel prüfen")
+        change()
+        self.wait(lambda: self.album in shown(), msg="beim Umstellen")
+        self.win._loose_entry(self.album)[1]()
+        self.wait(lambda: shown() == [music], msg="beim Zurückstellen")
+
     def test_second_scan_reads_nothing_again(self):
         self.open("Aaron")
         self.win.checks.refresh(self.base)
@@ -3311,12 +3377,9 @@ class TestCheck(QtCase):
         self.win.library.album.folder.click()
         self.assertIn("cover", self.checked())
         self.assertFalse(self.win._album)
-        self.assertTrue(self.win.library.to_album.isVisible())
-        self.win.library.to_album.click()
-        self.loaded()
-        self.assertTrue(self.win._album)
-        self.assertEqual(self.win._folder, self.album)
-        self.checked()
+        head = self.win.library.album
+        self.assertEqual((head.isVisible(), self.win.library.folders.isVisible(), head.folder.isVisible()), (True, True, False))
+        self.wait(badge.isVisible)
 
     def test_folder_above_albums_has_no_check(self):
         self.open("Music", "Album1")
@@ -3325,7 +3388,7 @@ class TestCheck(QtCase):
         self.loaded()
         self.settle(400)
         self.assertFalse(self.bar().isVisible())
-        self.assertFalse(self.win.library.to_album.isVisible())
+        self.assertFalse(self.win.library.album.isVisible())
 
     def test_properties_say_whether_the_cover_fits(self):
         path = os.path.join(self.album, "01 - Alpha.wav")

@@ -25,6 +25,9 @@ Eigener Zustand in `state_qt.json`. Beim ersten Start werden Favoriten, Ordner u
   zwei Jahren vergeben wurden (`SEPLAYER_RATED` in der Datei oder Tag der grünen Markierung), sind nur ein Hinweis und kosten nichts.
 - `seplayer/inbox.py`, `seplayer_qt/phoneinbox.py`: Sterne und Genres vom Handy. Die App legt Titel in Playlists wie
   „Handy Sterne 4“ oder „Handy Genre Braindance, Glitch“, SePlayer schreibt sie in die Dateien und leert die Playlists.
+- Einzeltitel (test34): Ordner, die kein Album sind (`check.is_loose`: darunter liegen Alben, oder „Intros“ im Pfad; der Nutzer
+  kann es je Ordner festlegen, `marks.set_loose`). Eigener Reiter auf „Prüfen“, eigene Punkte (`LOOSE_POINTS`), kein Vergleich mit MusicBrainz.
+- Bibliothek (test34): bei einem Album steht der große Albumkopf neben dem Baum (`MainWindow._show_head`), sonst die schmale Zeile.
 - `seplayer/rounds.py`, `seplayer_qt/roundview.py`, am Handy `Round.kt`: „Neu bewerten“. Der gemeinsame Stand liegt in
   Playlists wie „Neu bewerten, früher 4“ und „Neu bewertet am 2026-12-23“; die alten Sterne werden nur ausgeblendet.
 - `seplayer/genres.py`: Genres zum Antippen, Hauptgenre plus Unterart; dieselbe Liste steht in der App (`Genres.kt`).
