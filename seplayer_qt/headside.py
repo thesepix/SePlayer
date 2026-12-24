@@ -12,7 +12,7 @@ from seplayer.check import norm
 from seplayer.missing import Artist, Busy, Offline, Refused
 
 from . import theme
-from .albums import _Covers
+from .albums import _Covers, trim
 from .collection import Job
 
 ASK_MS = 700          # so lange muss ein Album offen sein, bevor online gefragt wird
@@ -288,6 +288,7 @@ class _Strip(QWidget):
         self.load()
 
     def load(self):
+        trim(self.covers, [a.path for a in self.albums])
         want = [a.path for a in self.albums[:self.count] if a.path not in self.covers]
         if self._job and self._job.paths == want:
             return

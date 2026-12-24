@@ -574,7 +574,7 @@ private fun MiniPlayer() {
             Cover(song.cover, 46.dp)
             Column(Modifier.weight(1f).padding(horizontal = 12.dp)) {
                 Line(song.title, 15.sp, bold = true)
-                Line(if (Play.failed) "Wartet auf Verbindung" else
+                Line(if (Play.broken) "Lässt sich nicht abspielen" else if (Play.failed) "Wartet auf Verbindung" else
                     listOf(song.artist, Genres.shown(Lib.genreOf(song))).filter { it.isNotEmpty() }.joinToString(" · "), 13.sp, C.dim)
             }
             Press(if (Play.playing) Icons.pause else Icons.play, if (Play.playing) "Pause" else "Abspielen") { Play.toggle() }
@@ -616,7 +616,7 @@ private fun FullPlayer() {
                     })
                 Row(Modifier.fillMaxWidth(), Arrangement.SpaceBetween) {
                     Line(time((drag?.let { (it * Play.duration).toLong() } ?: Play.position) / 1000), 13.sp, C.dim)
-                    if (Play.failed) Line("Wartet auf Verbindung", 13.sp, C.heart)
+                    if (Play.failed) Line(if (Play.broken) "Lässt sich nicht abspielen" else "Wartet auf Verbindung", 13.sp, C.heart)
                     Line(time(Play.duration / 1000), 13.sp, C.dim)
                 }
                 Row(Modifier.fillMaxWidth().padding(vertical = 8.dp), Arrangement.SpaceBetween, Alignment.CenterVertically) {

@@ -1141,6 +1141,24 @@ class TestHome(QtCase):
         self.assertEqual({row.item(i).data(Qt.UserRole + 1).path for i in range(row.count())},
                          {self.path(n) for n in ("Aaron", "AK1200")})
 
+    def test_collection_recovers_from_an_error(self):
+        from seplayer_qt import collection
+        c = collection.Collection()
+        with mock.patch.object(collection, "scan", side_effect=ValueError), mock.patch.object(collection.errorlog, "write"):
+            c.refresh([self.base])
+            self.wait(lambda: c._job is None, msg="Fehler")
+        c.refresh([self.base])
+        self.wait(lambda: c.ready, msg="zweiter Versuch")
+        self.assertTrue(c.index.newest)
+
+    def test_only_shown_covers_stay_in_memory(self):
+        from seplayer_qt.albums import trim
+        covers = {str(n): n for n in range(401)}
+        trim(covers, ["5", "7"])
+        self.assertEqual(covers, {"5": 5, "7": 7})
+        trim(covers, [])
+        self.assertEqual(len(covers), 2)
+
     def test_index_newest_by_creation_not_by_edit(self):
         from seplayer_qt.collection import Index
         index = Index([("R/A/Alt", 99, ["1.mp3"], 1), ("R/A/Doppel/CD1", 5, ["1.mp3"], 2),

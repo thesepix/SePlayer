@@ -6,11 +6,13 @@ zusammen als ein Album, nämlich der Ordner darüber (Nutzerwunsch)."""
 import os
 import re
 import time
+import traceback
 import unicodedata
 from dataclasses import dataclass
 
 from PySide6.QtCore import QObject, QRunnable, QThreadPool, Signal
 
+from seplayer import errorlog
 from seplayer import tags as taglib
 from seplayer.gonic import Album
 
@@ -164,10 +166,11 @@ class Index:
 
 class _Signals(QObject):
     done = Signal(object)
+    failed = Signal()
 
 
 class Job(QRunnable):
-    """Führt `work(cancelled)` im Hintergrund aus und meldet das Ergebnis über `signals.done`."""
+    """Führt `work(cancelled)` im Hintergrund aus und meldet das Ergebnis über `signals.done`, einen Fehler über `failed`."""
 
     def __init__(self, work):
         super().__init__()
@@ -176,7 +179,13 @@ class Job(QRunnable):
         self.signals = _Signals()
 
     def run(self):
-        result = self.work(lambda: self.cancelled)
+        try:
+            result = self.work(lambda: self.cancelled)
+        except Exception:
+            errorlog.write(traceback.format_exc())
+            if not self.cancelled:
+                self.signals.failed.emit()
+            return
         if not self.cancelled:
             self.signals.done.emit(result)
 
@@ -206,6 +215,7 @@ class Collection(QObject):
             return Index(folders, roots)
         self._job = Job(work)
         self._job.signals.done.connect(self._on_done)
+        self._job.signals.failed.connect(self.stop)  # beim nächsten Mal wieder versuchen
         QThreadPool.globalInstance().start(self._job)
 
     def _on_done(self, index):

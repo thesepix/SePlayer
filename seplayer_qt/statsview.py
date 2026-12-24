@@ -69,6 +69,8 @@ class History(QObject):
                 problem = ""
             except (missing.Offline, missing.Busy, plays.Unknown) as exc:
                 problem = str(exc)
+            except Exception as exc:  # unerwartete Antwort
+                problem = f"Unerwartete Antwort von ListenBrainz ({type(exc).__name__})"
             try:
                 self.named.emit(name, problem)
             except RuntimeError:
@@ -111,6 +113,8 @@ class History(QObject):
                 problem = str(exc)
             except sqlite3.Error as exc:
                 problem = f"Der Verlauf lässt sich nicht speichern: {exc}"
+            except Exception as exc:  # unerwartete Antwort
+                problem = f"Unerwartete Antwort von ListenBrainz ({type(exc).__name__})"
             tell(problem, True)
         threading.Thread(target=work, name="plays", daemon=True).start()
 

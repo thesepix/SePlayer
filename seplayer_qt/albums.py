@@ -35,6 +35,14 @@ def cover_files(path):
         level = [d for folder in level[:3] for d in subfolders(folder)]
 
 
+def trim(covers, shown, most=400):
+    """Nach vielen besuchten Alben nur die gezeigten Cover behalten, sonst wächst der Speicher den ganzen Tag."""
+    if len(covers) > most:
+        keep = set(shown)
+        for path in [p for p in covers if p not in keep]:
+            del covers[path]
+
+
 class _Covers(QRunnable):
     """Liest die Cover nacheinander im Hintergrund (aus der ersten Datei, die eines hat)."""
 
@@ -202,6 +210,7 @@ class AlbumView(QListWidget):
         if not self.isVisible():
             return
         paths = [self.item(i).data(ALBUM).path for i in range(self.count())]
+        trim(self.covers, paths)
         missing = [p for p in paths if p and p not in self.covers]
         self.stop()
         if missing:

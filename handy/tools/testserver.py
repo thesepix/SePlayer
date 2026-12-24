@@ -5,7 +5,8 @@
 Im nachgebauten Handy heißt die Adresse http://10.0.2.2:4747, Benutzer „tester“, Passwort „geheim“.
 Unter /log steht, was die App gemeldet hat, unter /lists, was in den Playlists steht; /set?queue=pc tut so, als hätte der PC weitergespielt, /set?slow=20 bremst
 „gehört“, /set?drop=<Playlist>:<Titel-ID> nimmt am PC etwas aus einer Playlist /set?rate=<Titel-ID>:<Sterne>
-bewertet am PC, /set?genre=<Titel-ID>:<Genre> ändert dort das Genre."""
+bewertet am PC, /set?genre=<Titel-ID>:<Genre> ändert dort das Genre, /set?broken=<Titel-ID>,… liefert
+statt dieser Titel eine Fehlermeldung."""
 import hashlib
 import io
 import json
@@ -37,7 +38,7 @@ GENRES = {"Hidden Garden EP": "Braindance, Glitch", "Kopfkino": "Breakcore", "Gl
           "Große Kiste": "Other"}
 SECONDS = 24
 dirs, songs, albums, stars, hearts, log = {}, {}, {}, {}, {}, []
-state = {"queue": None, "slow": 0.0}
+state = {"queue": None, "slow": 0.0, "broken": []}
 
 for folder, artist, title, given in ALBUMS:
     parts = folder.split("/")
@@ -221,6 +222,8 @@ class Handler(BaseHTTPRequestHandler):
             if "genre" in p:
                 key, _, text = p["genre"][0].partition(":")
                 songs[key]["genre"] = text
+            if "broken" in p:
+                state["broken"] = p["broken"][0].split(",")
             if "drop" in p:
                 key, _, one = p["drop"][0].partition(":")
                 playlists[key]["songs"].remove(one)
@@ -228,6 +231,8 @@ class Handler(BaseHTTPRequestHandler):
             return self.send(b"ok")
         if name == "lists":
             return self.send(json.dumps({v["name"]: v["songs"][:30] for v in playlists.values()}).encode())
+        if name == "stream" and p["id"][0] in state["broken"]:
+            return self.send(json.dumps({"subsonic-response": {"status": "failed", "error": {"code": 70}}}).encode(), "application/json")
         if name in ("stream", "getCoverArt") and "error" not in answer("ping", p):
             log.append([time.strftime("%H:%M:%S"), name, p["id"][0], self.headers.get("Range")])
             return (self.send(tones.get(p["id"][0]) or tones.setdefault(p["id"][0], tone(p["id"][0])), "audio/wav") if name == "stream"

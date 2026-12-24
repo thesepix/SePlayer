@@ -82,6 +82,8 @@ class PlaybackService : MediaSessionService() {
     private var sinceReport = 0
     private var gliding: Job? = null
     private var measuring: Job? = null
+    private var auto = false        // der Titel kam von selbst an die Reihe
+    private var skipping = false
     private var waiting = false     // Netz weg: geht weiter, sobald es zurück ist
 
     override fun onCreate() {
@@ -216,6 +218,8 @@ class PlaybackService : MediaSessionService() {
     private inner class Watch : Player.Listener {
         override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
             fresh()
+            auto = skipping || reason == Player.MEDIA_ITEM_TRANSITION_REASON_AUTO
+            skipping = false
             level(false)
             if (reason != Player.MEDIA_ITEM_TRANSITION_REASON_PLAYLIST_CHANGED || player.playWhenReady) report()
         }
@@ -238,6 +242,14 @@ class PlaybackService : MediaSessionService() {
         override fun onPlayerError(error: PlaybackException) {
             waiting = error.errorCode in 2000..2999
             report()
+            if (error.errorCode !in 3000..4999) return
+            // nicht lesbar: vielleicht liegt eine Fehlermeldung des Servers im Zwischenspeicher
+            player.currentMediaItem?.song()?.let(Loudness::forget)
+            if (auto && player.hasNextMediaItem()) {
+                skipping = true
+                player.seekToNextMediaItem()
+                player.prepare()
+            }
         }
     }
 
@@ -265,6 +277,7 @@ object Play {
     var playing by mutableStateOf(false)     // soll spielen (auch während des Ladens)
     var loading by mutableStateOf(false)
     var failed by mutableStateOf(false)
+    var broken by mutableStateOf(false)      // die Datei lässt sich nicht lesen, das Netz ist da
     var ended by mutableStateOf(false)       // durchgehört
     var shuffle by mutableStateOf(false)
     var position by mutableStateOf(0L)
@@ -298,6 +311,7 @@ object Play {
         playing = p.playWhenReady && p.playbackState != Player.STATE_ENDED && p.playbackState != Player.STATE_IDLE
         loading = p.playbackState == Player.STATE_BUFFERING && p.playWhenReady
         failed = p.playerError != null
+        broken = (p.playerError?.errorCode ?: 0) in 3000..4999
         ended = p.playbackState == Player.STATE_ENDED
         shuffle = p.shuffleModeEnabled
         tick()

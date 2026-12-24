@@ -21,6 +21,7 @@ import java.nio.ByteOrder
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
 
@@ -41,6 +42,11 @@ object Loudness {
 
     fun cache(): SimpleCache = cache ?: SimpleCache(File(Lib.context.cacheDir, "stream"),
         LeastRecentlyUsedCacheEvictor(ROOM), StandaloneDatabaseProvider(Lib.context)).also { cache = it }
+
+    /** Das Gespeicherte dieses Titels ist unbrauchbar: beim nächsten Mal neu holen. */
+    fun forget(song: Song) {
+        Lib.scope.launch(Dispatchers.IO) { cache().removeResource(streamUri(song).toString()) }
+    }
 
     fun has(id: String) = id in known
 
