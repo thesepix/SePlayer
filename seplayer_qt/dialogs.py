@@ -252,6 +252,8 @@ class PropertiesDialog(QDialog):
                         ok_rating = taglib.write_rating(t["path"], stars, confirm=stars != t.get("rating"))
             if fields and ok_fields:
                 t.update(fields)
+                if "year" in fields and not str(t.get("date") or "").startswith(fields["year"] or "-"):
+                    t["date"] = fields["year"]
                 if "comment" in fields:
                     t["old_comment"] = fields["comment"]
             if rate and ok_rating:

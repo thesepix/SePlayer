@@ -94,6 +94,7 @@ class Player(QObject):
         self.loop_mode = "off"
         self._pending_seek = None
         self._pending_pause = False
+        self._auto = False      # ist der Titel von selbst an der Reihe?
         self.user_started = False
         self.user_played.connect(self._on_user_played)
         self.mp.positionChanged.connect(self._on_position)
@@ -144,13 +145,14 @@ class Player(QObject):
         self.queue = list(tracks)
         self._load(index, start, paused)
 
-    def _load(self, index, start=0.0, paused=False):
+    def _load(self, index, start=0.0, paused=False, auto=False):
         if not 0 <= index < len(self.queue):
             return
         self.index = index
         track = self.queue[index]
         self._pending_seek = start if start > 0 else None
         self._pending_pause = paused
+        self._auto = auto
         self._level_track(track)
         self.mp.setSource(QUrl.fromLocalFile(track["path"]))
         if paused:
@@ -184,7 +186,7 @@ class Player(QObject):
                 self.mp.stop()
                 return
             nxt = 0
-        self._load(nxt)
+        self._load(nxt, auto=auto)
         if not auto:
             self.user_played.emit()
 
@@ -303,3 +305,5 @@ class Player(QObject):
             self.next(auto=True)
         elif status == QMediaPlayer.InvalidMedia:
             self.error.emit("Datei kann nicht abgespielt werden")
+            if self._auto and self.index + 1 < len(self.queue):  # fehlt eine Datei, geht es mit der nächsten weiter
+                QTimer.singleShot(0, self, lambda broken=self.current: self.next(auto=True) if self.current is broken else None)

@@ -4,13 +4,14 @@ import json
 import os
 import sqlite3
 import time
+import traceback
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from functools import cached_property
 
 from PySide6.QtCore import QObject, QRunnable, QThreadPool, Signal
 
-from seplayer import check
+from seplayer import check, errorlog
 from seplayer import state as statelib
 
 from .collection import album_folder, is_cd
@@ -100,7 +101,12 @@ class _Album(QRunnable):
         self.verdict, self.loose = verdict, loose
 
     def run(self):
-        self.signals.done.emit(check_album(self.folder, self.known, self.verdict, self.loose))
+        try:
+            result = check_album(self.folder, self.known, self.verdict, self.loose)
+        except Exception:  # sonst wartete die Prüfung für immer auf dieses Album
+            errorlog.write(traceback.format_exc())
+            result = Result(self.folder, [], "", 0, {})
+        self.signals.done.emit(result)
 
 
 class _Scan(QRunnable):
@@ -114,7 +120,11 @@ class _Scan(QRunnable):
         self.signals = _Signals()
 
     def run(self):
-        results = self._work()
+        try:
+            results = self._work()
+        except Exception:
+            errorlog.write(traceback.format_exc())
+            results = {}
         if results is not None and not self.cancelled:
             self.signals.done.emit(results)
 

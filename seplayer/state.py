@@ -59,8 +59,9 @@ def load_state():
 
 def save_state(state):
     try:
-        with open(state_path(), "w", encoding="utf-8") as fh:
+        with open(state_path() + ".tmp", "w", encoding="utf-8") as fh:
             json.dump(state, fh, ensure_ascii=False, indent=2)
+        os.replace(state_path() + ".tmp", state_path())  # ein Absturz lässt keine halbe Datei zurück
         return True
     except OSError:
         return False

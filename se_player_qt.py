@@ -2,7 +2,6 @@
 import os
 import shutil
 import sys
-import traceback
 
 
 def use_test_config(name):
@@ -25,16 +24,12 @@ def main():
     app.setApplicationName("SePlayer")
     app.setOrganizationName("SePlayer")
 
-    def excepthook(exc_type, exc, tb):
-        text = "".join(traceback.format_exception(exc_type, exc, tb))
-        sys.stderr.write(text)
-        QMessageBox.critical(None, "SePlayer – Fehler", text[-3000:])
-
-    sys.excepthook = excepthook
-
     from seplayer_qt import TEST_EDITION
     if TEST_EDITION and not os.environ.get("SEPLAYER_CONFIG_DIR"):
         use_test_config(TEST_EDITION)
+
+    from seplayer import errorlog
+    errorlog.install(lambda text: QMessageBox.critical(None, "SePlayer – Fehler", text[-3000:]))
 
     from seplayer_qt.window import MainWindow
     win = MainWindow(app)

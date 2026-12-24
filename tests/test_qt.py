@@ -35,7 +35,7 @@ except ImportError:
     HAVE_QT = False
 
 from fake_gonic import PASSWORD, USER, FakeGonic
-from fake_musicbrainz import FakeMusicBrainz, details, master, pressing, single
+from fake_musicbrainz import FakeMusicBrainz, details, master, pressing
 from test_loudness import tone
 from test_traktor import make_nml
 
@@ -117,6 +117,8 @@ class QtCase(unittest.TestCase):
         self.addCleanup(self._discard, win)
         self.win, self.tree, self.table = win, win.tree, win.table
         win.show()
+        if win.width() < 780:
+            win.resize(780, 740)  # Linux hat breitere Schriften, sonst weicht der Albumkopf der Titelliste
         win.activateWindow()
         if folder:
             self.go(*folder)
@@ -1116,7 +1118,9 @@ class TestHome(QtCase):
     def test_new_shows_unfinished_folders_newest_first(self):
         new = self.path("Music")
         os.utime(self.path("Music", "Album1"), (1, 1))
-        taglib.write_rating(self.path("Music", "Album2", "01 - Alpha.wav"), 4)
+        rated = self.path("Music", "Album2", "01 - Alpha.wav")
+        taglib.write_rating(rated, 4)
+        os.utime(rated, (time.time() + 60,) * 2)  # unter Linux zählt auch das Zurückdatieren oben als Änderung
         self.open(new_folder=new)
         self.wait(lambda: self.win.home.new.row.count() > 0, msg="Neu")
         albums = [self.win.home.new.row.item(i).data(Qt.UserRole + 1) for i in range(self.win.home.new.row.count())]
@@ -1607,6 +1611,36 @@ class TestSameLoudness(QtCase):
         self.assertEqual(p.audio.volume(), 1.0)
         self.win.volume.setValue(50)
         self.assertAlmostEqual(p.audio.volume(), 0.5, places=3)
+
+    def broken(self):
+        """Beta ist kaputt, danach kommt Gamma."""
+        shutil.copy(self.path("Aaron", "01 - Alpha.wav"), self.path("Aaron", "03 - Gamma.wav"))
+        taglib.write_metadata(self.path("Aaron", "03 - Gamma.wav"), {"track": "3"})
+        self.open("Aaron")
+        with open(self.path("Aaron", "02 - Beta.wav"), "wb") as fh:
+            fh.write(b"kaputt")
+        return self.win.player
+
+    def test_broken_file_is_skipped(self):
+        p = self.broken()
+        self.win.play_row(0)
+        p.next(auto=True)  # so geht es am Ende von Alpha weiter
+        self.wait(lambda: p.index == 2, msg="auf den übernächsten Titel")
+        self.wait(p.is_playing, msg="auf die Wiedergabe")
+
+    def test_broken_file_started_by_hand_stays(self):
+        p = self.broken()
+        self.win.play_row(0)
+        p.next(auto=True)
+        self.wait(lambda: p.index == 2, msg="auf den übernächsten Titel")
+        self.win.play_row(1)
+        self.settle(300)
+        self.assertEqual(p.index, 1)
+        p.loop_mode = "one"
+        with mock.patch.object(p, "_load", wraps=p._load) as load:
+            p.next(auto=True)
+            self.settle(300)
+        self.assertEqual(load.call_count, 1)  # nicht endlos neu laden
 
     def test_rename_while_measuring(self):
         self.open("Aaron")
@@ -2684,6 +2718,26 @@ class TestDialogs(QtCase):
         d.save()
         meta = taglib.read_metadata(self.path("Aaron", "01 - Alpha.wav"))
         self.assertEqual((meta["album"], meta["rating"], meta["title"]), ("Neues Album", 4, "Alpha"))
+
+    def test_new_year_replaces_the_shown_date(self):
+        taglib.write_metadata(self.path("Aaron", "01 - Alpha.wav"), {"year": "1996-05-01"})
+        d = self.props(0)
+        d.entries["year"].setText("1997")
+        d.save()
+        self.assertEqual(self.win._track_at(0)["date"], "1997")
+
+    def test_dialogs_are_gone_after_use(self):
+        self.open("Aaron")
+        self.wait(lambda: self.win.library.check.result, msg="Prüfung")
+        self.settle(100)
+        tracks = [self.win._track_at(0)]
+        steps = {"PropertiesDialog": lambda: self.win._open_properties(tracks), "CoverDialog": self.win._make_cover,
+                 "OrganizeDialog": lambda: self.win._open_organize(tracks), "PreferencesDialog": self.win._open_preferences}
+        for name, step in steps.items():
+            with mock.patch.object(getattr(window, name), "exec", return_value=0):
+                step()
+            self.app.sendPostedEvents(None, QEvent.DeferredDelete)
+            self.assertEqual([type(d).__name__ for d in self.win.findChildren(dialogs.QDialog)], [], name)
 
     def test_properties_show_cover_size(self):
         d = self.props(0)

@@ -2,6 +2,7 @@
 
 Zustand (Layout, Spalten, Farbschema, letzte Wiedergabe) liegt in state_qt.json."""
 import base64
+import contextlib
 import ctypes
 import json
 import os
@@ -1087,10 +1088,10 @@ class MainWindow(QMainWindow):
     def _trash_others(self):
         result = self.library.check.result
         paths = next((f.paths for f in result.findings if f.kind == "dateien"), [])
-        dialog = TrashDialog(self, result.path, paths)
-        if not dialog.exec():
-            return
-        chosen = dialog.chosen()
+        with shown(TrashDialog(self, result.path, paths)) as dialog:
+            if not dialog.exec():
+                return
+            chosen = dialog.chosen()
         stuck = trash(chosen)
         if stuck:
             QMessageBox.warning(self, "Papierkorb", "Ließ sich nicht löschen:\n" + "\n".join(stuck[:10]))
@@ -1115,15 +1116,15 @@ class MainWindow(QMainWindow):
             result = check_album(folder, {})
         if not result:
             return False
-        dialog = CoverDialog(self, result.path, list(result.files), self.player.release_file)
-        done = bool(dialog.exec())
-        if done:
-            for path in result.files:
-                self.watch.note(path)
-            for view in self._tile_views():
-                view.covers.pop(result.path, None)
-            self._cover_changed()
-            self.message("Cover.jpg ist fertig" + (" und in den Dateien" if dialog.embed.isChecked() and not dialog.failed else ""))
+        with shown(CoverDialog(self, result.path, list(result.files), self.player.release_file)) as dialog:
+            done = bool(dialog.exec())
+            if done:
+                for path in result.files:
+                    self.watch.note(path)
+                for view in self._tile_views():
+                    view.covers.pop(result.path, None)
+                self._cover_changed()
+                self.message("Cover.jpg ist fertig" + (" und in den Dateien" if dialog.embed.isChecked() and not dialog.failed else ""))
         self._look_at_album()
         return done
 
@@ -1307,9 +1308,9 @@ class MainWindow(QMainWindow):
             list_id, rule.name if rule else "Mein Radio", False, [("", p) for p in paths], 0))
 
     def _edit_rule(self, rule):
-        dialog = RuleDialog(self, rule)
-        if dialog.exec() and not self.smart.put(dialog.rule()):
-            self.message("Die Liste ließ sich nicht speichern", 8000)
+        with shown(RuleDialog(self, rule)) as dialog:
+            if dialog.exec() and not self.smart.put(dialog.rule()):
+                self.message("Die Liste ließ sich nicht speichern", 8000)
 
     def _remove_rule(self, rule):
         if QMessageBox.question(self, "Liste löschen", f"Liste „{rule.name}“ löschen? Die Titel selbst bleiben.") == QMessageBox.Yes:
@@ -1639,7 +1640,8 @@ class MainWindow(QMainWindow):
             self.show_dj(self._dj)
 
     def _show_old_comments(self):
-        CommentsDialog(self, self.dj.comments()).exec()
+        with shown(CommentsDialog(self, self.dj.comments())) as dialog:
+            dialog.exec()
 
     def _dj_menu(self, tracks):
         """Häkchen für die Titel; bleibt offen, damit mehrere Tags hintereinander gehen."""
@@ -1710,12 +1712,12 @@ class MainWindow(QMainWindow):
                                     "den Einstellungen ein.")
             return
         lists = self.djsync.lists
-        dialog = PhoneDialog(self, self.dj, lists.wants or ([] if lists.known else djlists.DEFAULT))
-        if dialog.exec():
-            self.djsync.set_wants(dialog.wants())
-            self.link.refresh_lists(now=True)
-            if dialog.wants():
-                self.message("DJ-Playlists werden vorbereitet. Beim ersten Mal kann das einige Minuten dauern.", 60000)
+        with shown(PhoneDialog(self, self.dj, lists.wants or ([] if lists.known else djlists.DEFAULT))) as dialog:
+            if dialog.exec():
+                self.djsync.set_wants(dialog.wants())
+                self.link.refresh_lists(now=True)
+                if dialog.wants():
+                    self.message("DJ-Playlists werden vorbereitet. Beim ersten Mal kann das einige Minuten dauern.", 60000)
 
     def _look_at_phone(self):
         if self.djsync.lists.wants:
@@ -1768,15 +1770,15 @@ class MainWindow(QMainWindow):
         paths = scan_folder(folder, True) if folder else []
         if not paths:
             return
-        dialog = OnlineDialog(self, split_name(os.path.basename(folder))[0], paths, self.finder.token)
-        write = dialog.exec()
-        if dialog.answered:
-            try:
-                self.compared.put(folder, dialog.files, dialog.match.edition.source if dialog.found else "")
-            except OSError:
-                pass  # nur das Häkchen fehlt dann beim nächsten Start
-        if write:
-            self._write_online(dialog.chosen())
+        with shown(OnlineDialog(self, split_name(os.path.basename(folder))[0], paths, self.finder.token)) as dialog:
+            write = dialog.exec()
+            if dialog.answered:
+                try:
+                    self.compared.put(folder, dialog.files, dialog.match.edition.source if dialog.found else "")
+                except OSError:
+                    pass  # nur das Häkchen fehlt dann beim nächsten Start
+            if write:
+                self._write_online(dialog.chosen())
         self._update_compared()
 
     def _update_compared(self):
@@ -1940,8 +1942,8 @@ class MainWindow(QMainWindow):
             " Danach geht es von selbst weiter, immer wenn Traktor zu ist." if first else "")) == QMessageBox.Yes
 
     def _choose_newer(self, newer):
-        dialog = NewerStarsDialog(self, newer)
-        return dialog.chosen() if dialog.exec() else None  # abgebrochen: beim nächsten Klick wieder fragen
+        with shown(NewerStarsDialog(self, newer)) as dialog:
+            return dialog.chosen() if dialog.exec() else None  # abgebrochen: beim nächsten Klick wieder fragen
 
     def _settle_traktor(self, plan):
         lines = [f"Datei {'★' * here or '–'}   Traktor {'★' * there or '–'}   {os.path.basename(path)}"
@@ -1956,6 +1958,7 @@ class MainWindow(QMainWindow):
         box.exec()
         if box.clickedButton() in (files, there):
             traktor.settle(plan, box.clickedButton() is files)
+        box.deleteLater()
 
     def _stars_from_server(self, missing):
         if self._ask_changes("Sterne vom Handy", f"Am Server stehen Sterne für {len(missing)} Titel, die in deinen Dateien "
@@ -2853,11 +2856,10 @@ class MainWindow(QMainWindow):
                 return  # inzwischen etwas anderes gewählt
             self._folder, self._recursive = None, False
             self._entries = [i for i, (_id, path) in enumerate(playlist.entries) if path]
-            then = self._play_loaded if play else None
             if note:
-                def then(_tracks):
-                    self.table.verticalScrollBar().setValue(scroll)
+                then = lambda _tracks: self.table.verticalScrollBar().setValue(scroll)
             else:
+                then = self._play_loaded if play else None
                 self._foot_timer.stop()
             self._load([path for _id, path in playlist.entries if path], False, then, playlist)
         self.link.run(lambda shelf: shelf.open(list_id), opened)
@@ -3249,32 +3251,32 @@ class MainWindow(QMainWindow):
         if tracks:
             folders = {album_folder(os.path.dirname(t["path"])) for t in tracks}
             make = (lambda: self._make_cover(next(iter(folders)))) if len(folders) == 1 else None
-            PropertiesDialog(self, tracks, self.player.release_file, self.model.refresh_track,
-                             self._cover_changed, self.model.on_rated, make,
-                             self.state.get("own_genres") or []).exec()
+            with shown(PropertiesDialog(self, tracks, self.player.release_file, self.model.refresh_track, self._cover_changed,
+                                        self.model.on_rated, make, self.state.get("own_genres") or [])) as dialog:
+                dialog.exec()
             self._check_timer.start()
 
     def _open_organize(self, tracks=None):
         tracks = tracks or self.selected_tracks()
         if tracks:
-            dialog = OrganizeDialog(self, tracks, self.player.release_file, self._reload)
-            before = [(t, t["path"]) for t in tracks]
-            done = dialog.exec()
-            for track, old in before:
-                if track["path"] != old and track.get("rating"):
-                    self.link.rate(track)  # für den Server ist es ein neuer Titel ohne Sterne
-            if self.plans.moved({old: t["path"] for t, old in before}):
-                self.mix.refresh()
-                self._read_mix()
-            if done:
-                self.message(dialog.result_text.replace("\n", " "))
+            with shown(OrganizeDialog(self, tracks, self.player.release_file, self._reload)) as dialog:
+                before = [(t, t["path"]) for t in tracks]
+                done = dialog.exec()
+                for track, old in before:
+                    if track["path"] != old and track.get("rating"):
+                        self.link.rate(track)  # für den Server ist es ein neuer Titel ohne Sterne
+                if self.plans.moved({old: t["path"] for t, old in before}):
+                    self.mix.refresh()
+                    self._read_mix()
+                if done:
+                    self.message(dialog.result_text.replace("\n", " "))
 
     def _open_convert(self):
         tracks = self.selected_tracks()
         if tracks:
-            dialog = ConvertDialog(self, tracks, self._reload)
-            if dialog.exec():
-                self.message(dialog.result_text.replace("\n", " "))
+            with shown(ConvertDialog(self, tracks, self._reload)) as dialog:
+                if dialog.exec():
+                    self.message(dialog.result_text.replace("\n", " "))
 
     def _titles_from_filenames(self):
         plan = [(t, title_from_filename(t["filename"])) for t in self.selected_tracks()]
@@ -3605,42 +3607,42 @@ class MainWindow(QMainWindow):
         self._update_view()
 
     def _open_preferences(self):
-        dialog = PreferencesDialog(self, self.dark, self.state.get("autoload_last", True),
-                                   self.state.get("resume_last", True), gonic.load_config(), self.state.get("traktor"),
-                                   self.player.level, self.finder.token)
-        dialog.gonic.attach(self.link)
-        dialog.traktor.attach(self.traktor)
-        accepted = dialog.exec()
-        self.traktor.changed.disconnect(dialog.traktor._show)
-        self.link.upload_changed.disconnect(dialog.gonic._show_upload)
-        if accepted:
-            if dialog.gonic.changed():
-                self.link.close()  # schreibt noch seinen letzten Stand in die alte Datei
-                cfg = dialog.gonic.config(gonic.load_config())
-                if not gonic.save_config(cfg):
-                    QMessageBox.warning(self, "Einstellungen", "Die Einstellungen für gonic ließen sich nicht speichern.")
-                self.link.configure(cfg)
-                self.djsync.configure(self.link.sync)
-                self.inbox.configure(self.link.sync)
-                self.round.configure(self.link.sync)
-                self.message("Abgleich mit gonic ist " + ("eingeschaltet" if self.link.sync else "ausgeschaltet"))
-            self.state["autoload_last"] = dialog.autoload.isChecked()
-            self.state["resume_last"] = dialog.resume.isChecked()
-            self.state["same_loudness"] = dialog.level.isChecked()
-            self.player.set_level(dialog.level.isChecked())
-            if dialog.traktor.changed():
-                self.state["traktor"] = dialog.traktor.config()
-                self._configure_traktor()
-                if self.traktor.fresh:
-                    self.traktor.start()  # vergleicht nur und fragt dann
-            token = dialog.discogs.token()
-            if token != self.finder.token:
-                if not discogs.save_token(token):
-                    QMessageBox.warning(self, "Einstellungen", "Der Schlüssel für Discogs ließ sich nicht speichern.")
-                self.finder.set_token(token)
-            if dialog.dark.isChecked() != self.dark:
-                self._set_dark(dialog.dark.isChecked())
-            self._persist()
+        with shown(PreferencesDialog(self, self.dark, self.state.get("autoload_last", True),
+                                      self.state.get("resume_last", True), gonic.load_config(), self.state.get("traktor"),
+                                      self.player.level, self.finder.token)) as dialog:
+            dialog.gonic.attach(self.link)
+            dialog.traktor.attach(self.traktor)
+            accepted = dialog.exec()
+            self.traktor.changed.disconnect(dialog.traktor._show)
+            self.link.upload_changed.disconnect(dialog.gonic._show_upload)
+            if accepted:
+                if dialog.gonic.changed():
+                    self.link.close()  # schreibt noch seinen letzten Stand in die alte Datei
+                    cfg = dialog.gonic.config(gonic.load_config())
+                    if not gonic.save_config(cfg):
+                        QMessageBox.warning(self, "Einstellungen", "Die Einstellungen für gonic ließen sich nicht speichern.")
+                    self.link.configure(cfg)
+                    self.djsync.configure(self.link.sync)
+                    self.inbox.configure(self.link.sync)
+                    self.round.configure(self.link.sync)
+                    self.message("Abgleich mit gonic ist " + ("eingeschaltet" if self.link.sync else "ausgeschaltet"))
+                self.state["autoload_last"] = dialog.autoload.isChecked()
+                self.state["resume_last"] = dialog.resume.isChecked()
+                self.state["same_loudness"] = dialog.level.isChecked()
+                self.player.set_level(dialog.level.isChecked())
+                if dialog.traktor.changed():
+                    self.state["traktor"] = dialog.traktor.config()
+                    self._configure_traktor()
+                    if self.traktor.fresh:
+                        self.traktor.start()  # vergleicht nur und fragt dann
+                token = dialog.discogs.token()
+                if token != self.finder.token:
+                    if not discogs.save_token(token):
+                        QMessageBox.warning(self, "Einstellungen", "Der Schlüssel für Discogs ließ sich nicht speichern.")
+                    self.finder.set_token(token)
+                if dialog.dark.isChecked() != self.dark:
+                    self._set_dark(dialog.dark.isChecked())
+                self._persist()
 
     def _show_keys(self):
         ctrl = "Cmd" if sys.platform == "darwin" else "Strg"
@@ -3716,7 +3718,7 @@ class MainWindow(QMainWindow):
     def _persist(self):
         cur = self.player.current
         if cur:
-            self.state.update(last_track=cur["path"], last_position=round(self.player.position(), 2),
+            self.state.update(last_track=cur["path"], last_position=round(self.player.resume_position(), 2),
                               last_playing=self.player.is_playing())
         if self._mini_restore is None:  # im Mini-Player gilt weiter die Größe des großen Fensters
             self.state.update(geometry=_b64(self.saveGeometry()), split_side=_b64(self.main.saveState()),
@@ -3772,6 +3774,16 @@ class MainWindow(QMainWindow):
             self.tray.hide()  # kein Geister-Icon
         event.accept()
         QApplication.quit()
+
+
+@contextlib.contextmanager
+def shown(dialog):
+    """Dialog verwenden und danach wirklich löschen. Als Kind des Fensters bliebe er sonst mit allen Bildern bis zum
+    Beenden im Speicher."""
+    try:
+        yield dialog
+    finally:
+        dialog.deleteLater()
 
 
 def reveal(path, select=False):

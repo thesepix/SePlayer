@@ -159,6 +159,7 @@ class ListenBrainz:
                 with urllib.request.urlopen(request, timeout=30) as answer:
                     return (json.load(answer).get("payload") or {}).get("listens") or []
             except urllib.error.HTTPError as exc:
+                exc.close()
                 if exc.code == 404:
                     raise Unknown(f"Bei ListenBrainz gibt es niemanden mit dem Namen „{self.user}“") from exc
                 if wait is None or self.stopped():

@@ -65,6 +65,13 @@ def _rename(old, new, patience=3.0):
             time.sleep(0.1)
 
 
+def _same_file(a, b):
+    try:
+        return os.path.samefile(a, b)
+    except OSError:
+        return False
+
+
 def rename_folder(old, new):
     """Benennt einen Ordner um; wirft OSError, wenn es nicht geht oder es den neuen schon gibt."""
     if os.path.exists(new) and os.path.normcase(old) != os.path.normcase(new):
@@ -88,7 +95,7 @@ def rename_tracks(planned, guard=None):
             continue
         base, ext = os.path.splitext(new_name)
         n = 1
-        while os.path.exists(target):
+        while os.path.exists(target) and not _same_file(track["path"], target):  # nur Groß und Klein anders: dieselbe Datei
             target = os.path.join(folder, f"{base} ({n}){ext}")
             n += 1
         try:
@@ -126,11 +133,16 @@ def convert_target(track, fmt):
 
 def convert_file(src, dst, fmt, ffmpeg):
     codec = ["-c:a", "flac"] if fmt == "flac" else ["-c:a", "libmp3lame", "-b:a", "320k"]
-    args = [ffmpeg, "-hide_banner", "-loglevel", "error", "-y", "-i", src, *codec, dst]
+    tmp = dst + ".teil"  # bricht es ab, liegt keine halbe Musikdatei da
+    args = [ffmpeg, "-hide_banner", "-loglevel", "error", "-y", "-i", src, *codec, "-f", fmt, tmp]
     # sonst blitzt unter Windows je Datei ein Konsolenfenster auf
     flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
     try:
-        return subprocess.run(args, capture_output=True, stdin=subprocess.DEVNULL,
-                              creationflags=flags).returncode == 0
+        if subprocess.run(args, capture_output=True, stdin=subprocess.DEVNULL, creationflags=flags).returncode == 0:
+            os.replace(tmp, dst)
+            return True
     except OSError:
-        return False
+        pass
+    with contextlib.suppress(OSError):
+        os.remove(tmp)
+    return False

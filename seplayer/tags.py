@@ -17,8 +17,9 @@ import stat
 import time
 
 from mutagen import File as MutagenFile
+from mutagen import MutagenError
 from mutagen.id3 import (APIC, COMM, ID3, POPM, TALB, TCOM, TCON, TDRC, TIT2,
-                         TPE1, TPE2, TPOS, TPUB, TRCK, TXXX, UFID)
+                         TPE1, TPE2, TPOS, TPUB, TRCK, TXXX, UFID, ID3NoHeaderError)
 
 AUDIO_EXTENSIONS = {
     ".mp3", ".flac", ".ogg", ".oga", ".wav", ".opus",
@@ -99,35 +100,65 @@ def _id3_save_kwargs(tags, had_tag=True):
     if tags is None or not hasattr(tags, "getall"):
         return {}
     version = getattr(tags, "version", (2, 4, 0)) if had_tag else (2, 3, 0)
-    return {"v2_version": 3 if tuple(version) < (2, 4, 0) else 4}
+    if tuple(version) >= (2, 4, 0):
+        return {"v2_version": 4}
+    _to_v23(tags)
+    return {"v2_version": 3, "v23_sep": None}  # None: mehrere Werte bleiben getrennt
+
+
+# gibt es offiziell erst seit v2.4, Picard und andere schreiben sie aber auch in v2.3: nicht wegwerfen
+_KEEP_IN_V23 = ("TSOA", "TSOP", "TSOT", "TSST", "TMOO", "TDRL", "TDEN", "TDTG", "RVA2", "EQU2")
+
+
+def _to_v23(tags):
+    """mutagen rechnet beim Lesen alles auf v2.4 um. In einer v2.3-Datei muss das Jahr aber in TYER stehen, sonst sehen
+    es Windows und andere Programme nicht."""
+    keep = [f for key in _KEEP_IN_V23 for f in tags.getall(key)]
+    day = _frame_text(next(iter(tags.getall("TDRC")), None))
+    keep += [f for f in tags.getall("TDRC") if len(day) == 7]  # „1997-07“ passt nicht in TYER und TDAT
+    tags.update_to_v23()
+    for frame in keep:
+        tags.add(frame)
+
+
+def _patient(call, path):
+    """`call()`, bis zu dreimal, solange die Datei gesperrt ist; ein Schreibschutz wird aufgehoben. Andere Fehler gehen
+    gleich nach oben. mutagen verpackt Systemfehler in seinen eigenen: der echte steckt in `args`."""
+    for last in (False, False, True):
+        try:
+            return call()
+        except (PermissionError, MutagenError) as exc:
+            if last or not isinstance(exc.args[0] if isinstance(exc, MutagenError) and exc.args else exc, PermissionError):
+                raise
+        try:
+            if not os.access(path, os.W_OK):
+                os.chmod(path, stat.S_IMODE(os.stat(path).st_mode) | stat.S_IWRITE)
+        except OSError:
+            pass
+        time.sleep(0.3)
+
+
+def _open_to_write(path):
+    return _patient(lambda: MutagenFile(_open_path(path)), path)
 
 
 def _save_audio(audio, path, **kwargs):
-    """audio.save() mit Retry bei Windows-Sperre (WinError 32) und read-only-Attribut."""
-    last_exc = None
-    for attempt in range(3):
-        try:
-            audio.save(**kwargs)
-            return True
-        except PermissionError as exc:
-            last_exc = exc
-            try:
-                os.chmod(path, stat.S_IWRITE)
-            except OSError:
-                pass
-            time.sleep(0.3)
-        except Exception as exc:
-            return _err(exc)
-    return _err(last_exc)
+    try:
+        _patient(lambda: audio.save(**kwargs), path)
+        return True
+    except Exception as exc:
+        return _err(exc)
 
 
 def _load_mp3_id3(path):
     """ID3v2 einer MP3 zum Bearbeiten laden -> (tag, had_tag).
     load_v1=False: sonst übernimmt mutagen Felder aus dem ID3v1-Tag am Dateiende (Kommentar,
-    Jahr …) ins ID3v2-Tag, und sie landen beim Speichern dauerhaft dort."""
+    Jahr …) ins ID3v2-Tag, und sie landen beim Speichern dauerhaft dort.
+    Nur wenn die Datei wirklich kein Tag hat, gibt es ein leeres. Jeder andere Fehler (gesperrt, Netz weg, beschädigt)
+    geht nach oben: sonst ersetzte das Speichern alle vorhandenen Tags durch das eine neue."""
     try:
-        return ID3(_open_path(path), load_v1=False), True
-    except Exception:
+        return _patient(lambda: ID3(_open_path(path), load_v1=False), path), True
+    except ID3NoHeaderError:
         return ID3(), False
 
 
@@ -172,23 +203,13 @@ def _save_tag(tag, path, **kwargs):
     den v1-Kommentar verlieren -> mit v1=REMOVE speichern und das Original wieder anhängen.
     (Bis v1.3.53 rief sich die Funktion selbst auf -> Endlosrekursion; war ungenutzt.)"""
     from mutagen.id3 import ID3v1SaveOptions
-    last_exc = None
-    tail = _id3v1_tail(path)
-    for attempt in range(3):
-        try:
-            tag.save(_open_path(path), v1=ID3v1SaveOptions.REMOVE, **kwargs)
-            _restore_id3v1_tail(path, tail)
-            return True
-        except PermissionError as exc:
-            last_exc = exc
-            try:
-                os.chmod(path, stat.S_IWRITE)
-            except OSError:
-                pass
-            time.sleep(0.3)
-        except Exception as exc:
-            return _err(exc)
-    return _err(last_exc)
+    try:
+        tail = _patient(lambda: _id3v1_tail(path), path)
+        _patient(lambda: tag.save(_open_path(path), v1=ID3v1SaveOptions.REMOVE, **kwargs), path)
+        _patient(lambda: _restore_id3v1_tail(path, tail), path)
+        return True
+    except Exception as exc:
+        return _err(exc)
 
 
 def is_audio_file(path):
@@ -374,6 +395,19 @@ def _keep_date(tags, fields):
     return fields
 
 
+def _only_new(tags, fields):
+    """Was schon so dasteht, nicht noch einmal schreiben: Eine Datei kann mehrere Künstler oder Genres haben, der Player zeigt
+    nur den ersten Wert, die anderen gingen verloren. Bei „1/12“ bleibt das „von 12“ stehen."""
+    out = {}
+    for key, value in fields.items():
+        old = _read_text(tags, key) if key in TEXT_FIELDS else None
+        if key in ("track", "disc") and old and value and "/" not in value and "/" in old:
+            value = f"{value}/{old.split('/', 1)[1]}"
+        if key == "comment" or not value or value != old:
+            out[key] = value
+    return out
+
+
 DJ_FIELD = "DJTAGS"
 _DJ_MP4 = "----:com.apple.iTunes:" + DJ_FIELD
 
@@ -449,7 +483,7 @@ def read_dj(path):
     """Nur (DJ-Tags, Kommentar), schnell genug für die ganze Sammlung."""
     try:
         if path.lower().endswith(".mp3"):
-            tags, _had = _load_mp3_id3(path)
+            tags = ID3(_open_path(path), load_v1=False)
         else:
             tags = getattr(MutagenFile(_open_path(path)), "tags", None)
         if tags is None:
@@ -474,7 +508,7 @@ def write_dj(path, text):
             tag, had_tag = _load_mp3_id3(path)
             put(tag)
             return _save_tag(tag, path, **_id3_save_kwargs(tag, had_tag))
-        audio = MutagenFile(_open_path(path))
+        audio = _open_to_write(path)
         if audio is None:
             return _err(RuntimeError("Datei nicht lesbar"))
         had_tag = audio.tags is not None
@@ -517,12 +551,11 @@ def read_rating_or_none(path):
         audio = MutagenFile(_open_path(path))
     except Exception:
         return None
-    if audio is None:
-        return None
-    for _label, _raw, stars in _rating_candidates(audio):
-        if stars > 0:
-            return stars
-    return 0
+    return None if audio is None else _stars(audio)
+
+
+def _stars(audio):
+    return next((stars for _label, _raw, stars in _rating_candidates(audio) if stars > 0), 0)
 
 
 def _set_id3_rating(tags, stars):
@@ -569,7 +602,7 @@ def write_rating(path, stars, confirm=True):
             _set_id3_rating(tag, stars)
             _set_rated(tag, stars, confirm)
             return _save_tag(tag, path, **_id3_save_kwargs(tag, had_tag))
-        audio = MutagenFile(_open_path(path))
+        audio = _open_to_write(path)
         if audio is None:
             return _err(RuntimeError("Datei nicht lesbar"))
         if _is_mp4(audio):
@@ -652,6 +685,7 @@ def read_metadata(path):
     except Exception:
         audio = None
     if audio is not None:
+        meta["rating"] = _stars(audio)
         info = getattr(audio, "info", None)
         if info is not None:
             meta["duration"] = float(getattr(info, "length", 0.0) or 0.0)
@@ -683,7 +717,6 @@ def read_metadata(path):
             meta["disc"] = meta["disc"].split("/")[0]
     if not meta["title"]:
         meta["title"] = os.path.splitext(meta["filename"])[0]
-    meta["rating"] = read_rating(path)
     return meta
 
 
@@ -696,7 +729,7 @@ def has_title(path):
 
 
 def _write_id3(tag, fields):
-    fields = _keep_date(tag, fields)
+    fields = _only_new(tag, _keep_date(tag, fields))
     _write_extra(tag, fields)
     for key, frame_cls in ID3_FRAME_CLASS.items():
         if key in fields:
@@ -716,7 +749,7 @@ def _write_id3(tag, fields):
 
 
 def _write_vorbis(tags, fields):
-    fields = _keep_date(tags, fields)
+    fields = _only_new(tags, _keep_date(tags, fields))
     _write_extra(tags, fields)
     for key, (_id3_keys, vorbis_key) in TEXT_FIELDS.items():
         if key in fields:
@@ -755,7 +788,7 @@ def write_metadata(path, fields):
             tag, had_tag = _load_mp3_id3(path)
             _write_id3(tag, fields)
             return _save_tag(tag, path, **_id3_save_kwargs(tag, had_tag))
-        audio = MutagenFile(_open_path(path))
+        audio = _open_to_write(path)
         if audio is None:
             return _err(RuntimeError("Datei nicht lesbar"))
         if audio.tags is not None and hasattr(audio.tags, "getall"):
@@ -810,7 +843,7 @@ def write_cover(path, image_bytes, mime="image/png"):
             if image_bytes:
                 tag.add(APIC(encoding=3, mime=mime, type=3, desc="Cover", data=image_bytes))
             return _save_tag(tag, path, **_id3_save_kwargs(tag, had_tag))
-        audio = MutagenFile(_open_path(path))
+        audio = _open_to_write(path)
         if audio is None:
             return _err(RuntimeError("Datei nicht lesbar"))
         if _is_mp4(audio):
