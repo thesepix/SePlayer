@@ -248,6 +248,8 @@ class TrackModel(QAbstractTableModel):
         if ok:
             for key, value in fields.items():
                 track[key] = value.split("/")[0] if key in ("track", "disc") else value
+            if "year" in fields and not str(track.get("date") or "").startswith(fields["year"] or "-"):
+                track["date"] = fields["year"]  # sonst bleibt das genaue Datum stehen
             if "comment" in fields:  # daraus kommen die DJ-Tags, solange die Datei keine eigenen hat
                 track["old_comment"] = fields["comment"]
                 if self.on_dj:

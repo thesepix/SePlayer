@@ -215,7 +215,7 @@ def _tags(folder, files, loose=False):
     if m and m[1] != "0000" and not loose:  # [0000] = Jahr unbekannt
         bad = [p for p, f in files.items() if f["year"] and f["year"] != m[1]]
         if bad:
-            out.append(Finding("tags", f"Jahr {files[bad[0]]['year']} statt {m[1]}", bad))
+            out.append(Finding("tags", f"Jahr: Ordner {m[1]}, Titel {files[bad[0]]['year']}", bad, "year"))
     junk = [p for p, f in files.items() if _JUNK_GENRE.match(f["genre"].strip())]
     if junk:
         out.append(Finding("genre", f"Genre „{files[junk[0]]['genre'].strip()}“ sagt nichts", junk))

@@ -52,6 +52,26 @@ def planned_names(tracks, pattern):
     return planned
 
 
+def _rename(old, new, patience=3.0):
+    """os.rename mit Geduld: Die Wiedergabe gibt eine Datei erst nach einem Moment frei (WinError 5, 32, 183)."""
+    end = time.monotonic() + patience
+    while True:
+        try:
+            os.rename(old, new)
+            return
+        except OSError as exc:
+            if getattr(exc, "winerror", None) not in (5, 32, 183) or time.monotonic() > end:
+                raise
+            time.sleep(0.1)
+
+
+def rename_folder(old, new):
+    """Benennt einen Ordner um; wirft OSError, wenn es nicht geht oder es den neuen schon gibt."""
+    if os.path.exists(new) and os.path.normcase(old) != os.path.normcase(new):
+        raise FileExistsError(f"Den Ordner „{os.path.basename(new)}“ gibt es schon.")
+    _rename(old, new)
+
+
 def rename_tracks(planned, guard=None):
     """Benennt um; `guard(path, target)` gibt die spielende Datei kurz frei und setzt sie am
     neuen Namen fort. Rückgabe: (umbenannt, übersprungen, Fehler) als Namenslisten."""
@@ -73,16 +93,7 @@ def rename_tracks(planned, guard=None):
             n += 1
         try:
             with guard(track["path"], target):
-                for attempt in range(3):
-                    try:
-                        os.rename(track["path"], target)
-                        break
-                    except OSError as exc:
-                        # WinError 32/183: noch gesperrt -> kurzer Retry
-                        if getattr(exc, "winerror", None) in (32, 183) and attempt < 2:
-                            time.sleep(0.3)
-                            continue
-                        raise
+                _rename(track["path"], target)
         except Exception as exc:
             errors.append(f"{track['filename']}: {exc}")
             continue

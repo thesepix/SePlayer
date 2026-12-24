@@ -21,6 +21,7 @@ from PySide6.QtWidgets import (QApplication, QFileDialog, QHBoxLayout, QInputDia
 
 from seplayer import check, discogs, djlists, djtags, genres, gonic, inbox, marks, missing, mixplan, plays, rounds, smart, traktor
 from seplayer import state as statelib
+from seplayer.fileops import rename_folder
 from seplayer import tags as taglib
 from seplayer.util import title_from_filename
 
@@ -45,7 +46,7 @@ from .home import RECENT_MAX, HomePage, NavBar, album_of, finished, remember_fol
 from .library import KIND, LIST_ID, PATH, FolderTree, PlaylistList, display_name, has_subfolders, same_path, subfolders
 from .models import (COLUMN_IDS, COLUMNS, GENRE_COL, TrackModel, TrackView, album_order, format_time, load_async,
                      scan_folder)
-from .pages import ArtistPage, LibraryPage, SavedPage, SearchPage, folder_tile, split_name
+from .pages import ArtistPage, LibraryPage, SavedPage, SearchPage, folder_tile, release_text, split_name
 from .player import Player
 from .smartview import RuleDialog, SmartPage
 from .stars import StarBar
@@ -58,7 +59,7 @@ from .widgets import CheckMenu, CollectBar, CoverView, DoneBar, IconButton, NowL
 
 STATE_FILE = "state_qt.json"
 LAYOUT = 2  # erhöhen, wenn gespeicherte Spalten/Aufteilungen nicht mehr passen
-PLAYBAR_H = 88
+PLAYBAR_H = 92
 MINI_WIDTH = 720
 MAX_ADD = 2000  # so viele Titel eines Ordners kommen höchstens auf einmal in eine Playlist
 MISSING_AFTER = 20000  # ms nach dem Start
@@ -342,10 +343,9 @@ class MainWindow(QMainWindow):
         row.addWidget(self.time_total)
         mid = QVBoxLayout()
         mid.setSpacing(0)
-        mid.addStretch(1)
+        mid.setContentsMargins(0, 6, 0, 0)
         mid.addWidget(self.now)
-        mid.addLayout(row)
-        mid.addStretch(1)
+        mid.addLayout(row, 1)  # alles unter dem Titel gehört zum Abspielstreifen
         lay.addLayout(mid, 1)
         lay.addSpacing(8)
 
@@ -859,6 +859,9 @@ class MainWindow(QMainWindow):
         if finding.fix == "letters":
             self._mend_letters(finding.paths)
             return
+        if finding.fix == "year":
+            self._year_menu(finding, pos)
+            return
         kind, result = finding.kind, self.library.check.result
         old_tags = any(not result.files[p]["djtags"] and djtags.effective("", result.files[p]["old_comment"])
                        for p in finding.paths if p in result.files)
@@ -887,6 +890,64 @@ class MainWindow(QMainWindow):
         self._add_overrule(m, finding)
         m.setAttribute(Qt.WA_DeleteOnClose)
         m.popup(pos)
+
+    # ---------- Jahr im Ordnernamen und in den Titeln verschieden ----------
+    def _year_menu(self, finding, pos):
+        """Was stimmt, weiß nur der Nutzer: beide Richtungen anbieten."""
+        result, m = self.library.check.result, QMenu(self)
+        folder, years = result.path, {f["year"] for f in result.files.values()}
+        name = os.path.basename(folder)
+        if len(years) == 1:
+            year = next(iter(years))
+            m.addAction(f"{year} stimmt: Ordner umbenennen …", lambda: self._rename_album(folder, f"[{year}]{name[6:]}"))
+        m.addAction(f"{name[1:5]} stimmt: in die Titel schreiben", lambda: self._write_years(finding.paths, name[1:5]))
+        self._add_overrule(m, finding)
+        m.setAttribute(Qt.WA_DeleteOnClose)
+        m.popup(pos)
+
+    def _write_years(self, paths, year):
+        done = sum(self.model.write_fields(self._track_of(p), {"year": year}) for p in paths)
+        self.library.album.set_release(release_text(self.model.tracks))
+        self.message(f"Jahr {year} in {done} Titel geschrieben")
+
+    def _rename_album(self, old, name):
+        new = os.path.join(os.path.dirname(old), name)
+        text = (f"{os.path.basename(old)}  →  {name}\n\nSterne, Markierung und Mix-Pläne nimmt SePlayer mit. Playlists auf dem Server "
+                "und Traktor kennen die Titel danach noch unter dem alten Ordner.")
+        if self.is_loved(old):
+            text += " Das Herz musst du neu setzen."
+        if QMessageBox.question(self, "Ordner umbenennen", text) != QMessageBox.Yes:
+            return
+        root = os.path.normcase(old) + os.sep
+
+        def moved(path):
+            return new + path[len(old):] if os.path.normcase(path).startswith(root) else path
+        playing = self.player.current
+        try:
+            if playing and moved(playing["path"]) != playing["path"]:
+                with self.player.release_file(playing["path"], moved(playing["path"])):
+                    rename_folder(old, new)
+            else:
+                rename_folder(old, new)
+        except OSError as exc:
+            QMessageBox.warning(self, "Ordner umbenennen", f"Das ging nicht. Vielleicht ist der Ordner noch in einem anderen Programm "
+                                                           f"offen.\n\n{exc.strerror or exc}")
+            return
+        paths = {t["path"]: moved(t["path"]) for t in self.model.tracks}
+        for track in {id(t): t for t in (*self.model.tracks, *self.player.queue)}.values():
+            track["path"] = moved(track["path"])
+        for track in self.model.tracks:
+            if track.get("rating"):
+                self.link.rate(track)  # für den Server ist es ein neuer Titel ohne Sterne
+        if self.plans.moved(paths):
+            self.mix.refresh()
+            self._read_mix()
+        self.state["recent_folders"] = [new if same_path(p, old) else p for p in self.state.get("recent_folders") or []]
+        self._head = None
+        self.show_album(new)
+        self.tree.refresh()
+        self.tree.select_path(new)
+        self.message(f"Ordner heißt jetzt „{name}“")
 
     # ---------- Zweistellige Titelnummern ----------
     def _pad(self, paths):
@@ -1712,6 +1773,7 @@ class MainWindow(QMainWindow):
         finally:
             QApplication.restoreOverrideCursor()
         self._check_timer.start()
+        self._update_view()
         if failed:
             QMessageBox.warning(self, "Online vergleichen", f"Bei {len(failed)} Dateien ging es nicht:\n" + "\n".join(failed[:10])
                                 + f"\n\n{taglib.last_error or ''}")
@@ -3228,6 +3290,7 @@ class MainWindow(QMainWindow):
             part = "" if same_path(self._folder, self._head) else display_name(self._folder)
             self.library.album.set_text(name, target is not None, self.model.rowCount(),
                                         format_time(self._length) if self._length else "", part)
+            self.library.album.set_release(release_text(self.model.tracks))
             self._update_again()
             self._mark_album()
         self._update_foot()

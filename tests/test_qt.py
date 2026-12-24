@@ -834,6 +834,44 @@ class TestWindow(QtCase):
         meta = taglib.read_metadata(files[1])
         self.assertEqual([meta[k] for k in ("label", "catalog", "date", "mb_track", "artist")], ["Warp", "W1", "2001-05-04", "rec-Beta", "Band"])
         self.assertEqual(self.win.model.tracks[0]["label"], "Warp")
+        self.assertEqual(self.win.library.album.release.text(), "Warp  ·  W1  ·  erschienen am 04.05.2001")
+        self.assertTrue(self.win.library.album.release.isVisible())
+
+    def test_year_mismatch_offers_both_ways(self):
+        old = self.path("Music", "[1998] Loada")
+        shutil.copytree(self.path("Music", "Album1"), old)
+        files = [os.path.join(old, n) for n in sorted(os.listdir(old)) if n.endswith(".wav")]
+        for f in files:
+            taglib.write_metadata(f, {"album": "Loada", "year": "1997"})
+        self.open("Music")
+        self.win.show_album(old)
+        self.loaded()
+        self.win._mark(old, window.marks.OK)
+        check = self.win.library.check
+        self.wait(lambda: check.result and any(f.fix == "year" for f in check.result.findings), msg="auf die Prüfung")
+        finding = next(f for f in check.result.findings if f.fix == "year")
+        self.assertEqual(finding.text, "Jahr: Ordner 1998, Titel 1997")
+        self.win.play_row(0)
+        self.wait(self.win.player.is_playing, msg="beim Abspielen")
+        with mock.patch.object(window.QMenu, "popup"):
+            self.win._repair(finding, QPoint(0, 0))
+            menu = [m for m in self.win.findChildren(window.QMenu) if any("stimmt" in a.text() for a in m.actions())][-1]
+        self.assertEqual([a.text() for a in menu.actions()][:2],
+                         ["1997 stimmt: Ordner umbenennen …", "1998 stimmt: in die Titel schreiben"])
+        with mock.patch.object(window.QMessageBox, "question", return_value=window.QMessageBox.Yes):
+            menu.actions()[0].trigger()
+        self.loaded()
+        new = self.path("Music", "[1997] Loada")
+        self.assertTrue(os.path.isdir(new) and not os.path.exists(old))
+        self.assertEqual(os.path.dirname(self.win.player.current["path"]), new)
+        self.wait(self.win.player.is_playing, msg="beim Weiterspielen")
+        self.assertEqual(self.win._head, new)
+        self.wait(lambda: check.result and check.result.path == new, msg="auf die neue Prüfung")
+        self.assertFalse([f for f in check.result.findings if f.fix == "year"])
+        self.wait(lambda: self.win.marks.get(new) == window.marks.OK, msg="auf die Markierung")
+        self.win._write_years([t["path"] for t in self.win.model.tracks], "1996")
+        self.assertEqual({taglib.read_metadata(t["path"])["date"] for t in self.win.model.tracks}, {"1996"})
+        self.assertEqual({t["date"] for t in self.win.model.tracks}, {"1996"})
 
     def test_tempo_and_key_columns(self):
         self.open("Aaron")
@@ -850,6 +888,7 @@ class TestWindow(QtCase):
         bar = self.win.slider
         self.win.play_row(0)
         self.wait(bar.isEnabled, msg="beim Abspielen")
+        self.assertGreater(bar.height(), 50)
         for y in (2, bar.height() - 3):  # ganz oben und ganz unten getroffen
             with mock.patch.object(self.win.player, "seek") as seek, \
                     mock.patch.object(self.win.player, "duration", return_value=100.0):

@@ -1,5 +1,6 @@
 """Seiten im Hauptbereich: Bibliothek (Ordnerbaum + Titelliste, oder Albumkopf + Titelliste), Gemerkt, Künstler und Suche."""
 import os
+from collections import Counter
 import re
 
 from PySide6.QtCore import Qt, QThreadPool, Signal
@@ -63,6 +64,12 @@ class AlbumHead(QFrame):
         self.artist.setMinimumWidth(10)
         self.info = QLabel()
         self.info.setObjectName("hint")
+        self.release = QLabel()   # Label, Katalognummer und genaues Datum, soweit sie in den Dateien stehen
+        self.release.setObjectName("hint")
+        self.release.setTextFormat(Qt.PlainText)
+        self.release.setMinimumWidth(10)
+        self.release.setTextInteractionFlags(Qt.TextSelectableByMouse)
+        self.release.hide()
         self.again = QPushButton("Neu bewerten")
         self.again.setObjectName("pill")
         self.again.setCursor(Qt.PointingHandCursor)
@@ -98,6 +105,7 @@ class AlbumHead(QFrame):
         text.addWidget(self.name)
         text.addWidget(self.artist, 0, Qt.AlignLeft)
         text.addLayout(facts)
+        text.addWidget(self.release)
         text.addSpacing(8)
         text.addLayout(buttons)
         lay = QHBoxLayout(self)
@@ -163,6 +171,10 @@ class AlbumHead(QFrame):
         self.again.setToolTip("Klick: nicht mehr neu bewerten, die alten Sterne gelten wieder" if running else
                               "Noch einmal hören und bewerten, ohne die alten Sterne zu sehen")
 
+    def set_release(self, text):
+        self.release.setText(text)
+        self.release.setVisible(bool(text))
+
     def set_text(self, artist, linked, tracks, length, part=""):
         """`part`: Name des CD-Ordners, wenn nur diese CD offen ist."""
         name, year = split_name(os.path.basename(self._path))
@@ -171,6 +183,18 @@ class AlbumHead(QFrame):
         self.artist.setVisible(bool(artist))
         self.artist.setEnabled(linked)
         self.info.setText("  ·  ".join(x for x in (year, part, f"{tracks} Titel" if tracks else "", length) if x))
+
+
+def release_text(tracks):
+    """„Warp  ·  WARPCD123  ·  erschienen am 17.10.2005“ aus den Tags; nur, was bei den meisten Titeln gleich ist."""
+    def common(key):
+        value, count = Counter(str(t.get(key) or "").strip() for t in tracks).most_common(1)[0]
+        return value if count * 2 > len(tracks) else ""
+    if not tracks:
+        return ""
+    day = re.fullmatch(r"(\d{4})-(\d\d)(?:-(\d\d))?", common("date")[:10])
+    when = "" if not day else f"erschienen am {day[3]}.{day[2]}.{day[1]}" if day[3] else f"erschienen {day[2]}/{day[1]}"
+    return "  ·  ".join(filter(None, (common("label"), common("catalog"), when)))
 
 
 class LibraryPage(QWidget):
