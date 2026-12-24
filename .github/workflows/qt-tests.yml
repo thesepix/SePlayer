@@ -2,8 +2,6 @@ name: Qt-Version testen
 
 # Nur Tests der Qt-Oberfläche auf allen drei Systemen — baut und veröffentlicht nichts.
 on:
-  push:
-    branches: ["wip/qt", "wip/gonic"]
   workflow_dispatch:
 
 permissions:
@@ -30,9 +28,10 @@ jobs:
         run: sudo apt-get update && sudo apt-get install -y libegl1 libgl1 libopengl0 libpulse0 libpulse-mainloop-glib0 libxkbcommon0 libxkbcommon-x11-0 libdbus-1-3 libfontconfig1 libxcb-cursor0 libasound2 libnss3 libva2 libva-drm2 libva-x11-2 libvdpau1 libxv1 libxrandr2
       - run: pip install -r requirements-qt.txt
       - name: Tests
+        shell: bash
         env:
           QT_QPA_PLATFORM: offscreen
-        run: python -m unittest tests.test_qt tests.test_gonic tests.test_rating_spec tests.test_util tests.test_check -v
+        run: python -m unittest $(ls tests/test_*.py | grep -vE 'gui_typeahead|star_column|tree_navigation' | sed 's/\.py$//; s#/#.#g') -v
       - name: Wiedergabe oft wiederholen (findet seltene Hänger)
         if: always()
         shell: bash
