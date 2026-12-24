@@ -19,7 +19,7 @@ from PySide6.QtWidgets import (QApplication, QFileDialog, QHBoxLayout, QInputDia
                                QMainWindow, QMenu, QMessageBox, QPushButton, QSplitter, QStackedWidget,
                                QSystemTrayIcon, QVBoxLayout, QWidget, QWidgetAction)
 
-from seplayer import check, discogs, djlists, djtags, genres, gonic, inbox, marks, missing, mixplan, plays, rounds, smart, traktor
+from seplayer import artistpic, check, discogs, djlists, djtags, genres, gonic, inbox, marks, missing, mixplan, plays, rounds, smart, traktor
 from seplayer import state as statelib
 from seplayer.fileops import rename_folder
 from seplayer import tags as taglib
@@ -42,6 +42,7 @@ from .numbers import Padder, short_numbers
 from .onlineview import OnlineDialog
 from .mixpanel import MixPanel, start_drag
 from .factsview import FactsPage
+from .headside import AlbumStyles, ArtistPictures
 from .home import RECENT_MAX, HomePage, NavBar, album_of, finished, remember_folder
 from .library import KIND, LIST_ID, PATH, FolderTree, PlaylistList, display_name, has_subfolders, same_path, subfolders
 from .models import (COLUMN_IDS, COLUMNS, GENRE_COL, TrackModel, TrackView, album_order, format_time, load_async,
@@ -275,6 +276,9 @@ class MainWindow(QMainWindow):
         self.lost = MissingPage(self.finder)
         self.history = History(self.state.get("listenbrainz_user") or "", self)
         self.facts = FactsPage(self.finder)
+        self.pictures = ArtistPictures(lambda: self.finder.token, self)
+        self.styles = AlbumStyles(self.pictures, self)
+        self._more_of = None
         self.stats, self.smart = StatsPage(self.history), SmartPage()
         self._smart_paths, self._smart_want = {}, None  # zuletzt gezeigte Titel je Liste; Liste, die auf die Sammlung wartet
         self.plans = mixplan.Plans()
@@ -494,6 +498,15 @@ class MainWindow(QMainWindow):
         head.folder.clicked.connect(self._show_library)
         head.badge.clicked.connect(lambda: self._make_cover())
         head.online.clicked.connect(self._compare_online)
+        head.picture.clicked.connect(self._open_album_artist)
+        head.more.head.clicked.connect(self._open_album_artist)
+        head.more.strip.opened.connect(self._open_more)
+        head.customContextMenuRequested.connect(lambda pos: self._picture_menu(head.mapToGlobal(pos)))
+        self.pictures.ready.connect(head.set_picture)
+        self.pictures.note.connect(self.message)
+        self.styles.ready.connect(head.set_styles)
+        self.history.changed.connect(self._update_mine)
+        self.model.track_edited.connect(lambda _track: self._update_mine())
         head.again.clicked.connect(lambda: self._again_entry(self._head)[1]())
         self.artist.folder.clicked.connect(lambda: self.goto_folder(self.artist.path))
         self.now.clicked.connect(self.show_playing)
@@ -2687,6 +2700,53 @@ class MainWindow(QMainWindow):
         names = {t.get("artist") for t in self.model.tracks}
         return (names.pop() or "" if len(names) == 1 else ""), None
 
+    def _update_mine(self):
+        """Wie oft gehört und wie bewertet. Beim Neubewerten bleiben die alten Sterne geheim."""
+        if self._head:
+            self.library.album.set_mine(plays.about_album(self.model.tracks, self.history.heard(), not self._in_round(self._head)))
+
+    def _update_side(self, name, target):
+        """Künstlerbild und weitere Alben, sobald die Titel da sind."""
+        if self._loader or not self.model.tracks:
+            return
+        index = self.collection.index
+        if not self._more_of or self._more_of[0] is not index or self._more_of[1] != target:
+            self._more_of = (index, target, [a for a in index.albums_of(target) if not same_path(a.path, target)] if target else [])
+        albums = self._more_of[2]
+        self.library.album.set_more(name, albums)
+        self.pictures.show(name, target, {split_name(os.path.basename(p))[0] for p in (self._head, *(a.path for a in albums))},
+                           artistpic.is_artist(name, self.model.tracks))
+        self.styles.show(*artistpic.album_names(self.model.tracks, split_name(os.path.basename(self._head))[0]))
+
+    def _open_more(self, album):
+        """Bleibt, wo man ist: neben dem Baum in der Bibliothek, sonst auf der Albumseite."""
+        self.show_album(album.path) if self._album else self.goto_folder(album.path)
+
+    def _picture_menu(self, pos):
+        pics, m = self.pictures, QMenu(self)
+        if not pics.name or not self._head:
+            return
+        state = pics.shelf.state(pics.name)
+        shown = not self.library.album.picture.image.isNull()
+        if self.finder.token and state != artistpic.OWN and state != artistpic.NONE:
+            m.addAction("Anderes Künstlerbild von Discogs" if shown else "Künstlerbild bei Discogs suchen", pics.following)
+        m.addAction("Eigenes Künstlerbild wählen …", self._choose_picture)
+        if state == artistpic.NONE:
+            m.addAction("Künstlerbild wieder zeigen", pics.again)
+        else:
+            if state == artistpic.OWN:
+                m.addAction("Eigenes Künstlerbild wegnehmen", pics.again)
+            if shown:
+                m.addAction("Kein Künstlerbild", pics.hide)
+        m.setAttribute(Qt.WA_DeleteOnClose)
+        m.popup(pos)
+
+    def _choose_picture(self):
+        path, _f = QFileDialog.getOpenFileName(self, "Künstlerbild wählen", self.pictures.folder or "",
+                                               "Bilder (*.jpg *.jpeg *.png *.webp)")
+        if path:
+            self.pictures.choose(path)
+
     def _open_album_artist(self):
         path = self._album_artist(self._head)[1]
         if path and any(same_path(path, a.path) for _n, a in self.collection.index.artists):
@@ -3291,6 +3351,8 @@ class MainWindow(QMainWindow):
             self.library.album.set_text(name, target is not None, self.model.rowCount(),
                                         format_time(self._length) if self._length else "", part)
             self.library.album.set_release(release_text(self.model.tracks))
+            self._update_mine()
+            self._update_side(name, target)
             self._update_again()
             self._mark_album()
         self._update_foot()
@@ -3669,6 +3731,9 @@ class MainWindow(QMainWindow):
         self.watch.stop()
         self.home.stop()
         self.library.album.stop()
+        self.library.album.more.strip.stop()
+        self.pictures.stop()
+        self.styles.stop()
         self.collection.stop()
         self.dj.stop()
         self.checks.stop()

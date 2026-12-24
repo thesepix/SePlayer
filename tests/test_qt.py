@@ -20,8 +20,8 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 os.environ["SEPLAYER_NO_TRAY"] = "1"
 
 try:
-    from PySide6.QtCore import SIGNAL, QEvent, QPoint, QPointF, QRectF, Qt
-    from PySide6.QtGui import QDragEnterEvent, QDropEvent
+    from PySide6.QtCore import SIGNAL, QBuffer, QByteArray, QEvent, QIODevice, QPoint, QPointF, QRectF, Qt
+    from PySide6.QtGui import QColor, QDragEnterEvent, QDropEvent, QImage
     from PySide6.QtTest import QTest
     from PySide6.QtWidgets import QApplication, QMessageBox
     from seplayer_qt import albums, covermaker, dialogs, djsync, djview, missingview, mixpanel, models, smartview, watch, window
@@ -872,6 +872,63 @@ class TestWindow(QtCase):
         self.win._write_years([t["path"] for t in self.win.model.tracks], "1996")
         self.assertEqual({taglib.read_metadata(t["path"])["date"] for t in self.win.model.tracks}, {"1996"})
         self.assertEqual({t["date"] for t in self.win.model.tracks}, {"1996"})
+
+    def test_album_head_shows_artist_picture_and_more_albums(self):
+        red, blue = (self._png(c) for c in ("#c03030", "#3030c0"))
+        fake = FakeMusicBrainz().start(self)
+        first, second = "https://i.discogs.com/1.jpg", "https://i.discogs.com/2.jpg"
+        fake.discogs, fake.photos, fake.images = [(5, "Band", [])], {5: [first, second]}, {first: red, second: blue}
+        fake.styled = [{"title": "Band - Loada", "style": ["IDM", "Acid"]}]
+        for n in range(1, 6):
+            shutil.copytree(self.path("Music", "Album1"), self.path("Lib", "Band", f"[200{n}] Loada" + "x" * (n - 1)))
+        with mock.patch.object(window.gonic, "load_config", return_value={"music_dir": self.path("Lib")}):
+            self.open()
+            win, head = self.win, self.win.library.album
+            win.resize(1500, 800)
+            self.wait(lambda: len(win.collection.index.albums) == 5, msg="auf die Sammlung")
+            self.go("Lib", "Band", "[2001] Loada")
+            self.settle(900)
+            self.assertFalse(fake.discogs_calls)  # ohne Schlüssel keine Anfrage
+            self.assertTrue(head.more.isVisible() and head.picture.isHidden())
+            self.assertEqual([a.name for a in head.more.strip.albums], ["[2002] Loadax", "[2003] Loadaxx", "[2004] Loadaxxx", "[2005] Loadaxxxx"])
+            win.finder.token = "abc"
+            QTest.mouseClick(head.more.strip, Qt.LeftButton, pos=QPoint(20, 20))
+            self.loaded()
+            self.assertEqual(os.path.basename(win._head), "[2002] Loadax")
+            self.go("Lib", "Band", "[2001] Loada")
+            win.pictures.again()
+            self.wait(head.picture.isVisible, msg="auf das Bild")
+            self.wait(head.styles.isVisible, msg="auf den Stil")
+            self.assertEqual(head.styles.text(), "Laut Discogs: IDM, Acid")
+            self.assertEqual(head.picture.image.pixelColor(5, 5).name(), "#c03030")
+            with mock.patch.object(window.QMenu, "popup"):
+                win._picture_menu(QPoint(0, 0))
+                menu = [m for m in win.findChildren(window.QMenu) if any("Künstlerbild" in a.text() for a in m.actions())][-1]
+            self.assertEqual([a.text() for a in menu.actions()],
+                             ["Anderes Künstlerbild von Discogs", "Eigenes Künstlerbild wählen …", "Kein Künstlerbild"])
+            menu.actions()[0].trigger()
+            self.wait(lambda: head.picture.image.pixelColor(5, 5).name() == "#3030c0", msg="auf das nächste Bild")
+            menu.actions()[2].trigger()
+            self.assertTrue(head.picture.isHidden())
+            with open(self.path("Lib", "Band", "Artist.png"), "wb") as fh:
+                fh.write(red)
+            win.pictures.again()
+            self.wait(head.picture.isVisible, msg="auf das eigene Bild")
+            self.assertEqual(head.picture.image.pixelColor(5, 5).name(), "#c03030")
+            win.resize(760, 560)
+            self.settle(50)
+            self.assertTrue(head.picture.isHidden() and head.more.isHidden())
+            self.assertTrue(win.search.isVisible())
+
+    @staticmethod
+    def _png(color):
+        image = QImage(300, 200, QImage.Format_RGB32)
+        image.fill(QColor(color))
+        data = QByteArray()
+        buffer = QBuffer(data)
+        buffer.open(QIODevice.WriteOnly)
+        image.save(buffer, "PNG")
+        return bytes(data)
 
     def test_tempo_and_key_columns(self):
         self.open("Aaron")

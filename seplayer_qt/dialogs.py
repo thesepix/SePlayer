@@ -698,7 +698,8 @@ class DiscogsSettings(QGroupBox):
         self.enabled = QCheckBox("Für „Fehlende Alben“ auch bei Discogs nachsehen")
         about = _wrapped("Discogs kennt viele kleine Labels, verlangt aber einen persönlichen Schlüssel. Du brauchst dort ein "
                          "kostenloses Konto. Klicke auf der Seite auf „Generate new token“ und kopiere die Zeichen hierher. "
-                         "„Consumer Key“ und „Consumer Secret“ sind etwas anderes und gehen hier nicht. An Discogs gehen nur die Künstlernamen.")
+                         "„Consumer Key“ und „Consumer Secret“ sind etwas anderes und gehen hier nicht. An Discogs gehen nur Künstler- und Albumnamen. "
+                         "Von dort kommen auch das Künstlerbild und der Stil im Albumkopf.")
         about.setObjectName("hint")
         self.open = QPushButton("Seite bei Discogs öffnen")
         self.open.setAutoDefault(False)

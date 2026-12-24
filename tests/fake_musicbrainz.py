@@ -1,6 +1,7 @@
 """Nachgebautes MusicBrainz und Discogs für Tests: Künstler und ihre Veröffentlichungen, ohne Netz."""
 import io
 import json
+import re
 import urllib.error
 from unittest import mock
 from urllib.parse import parse_qs, urlsplit
@@ -18,6 +19,8 @@ class FakeMusicBrainz:
         self.discogs = []     # (ID, Name, [Einträge wie in der Antwort von Discogs])
         self.details = {}     # {ID der Ausgabe: Antwort}
         self.token = "abc"
+        self.images, self.photos = {}, {}   # {Adresse: Bild}, {Künstler: [Adressen]}
+        self.styled = []     # Treffer der Albumsuche: {"title": "Künstler - Album", "style": [...]}
         self.pressings = {}   # {Gruppe: [Ausgaben wie in der Antwort]}
         self.discogs_calls = []
 
@@ -31,6 +34,8 @@ class FakeMusicBrainz:
     def _open(self, request, timeout=None):
         url = urlsplit(request.full_url)
         params = {k: v[0] for k, v in parse_qs(url.query).items()}
+        if url.netloc == "i.discogs.com":
+            return io.BytesIO(self.images[request.full_url])
         if url.netloc == "api.discogs.com":
             return self._discogs(request, url.path, params)
         self.calls.append((url.path.rsplit("/", 1)[-1], params))
@@ -66,8 +71,13 @@ class FakeMusicBrainz:
             data = {"id": 1, "username": "hoerer"}
         elif path == "/database/search" and params["type"] == "release":
             data = {"results": [{"id": i} for i, d in self.details.items() if d.get("title") == params["release_title"]]}
+        elif path == "/database/search" and "release_title" in params:
+            data = {"results": [r for r in self.styled if params["artist"] in r["title"]] if params["type"] == "master" else []}
         elif path == "/database/search":
             data = {"results": [{"id": i, "title": n, "type": "artist"} for i, n, _r in self.discogs]}
+        elif re.fullmatch(r"/artists/\d+", path):
+            urls = self.photos.get(int(path.split("/")[2]), [])
+            data = {"images": [{"type": "secondary" if n else "primary", "uri": u} for n, u in enumerate(urls)][::-1]}
         elif path.startswith("/artists/"):
             rows = next(r for i, _n, r in self.discogs if str(i) == path.split("/")[2])
             page, size = int(params["page"]), int(params["per_page"])

@@ -9,6 +9,7 @@ import urllib.parse
 import urllib.request
 from collections import Counter
 from dataclasses import dataclass
+from datetime import date
 
 from . import state as statelib
 from .check import norm
@@ -95,6 +96,20 @@ class Store:
 
     def close(self):
         self.db.close()
+
+
+def about_album(tracks, heard, stars=True, today=None):
+    """„Titel daraus 57-mal gehört, zuletzt gestern  ·  Ø 4,4 Sterne“; leer, wenn es nichts zu sagen gibt."""
+    hits = [heard[k] for k in {song_key(t.get("artist"), t.get("title")) for t in tracks} if k in heard]
+    rated = [t["rating"] for t in tracks if t.get("rating")] if stars else []
+    parts = []
+    if hits:
+        day, today = date.fromtimestamp(max(last for last, _n in hits)), today or date.today()
+        when = {0: "heute", 1: "gestern"}.get((today - day).days, f"am {day:%d.%m.%Y}")
+        parts.append(f"Titel daraus {sum(n for _last, n in hits)}-mal gehört, zuletzt {when}")
+    if rated:
+        parts.append(f"Ø {sum(rated) / len(rated):.1f} Sterne".replace(".", ","))
+    return "  ·  ".join(parts)
 
 
 def since(period, now=None):

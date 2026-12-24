@@ -76,7 +76,7 @@ class WindowButton(IconButton):
 class Slider(QSlider):
     """Schieberegler, der beim Klick direkt an die Stelle springt. Die ganze Höhe ist Trefferfläche."""
 
-    HEIGHT, LINE, NEAR = 30, 4, 4   # NEAR: Dicke unter der Maus
+    HEIGHT, LINE = 30, 4
 
     def __init__(self, maximum, name, parent=None):
         super().__init__(Qt.Horizontal, parent)
@@ -111,20 +111,19 @@ class Slider(QSlider):
         x = 7.0 + w * (self.sliderPosition() / self.maximum() if self.maximum() else 0)
         p.setBrush(theme.color("off"))
         near, h = self.isEnabled() and (self.underMouse() or self.isSliderDown()), self.LINE
-        h = self.NEAR if near else h
         p.drawRoundedRect(QRectF(7, cy - h / 2, w, h), h / 2, h / 2)
         if not self.isEnabled():
             return
         p.setBrush(theme.color("acc"))
         p.drawRoundedRect(QRectF(7, cy - h / 2, x - 7, h), h / 2, h / 2)
-        r = h / 2 + (5 if near and h < 8 else 3.5)
+        r = h / 2 + (5 if near else 3.5)
         p.drawEllipse(QRectF(x - r, cy - r, 2 * r, 2 * r))
 
 
 class SeekBar(Slider):
-    """Position im Titel: ein breiter Streifen, der unter der Maus noch dicker wird. Treffer zählen bis zum unteren Rand."""
+    """Position im Titel: ein schmaler Streifen mit großer unsichtbarer Trefferfläche bis zum unteren Rand."""
 
-    HEIGHT, LINE, NEAR = 58, 12, 18
+    HEIGHT, LINE = 58, 6
 
     def __init__(self, maximum, name, parent=None):
         super().__init__(maximum, name, parent)

@@ -24,6 +24,8 @@ class History(QObject):
     def __init__(self, user="", parent=None):
         super().__init__(parent)
         self.user, self.problem, self._run, self._asked = user, "", None, None
+        self._heard = None
+        self.changed.connect(self._forget)   # als Erstes, vor allen Anzeigen
         self._back.connect(self._on_back)
         try:
             self.store = plays.Store()
@@ -43,11 +45,16 @@ class History(QObject):
                 return  # nur eine Zählung
             self.changed.emit()
 
+    def _forget(self):
+        self._heard = None
+
     def heard(self):
-        try:
-            return self.store.heard() if self.store else {}
-        except sqlite3.Error:
-            return {}
+        if self._heard is None:
+            try:
+                self._heard = self.store.heard() if self.store else {}
+            except sqlite3.Error:
+                return {}
+        return self._heard
 
     def plays(self, period):
         try:
@@ -69,7 +76,7 @@ class History(QObject):
         threading.Thread(target=work, daemon=True).start()
 
     def set_user(self, user):
-        self.user, self.problem, self._asked = user, "", None
+        self.user, self.problem, self._asked, self._heard = user, "", None, None
         self._run = None
         if not user and self.store:
             try:

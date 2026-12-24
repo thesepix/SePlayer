@@ -13,6 +13,7 @@ from .albums import AlbumView, cover_files
 from .checkview import CheckBar
 from .collection import ArtistTile, Job
 from .djview import DjHead
+from .headside import ArtistPicture, MoreAlbums
 from .home import Section
 from .library import LetterBar
 from .widgets import CoverView, IconButton
@@ -35,6 +36,9 @@ def split_name(folder):
     """„[2001] Labor Days“ -> („Labor Days“, „2001“)"""
     m = re.match(r"[\[(](\d{4})[^\])]*[\])]\s*(?:-\s*)?(.+)", folder)
     return (m[2], m[1]) if m else (folder, "")
+
+
+TEXT_WIDTH = 400    # so viel behalten Name und Knöpfe neben dem Cover mindestens
 
 
 class AlbumHead(QFrame):
@@ -70,6 +74,17 @@ class AlbumHead(QFrame):
         self.release.setMinimumWidth(10)
         self.release.setTextInteractionFlags(Qt.TextSelectableByMouse)
         self.release.hide()
+        self.styles = QLabel()    # was Discogs als Stil nennt
+        self.styles.setObjectName("hint")
+        self.styles.setTextFormat(Qt.PlainText)
+        self.styles.setMinimumWidth(10)
+        self.styles.setToolTip("Nur zur Information, deine eigenen Genres bleiben, wie sie sind")
+        self.styles.hide()
+        self.mine = QLabel()      # wie oft gehört, Durchschnitt der Sterne
+        self.mine.setObjectName("hint")
+        self.mine.setMinimumWidth(10)
+        self.mine.hide()
+        self.more, self.picture = MoreAlbums(), ArtistPicture(self)
         self.again = QPushButton("Neu bewerten")
         self.again.setObjectName("pill")
         self.again.setCursor(Qt.PointingHandCursor)
@@ -106,6 +121,8 @@ class AlbumHead(QFrame):
         text.addWidget(self.artist, 0, Qt.AlignLeft)
         text.addLayout(facts)
         text.addWidget(self.release)
+        text.addWidget(self.styles)
+        text.addWidget(self.mine)
         text.addSpacing(8)
         text.addLayout(buttons)
         lay = QHBoxLayout(self)
@@ -113,7 +130,33 @@ class AlbumHead(QFrame):
         lay.setSpacing(20)
         lay.addWidget(self.cover, 0, Qt.AlignTop)
         lay.addLayout(text, 1)
+        lay.addWidget(self.more)
+        self.picture.lower()
+        self.setContextMenuPolicy(Qt.CustomContextMenu)
         self.set_compact(False)
+
+    def set_picture(self, image):
+        self.picture.set_image(image)
+        self.arrange()
+
+    def set_more(self, artist, albums):
+        self.more.set_albums(artist, albums, self._path)
+        self.arrange()
+
+    def arrange(self):
+        """Verteilt den Platz rechts: zuerst das Künstlerbild, dann die weiteren Alben, beides nur, wenn genug übrig ist."""
+        free = 0 if self._compact else self.width() - self.COVER - 2 * 18 - 20 - TEXT_WIDTH
+        wide = self.picture.wanted(self.height())
+        wide = min(wide, free) if free >= 190 else 0
+        self.picture.setVisible(wide > 0)
+        self.picture.setGeometry(self.width() - wide, 0, wide, self.height())
+        self.more.fit(free - wide - 20)
+        left, top, _right, bottom = self.layout().getContentsMargins()
+        self.layout().setContentsMargins(left, top, max(18, wide), bottom)
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        self.arrange()
 
     def set_compact(self, compact):
         side, self._compact = self.SMALL if compact else self.COVER, compact
@@ -121,6 +164,9 @@ class AlbumHead(QFrame):
             self.badge.setText("Passt nicht" if compact else "Cover passt nicht")
         self.cover.setFixedSize(side, side)
         self._place_badge()
+        self.mine.setVisible(not compact and bool(self.mine.text()))
+        self.styles.setVisible(not compact and len(self.styles.text()) > len("Laut Discogs: "))
+        self.arrange()
 
     def _place_badge(self):
         self.badge.adjustSize()
@@ -164,6 +210,14 @@ class AlbumHead(QFrame):
         if self._job:
             self._job.cancelled = True
             self._job = None
+
+    def set_styles(self, names):
+        self.styles.setText("Laut Discogs: " + ", ".join(names[:6]))
+        self.styles.setVisible(bool(names) and not self._compact)
+
+    def set_mine(self, text):
+        self.mine.setText(text)
+        self.mine.setVisible(bool(text) and not self._compact)
 
     def set_again(self, possible, running):
         self.again.setVisible(possible)
@@ -246,7 +300,18 @@ class LibraryPage(QWidget):
         rl.addWidget(self.dj)
         rl.addWidget(head)
         self.check = CheckBar()
-        rl.addWidget(self.check)
+        self.beside = QFrame()   # Filterfeld neben den Hinweisen, solange der große Albumkopf da ist
+        self.beside.setObjectName("checkbar")
+        self.beside_row = QHBoxLayout(self.beside)
+        self.beside_row.setContentsMargins(6, 0, 14, 0)
+        self.beside_row.addStretch(1)
+        self.beside.setMinimumWidth(210)
+        self.beside.hide()
+        below = QHBoxLayout()
+        below.setSpacing(0)
+        below.addWidget(self.check, 1)
+        below.addWidget(self.beside)
+        rl.addLayout(below)
         rl.addWidget(table, 1)
 
         self.split = QSplitter(Qt.Horizontal)
@@ -293,9 +358,12 @@ class LibraryPage(QWidget):
         self.album.setVisible(album)
         self.head.setVisible(not album)
         self.album.folder.setVisible(not tree)
-        home = self.album if album and tree else self.head
+        home = self.head if not (album and tree) else self.album if self._right() < 760 else self.beside
+        self.beside.setVisible(home is self.beside)
         if self.filter.parentWidget() is not home:
-            if home is self.album:
+            if home is self.beside:
+                self.beside_row.addWidget(self.filter)
+            elif home is self.album:
                 self.album.buttons.addWidget(self.filter, 2)
             else:
                 self.head_row.addWidget(self.filter, 2)
