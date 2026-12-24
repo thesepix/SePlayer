@@ -2869,6 +2869,15 @@ class TestGonic(QtCase):
         self.wait(lambda: self.server.queue["by"] == gonic.client_name())
         self.assertGreaterEqual(self.server.queue["position"], 14000)
 
+    def test_slow_file_is_reported_once_it_plays(self):
+        self.start("Aaron")
+        link, player = self.win.link, self.win.player
+        self.wait(lambda: link.sync.armed, msg="Server")
+        with mock.patch.object(link, "_report") as report:
+            player.user_started = True
+            player.state_changed.emit(True)
+            self.wait(lambda: report.called, 3, msg="Meldung")
+
     def test_finished_new_album_offers_heart_once(self):
         folder = self.path("Music", "Album1")
         self.start("Music", "Album1", new_folder=self.path("Music"))

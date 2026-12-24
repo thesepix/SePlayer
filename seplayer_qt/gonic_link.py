@@ -139,6 +139,8 @@ class GonicLink(QObject):
     def _on_state(self, playing):
         if playing:
             self._ended = False
+            if self.player.user_started:  # beim Klick war die Datei vielleicht noch nicht geladen (schlafende Platte)
+                self._soon.start()
         elif self.player.is_paused():  # nicht beim kurzen Stoppen für einen Titelwechsel
             self._report(just_paused=True)
 
