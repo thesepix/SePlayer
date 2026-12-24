@@ -813,12 +813,44 @@ class TestWindow(QtCase):
                   last_folder=3, last_track=[], loop_mode="x", last_position="?")
         self.assertTrue(self.win.isVisible())
 
+    def test_seek_bar_is_easy_to_hit_and_moves_only_while_playing(self):
+        self.open("Aaron")
+        bar = self.win.slider
+        self.assertFalse(bar._timer.isActive())
+        self.win.play_row(0)
+        self.wait(lambda: self.win.player.is_playing() and self.win.player.duration() > 0, msg="beim Abspielen")
+        self.wait(lambda: bar._level == 1.0, msg="auf die Welle")
+        for y in (2, bar.height() - 3):  # ganz oben und ganz unten getroffen
+            with mock.patch.object(self.win.player, "seek") as seek, \
+                    mock.patch.object(self.win.player, "duration", return_value=100.0):
+                QTest.mouseClick(bar, Qt.LeftButton, pos=QPoint(bar.width() // 2, y))
+            self.assertAlmostEqual(seek.call_args[0][0], 50, delta=1)
+        self.win.player.toggle()
+        self.wait(lambda: not bar._timer.isActive() and not bar._level, msg="auf die glatte Leiste")
+        self.win.player.toggle()
+        self.wait(lambda: bar._timer.isActive(), msg="auf die Welle")
+        self.win.act_wave.trigger()
+        self.wait(lambda: not bar._timer.isActive(), msg="auf das Abschalten")
+        self.assertFalse(self.win.state["wave"])
+        self.win.act_wave.trigger()
+        self.assertTrue(bar._timer.isActive())
+        self.win.hide()
+        self.assertFalse(bar._timer.isActive())
+
+    def test_album_page_names_the_artist_before_the_collection_is_read(self):
+        gonic.save_config({"enabled": False, "music_dir": self.base})
+        self.open("Aaron")
+        path = os.path.join(self.base, "Band", "Albums", "[2005] Platte")
+        self.assertEqual(self.win._album_artist(path), ("Band", os.path.join(self.base, "Band")))
+        loose = os.path.join(self.base, "#Sampler", "Platte")
+        self.assertEqual(self.win._album_artist(loose)[0], "#Sampler")
+
     def test_mini_player_and_back(self):
         self.open("Aaron")
         size = self.win.size()
         self.win._toggle_mini()
         self.settle()
-        self.assertLess(self.win.height(), 120)
+        self.assertLess(self.win.height(), 140)
         self.assertFalse(self.win.main.isVisible())
         self.win._toggle_mini()
         self.settle()

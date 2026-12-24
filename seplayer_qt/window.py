@@ -53,11 +53,11 @@ from .tracklist import CLEARABLE, TrackTable
 from .traktorsync import TraktorSync
 from .trayicon import show_in_taskbar
 from .watch import FolderWatch
-from .widgets import CheckMenu, CollectBar, CoverView, DoneBar, IconButton, NowLabel, OfferBar, Slider, TopBar
+from .widgets import CheckMenu, CollectBar, CoverView, DoneBar, IconButton, NowLabel, OfferBar, PlayBar, SeekBar, Slider, TopBar
 
 STATE_FILE = "state_qt.json"
 LAYOUT = 2  # erhöhen, wenn gespeicherte Spalten/Aufteilungen nicht mehr passen
-PLAYBAR_H = 62
+PLAYBAR_H = 88
 MINI_WIDTH = 720
 MAX_ADD = 2000  # so viele Titel eines Ordners kommen höchstens auf einmal in eine Playlist
 MISSING_AFTER = 20000  # ms nach dem Start
@@ -309,26 +309,26 @@ class MainWindow(QMainWindow):
         self.setMinimumSize(620, 320)
 
     def _build_playbar(self):
-        bar = QFrame()
-        bar.setObjectName("playbar")
+        bar = PlayBar()
         bar.setFixedHeight(PLAYBAR_H)
         lay = QHBoxLayout(bar)
         lay.setContentsMargins(12, 1, 14, 0)
         lay.setSpacing(4)
         self.btn_prev = IconButton("prev", "Voriger Titel (Strg+←)")
-        self.btn_play = IconButton("play", "Wiedergabe/Pause (Leertaste)", (40, 40), round_=True)
+        self.btn_play = IconButton("play", "Wiedergabe/Pause (Leertaste)", (52, 52), round_=True)
         self.btn_next = IconButton("next", "Nächster Titel (Strg+→)")
         for b in (self.btn_prev, self.btn_play, self.btn_next):
+            b.icon_size = 22
             lay.addWidget(b)
         lay.addSpacing(6)
         self.cover = CoverView(margin=0)
-        self.cover.setFixedSize(46, 46)
+        self.cover.setFixedSize(68, 68)
         lay.addWidget(self.cover)
         lay.addSpacing(2)
 
         self.now = NowLabel()
         self.time_cur, self.time_total = QLabel("0:00"), QLabel("0:00")
-        self.slider = Slider(10000, "Position")
+        self.slider = SeekBar(10000, "Position")
         self.slider.setEnabled(False)
         row = QHBoxLayout()
         row.setSpacing(4)
@@ -371,6 +371,7 @@ class MainWindow(QMainWindow):
         self.volume.setFixedWidth(104)
         self.volume.setValue(int(_number(self.state.get("volume"), 70)))
         lay.addWidget(self.volume)
+        bar.cover, bar.narrow, bar.tiny = self.cover, [self.volume], [self.cover, self.btn_loop, self.btn_mute]
         self._update_loop_button()
         return bar
 
@@ -399,6 +400,8 @@ class MainWindow(QMainWindow):
         self.act_dark.setCheckable(True)
         self.act_check = add("Prüfung über der Titelliste", self._toggle_check_bar, None, view)
         self.act_check.setCheckable(True)
+        self.act_wave = add("Welle in der Abspielleiste", self._toggle_wave, None, view)
+        self.act_wave.setCheckable(True)
         self.columns_menu = view.addMenu("Spalten")
         self.columns_menu.aboutToShow.connect(lambda: self._fill_columns_menu(self.columns_menu))
         loop = m.addMenu("Wiederholen")
@@ -426,6 +429,7 @@ class MainWindow(QMainWindow):
         self.act_mini.setChecked(self._mini_restore is not None)
         self.act_dark.setChecked(self.dark)
         self.act_check.setChecked(self.state.get("check_bar", True))
+        self.act_wave.setChecked(self.slider.moving)
         for a in self.loop_group.actions():
             a.setChecked(a.data() == self.player.loop_mode)
 
@@ -609,6 +613,8 @@ class MainWindow(QMainWindow):
         self.btn_mute.clicked.connect(self._toggle_mute)
         self.slider.sliderMoved.connect(self._on_seek_preview)
         self.slider.sliderReleased.connect(self._on_seek)
+        self.slider.moving = self.state.get("wave", True)
+        self.player.state_changed.connect(self.slider.set_playing)
         self.volume.valueChanged.connect(self._on_volume)
         self.now_stars.rated.connect(self._rate_current)
         self.player.track_changed.connect(self._on_track_changed)
@@ -767,6 +773,10 @@ class MainWindow(QMainWindow):
             if self._head and same_path(self._head, target):
                 self.library.album.set_cover_state(" · ".join(f.text for f in result.findings if f.kind == "cover")
                                                    if result.count else None)
+
+    def _toggle_wave(self):
+        self.state["wave"] = not self.slider.moving
+        self.slider.set_moving(self.state["wave"])
 
     def _toggle_check_bar(self):
         self.state["check_bar"] = not self.state.get("check_bar", True)
@@ -2569,6 +2579,10 @@ class MainWindow(QMainWindow):
             if inside.startswith(os.path.normcase(artist.path) + os.sep):
                 return artist.name, artist.path
         parent, root = os.path.dirname(path), gonic.load_config().get("music_dir")
+        if root and inside.startswith(os.path.normcase(os.path.normpath(root)).rstrip("\\/") + os.sep):
+            top = os.path.relpath(path, root).split(os.sep)  # die Sammlung ist vielleicht noch nicht eingelesen
+            if len(top) > 1 and not top[0].startswith("#"):
+                return display_name(top[0]), os.path.join(os.path.normpath(root), top[0])
         if parent != path and not (root and same_path(parent, root)):
             return display_name(parent), parent
         names = {t.get("artist") for t in self.model.tracks}
@@ -3390,7 +3404,7 @@ class MainWindow(QMainWindow):
             self.main.hide()
             for w in (self.find, self.top.side_btn, self.top.back_btn):
                 w.hide()
-            self.setMinimumSize(480, 0)
+            self.setMinimumSize(560, 0)
             self.setFixedHeight(TopBar.HEIGHT + PLAYBAR_H)
             self.resize(MINI_WIDTH, TopBar.HEIGHT + PLAYBAR_H)
             self.top.mini_btn.set_icon("mini", active=True)

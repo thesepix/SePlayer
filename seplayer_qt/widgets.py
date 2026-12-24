@@ -1,9 +1,11 @@
 """Kleine Bausteine: Icon-Knöpfe, Schieberegler, kürzende Beschriftung, Cover, obere Zeile."""
 import html
+import math
 import sys
+import time
 
-from PySide6.QtCore import QRect, QRectF, QSize, Qt, Signal
-from PySide6.QtGui import QColor, QPainter, QPainterPath, QPixmap
+from PySide6.QtCore import QPointF, QRect, QRectF, QSize, Qt, QTimer, Signal
+from PySide6.QtGui import QColor, QPainter, QPainterPath, QPen, QPixmap, QPolygonF
 from PySide6.QtWidgets import (QAbstractButton, QFrame, QHBoxLayout, QLabel, QLineEdit, QMenu, QSizePolicy,
                                QPushButton, QSlider, QWidget)
 
@@ -45,7 +47,7 @@ class IconButton(QAbstractButton):
             p.setPen(Qt.NoPen)
             p.setBrush(theme.color("fg"))
             p.drawEllipse(r.adjusted(0.5, 0.5, -0.5, -0.5))
-            fg, size = c["bar"], 19
+            fg, size = c["bar"], round(self.width() * 0.47)
         else:
             if hover or self.isDown():
                 p.setPen(Qt.NoPen)
@@ -74,13 +76,15 @@ class WindowButton(IconButton):
 
 
 class Slider(QSlider):
-    """Schieberegler, der beim Klick direkt an die Stelle springt."""
+    """Schieberegler, der beim Klick direkt an die Stelle springt. Die ganze Höhe ist Trefferfläche."""
+
+    HEIGHT, LINE = 30, 4
 
     def __init__(self, maximum, name, parent=None):
         super().__init__(Qt.Horizontal, parent)
         self.setRange(0, maximum)
         self.setFocusPolicy(Qt.NoFocus)
-        self.setFixedHeight(18)
+        self.setFixedHeight(self.HEIGHT)
         self.setAttribute(Qt.WA_Hover)
         self.setAccessibleName(name)
 
@@ -108,13 +112,140 @@ class Slider(QSlider):
         cy, w = self.height() / 2.0, self.width() - 14.0
         x = 7.0 + w * (self.sliderPosition() / self.maximum() if self.maximum() else 0)
         p.setBrush(theme.color("off"))
-        p.drawRoundedRect(QRectF(7, cy - 2, w, 4), 2, 2)
+        near, h = self.isEnabled() and (self.underMouse() or self.isSliderDown()), self.LINE
+        self._paint_line(p, QRectF(7, cy - h / 2, w, h), x)
         if not self.isEnabled():
             return
+        p.setPen(Qt.NoPen)
         p.setBrush(theme.color("acc"))
-        p.drawRoundedRect(QRectF(7, cy - 2, x - 7, 4), 2, 2)
-        r = 7 if self.underMouse() or self.isSliderDown() else 5.5
+        r = h / 2 + (5 if near else 3.5)
         p.drawEllipse(QRectF(x - r, cy - r, 2 * r, 2 * r))
+
+    def _paint_line(self, p, line, x):
+        r = line.height() / 2
+        p.drawRoundedRect(line, r, r)
+        if self.isEnabled():
+            p.setBrush(theme.color("acc"))
+            p.drawRoundedRect(QRectF(line.x(), line.y(), x - line.x(), line.height()), r, r)
+
+
+class SeekBar(Slider):
+    """Position im Titel. Beim Abspielen läuft durch den gespielten Teil eine sanfte Welle, bei Pause wird er glatt.
+    Gezeichnet wird nur, solange das Fenster zu sehen ist und etwas spielt."""
+
+    HEIGHT, LINE = 38, 6
+    FRAME = 40                             # ms je Bild
+    WAVE, SPEED, LENGTH = 5.0, 26.0, 46.0  # Höhe in Punkten, Punkte je Sekunde, Länge einer Welle
+    TILE, EDGE = 184, 24                   # gemaltes Stück (vier Wellen), Auslauf an den Enden
+    EASE = 0.4                             # s, bis die Welle da ist oder wieder glatt
+
+    def __init__(self, maximum, name, parent=None):
+        super().__init__(maximum, name, parent)
+        self.moving = True                 # Bewegung erwünscht?
+        self._playing, self._level, self._phase, self._at = False, 0.0, 0.0, 0.0
+        self._tile, self._tile_for = None, None
+        self._timer = QTimer(self)
+        self._timer.setInterval(self.FRAME)
+        self._timer.timeout.connect(self._step)
+
+    def set_playing(self, playing):
+        self._playing = playing
+        self._wake()
+
+    def set_moving(self, on):
+        self.moving = on
+        self._wake()
+
+    def _wake(self):
+        if self.isVisible() and not self._timer.isActive() and (self._level or self._playing and self.moving):
+            self._at = time.monotonic()
+            self._timer.start()
+
+    def showEvent(self, event):
+        super().showEvent(event)
+        self._wake()
+
+    def hideEvent(self, event):
+        super().hideEvent(event)
+        self._timer.stop()
+
+    def _step(self):
+        now = time.monotonic()
+        past, self._at = min(now - self._at, 0.2), now
+        if self.window().isMinimized():
+            return
+        want = 1.0 if self._playing and self.moving else 0.0
+        step = past / self.EASE
+        self._level = min(want, self._level + step) if want > self._level else max(want, self._level - step)
+        self._phase = (self._phase + past * self.SPEED) % self.LENGTH
+        if not self._level and not want:
+            self._timer.stop()
+        self.update(0, 0, round(7 + (self.width() - 14) * self.sliderPosition() / self.maximum()) + 14, self.height())
+
+    def _paint_line(self, p, line, x):
+        if not self._level or not self.isEnabled() or x - line.x() < 2:
+            super()._paint_line(p, line, x)
+            return
+        r, cy, left = line.height() / 2, line.center().y(), line.x() + line.height() / 2
+        p.drawRoundedRect(QRectF(x - r, line.y(), line.right() - x + r, line.height()), r, r)
+        dpr = self.devicePixelRatioF()
+        phase = round(self._phase * dpr) / dpr
+
+        def height(at):
+            calm = max(0.0, min(1.0, (at - left) / self.EDGE, (x - at) / self.EDGE))  # an den Enden läuft sie glatt aus
+            return cy + self.WAVE * self._level * calm * math.sin((at - phase) * math.tau / self.LENGTH)
+
+        def curve(start, end):
+            steps = max(1, round((end - start) / 4))
+            p.drawPolyline(QPolygonF([QPointF(at, height(at)) for at in
+                                      (start + (end - start) * n / steps for n in range(steps + 1))]))
+        p.setBrush(Qt.NoBrush)
+        p.setPen(QPen(theme.color("acc"), line.height(), Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin))
+        start, end = math.ceil(left + self.EDGE), math.floor(x - self.EDGE)
+        if self._level < 1 or end - start < self.LENGTH:
+            curve(left, max(x, left))
+            return
+        # Die Mitte ist immer dieselbe Welle: einmal gemalt und dann nur verschoben, das kostet fast nichts
+        curve(left, start)
+        curve(end, x)
+        p.drawTiledPixmap(QRectF(start, 0, end - start, self.height()), self._wave(dpr), QPointF((start - phase) % self.TILE, 0))
+
+    def _wave(self, dpr):
+        key = (dpr, theme.colors["acc"], self.height())
+        if self._tile_for != key:
+            self._tile_for = key
+            self._tile = QPixmap(round(self.TILE * dpr), round(self.height() * dpr))
+            self._tile.setDevicePixelRatio(dpr)
+            self._tile.fill(Qt.transparent)
+            p = QPainter(self._tile)
+            p.setRenderHint(QPainter.Antialiasing)
+            p.setPen(QPen(theme.color("acc"), self.LINE, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin))
+            p.drawPolyline(QPolygonF([QPointF(at, self.height() / 2 + self.WAVE * math.sin(at * math.tau / self.LENGTH))
+                                      for at in range(-8, self.TILE + 9, 2)]))
+            p.end()
+        return self._tile
+
+
+class PlayBar(QFrame):
+    """Die Leiste unten. In schmalen Fenstern macht sie Platz, damit die Abspielleiste lang genug bleibt."""
+
+    def __init__(self):
+        super().__init__()
+        self.setObjectName("playbar")
+        self.narrow, self.tiny = [], []    # Teile, die unter 900 bzw. 680 Punkten Breite verschwinden
+        self.cover = None
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        self.fit(event.size().width())
+
+    def fit(self, width):
+        for part in self.narrow:
+            part.setVisible(width >= 900)
+        for part in self.tiny:
+            part.setVisible(width >= 680)
+        if self.cover:
+            self.cover.setFixedSize(*(68, 68) if width >= 900 else (52, 52))
 
 
 class NowLabel(QWidget):
@@ -131,7 +262,8 @@ class NowLabel(QWidget):
     def __init__(self, parent=None):
         super().__init__(parent)
         self._title, self._rest = "", ""
-        self.setFixedHeight(20)
+        self.setObjectName("now")  # größere Schrift aus theme.py
+        self.setFixedHeight(24)
         self.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
 
     def set_text(self, title, rest):

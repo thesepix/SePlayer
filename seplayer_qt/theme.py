@@ -104,6 +104,7 @@ QWidget {{ color: {c['fg']}; }}
 QMainWindow, QDialog {{ background: {c['bg']}; }}
 QToolTip {{ background: {c['bar']}; color: {c['fg']}; border: 1px solid {c['line']}; padding: 3px 6px; }}
 #topbar {{ background: {c['bar']}; border-bottom: 1px solid {c['line']}; }}
+#now {{ font-size: 15px; }}
 #playbar {{ background: {c['bar']}; border-top: 1px solid {c['line']}; }}
 #side {{ background: {c['side']}; }}
 #offer {{ background: {c['hover']}; border-top: 1px solid {c['line']}; }}
