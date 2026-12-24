@@ -1,6 +1,6 @@
 """Dialoge: Eigenschaften, Umbenennen (Auto-Organize), Konvertieren, Überall suchen, Einstellungen.
 
-Die Datei-Logik steckt in seplayer.fileops und wird mit der tkinter-Version geteilt.
+Die Datei-Logik steckt in seplayer.fileops.
 """
 import os
 import re

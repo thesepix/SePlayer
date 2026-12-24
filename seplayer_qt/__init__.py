@@ -1,6 +1,6 @@
 """SePlayer mit Qt-Oberfläche (PySide6).
 
-Gemeinsam mit der tkinter-Version: seplayer.tags (Tags/Ratings/Cover), seplayer.fileops, seplayer.util,
+Die Logik ohne Oberfläche liegt daneben: seplayer.tags (Tags/Ratings/Cover), seplayer.fileops, seplayer.util,
 seplayer.state.config_dir. Eigener Zustand in state_qt.json; beim ersten Start werden Favoriten, Ordner
 und Einstellungen aus state.json übernommen (nur gelesen).
 """

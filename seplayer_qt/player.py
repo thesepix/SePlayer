@@ -1,6 +1,6 @@
 """Wiedergabe über QtMultimedia (FFmpeg-Backend): genaue Position, Seek, auch M4A/AAC/WMA.
 
-Ersetzt die pygame-Engine mit eigener Uhr. Play-Queue unabhängig vom angezeigten
+Play-Queue unabhängig vom angezeigten
 Ordner (wie bisher), Loop aus/alle/einer, Track-Ende -> nächster Titel.
 """
 import contextlib

@@ -16,15 +16,8 @@ manuelles Mergen und Bugs, die über Releases persistieren. GUI soll „sauber a
 (dunkle Titelleiste im Dark Mode wie MediaMonkey).
 
 ## 2. Stack & Architektur
-- Python 3.12 (`​.python-version`), tkinter/ttk GUI, pygame (mixer) Audio, mutagen Tags, Pillow (Cover),
-  pystray (Tray), imageio-ffmpeg (ffmpeg-Binary gebündelt). Gepinnte `requirements*.txt`.
-- PyInstaller onefile windowed (`se_player.spec`); `sys.frozen` → `SDL_VIDEODRIVER=dummy` vor pygame-Import.
-- `seplayer/`: `gui.py` (App), `audio.py` (PlaybackEngine, `free_file` für Rename-while-playing),
-  `tags.py` (Rating in ALLE Felder: POPM/TXXX RATING MM/FLAC+OGG RATING, RATING WMP, FMPS_RATING; Cover APIC/PICTURE),
-  `state.py` (state.json unter XDG config), `theme.py` (Hell/Dunkel + Windows-Titelleiste via DWM),
-  `organize.py`, `search.py`, `convert.py`, `util.py`, `preferences.py`, `tray.py`, `properties.py`.
-- Tests: `tests/` + `tools/check.py` (py_compile + YAML + unittest; GUI-Tests laufen unter Windows/macOS direkt,
-  unter Linux mit DISPLAY/Xvfb — Rezept in tests/README.md). Test-Isolation über `SEPLAYER_CONFIG_DIR` + `SEPLAYER_NO_TRAY`.
+- Python 3.12 (`.python-version`), Qt (PySide6), mutagen, imageio-ffmpeg; `se_player_qt.py`, `se_player_qt.spec`. Aufbau: `HANDOVER.md` §2.
+- Tests: `tests/` + `tools/check.py`. Test-Isolation über `SEPLAYER_CONFIG_DIR`.
 - CI: `.github/workflows/build.yml` — Jobs `build` (win+linux Matrix) + `build-macos` (nur Tags/Dispatch,
   `if` mit github-only!). Release via softprops/action-gh-release; Cleanup behält neueste 3 Releases.
   Windows-Job prüft RT_MANIFEST der exe (`tools/check_manifest.py`, pefile).
@@ -56,22 +49,20 @@ manuelles Mergen und Bugs, die über Releases persistieren. GUI soll „sauber a
 ## 4. Bekannte Bugs / offene Punkte
 - **Windows-Titelleiste im Dark Mode:** runtime-only (ohne Manifest, wg. SxS); v1.3.53 zeichnet den Rahmen
   aktiv neu (vom Nutzer bestätigt). Auf macOS folgt die Titelleiste dem Systemmodus.
-- **In Arbeit:** Qt-Oberfläche (PySide6) auf Branch `wip/qt`, gleicher Funktionsumfang, neues kompaktes Layout.
-- **Sterne in der Liste** liegen seit v1.3.56 als Canvas über der Textspalte (Zell-Image in #0 war in v1.3.51 gescheitert).
 - Release **v1.3.49** hat keine exe (CI-Pwsh-Hereredoc-Bug, in v1.3.50 gefixt) — ignorieren, neueste nehmen.
 - SeAnimation: ggf. offene Dependabot-PRs in der Web-UI mergen; alte `vibe/*`-Branches aufräumen.
 - User-seitig (nicht im Code): Actions-Artefakt-Retention auf 1 Tag stellen; Repo-Beschreibung/Topics setzen.
 - SePlayer↔SeAnimation-Kopplung (OSC/UDP FFT) war mal im Gespräch, nie umgesetzt.
 
 ## 5. How-to Weiterentwickeln
-- Lokal: `pip install -r requirements.txt -r requirements-build.txt`, `python -m se_player` bzw.
-  `python se_player.py`; Checks: `python3 tools/check.py` (GUI-Tests brauchen Xvfb, Rezept in tests/README.md).
+- Lokal: `pip install -r requirements-qt.txt -r requirements-build.txt`, `python se_player_qt.py`;
+  Checks: `python3 tools/check.py`.
 - Release: `python3 tools/check.py` grün → Commit auf `main` pushen → `git tag vX.Y.Z && git push origin vX.Y.Z`
   (Tags NIEMALS löschen/re-pushen!). CI baut exe/dmg/linux und erstellt das Release (Cleanup keep-3).
 - Je nach Umgebung kann das gh-Token mutierende REST-Calls (PR/Merge/Re-run) blockieren — dann den Nutzer in der Web-UI fragen.
 - Branches: direkt auf `main` pushen geht als Owner (Ruleset-Bypass-Warnung ist OK).
 
-## 6. Gelernte Fallstricke (nicht wiederholen! — Details in HANDOVER.md §3b)
+## 6. Gelernte Fallstricke (Details in HANDOVER.md §3b; tk/Treeview/Theme betrifft die entfernte tkinter-Oberfläche)
 - **Kein custom app.manifest in die Windows-exe** einbetten (SxS-Fehler 14001, exe startet nicht). CI-Guard prüft das.
 - `theme.apply()` ruft `style.theme_use()` auf → eigene ttk-Styles erst DANACH setzen (`_restyle_tk`).
 - GitHub job-level `if` kennt KEINEN matrix-Kontext; pwsh auf Windows kann keine bash-Heredocs (`<<'PY'`).

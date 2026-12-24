@@ -31,7 +31,7 @@ jobs:
         shell: bash
         env:
           QT_QPA_PLATFORM: offscreen
-        run: python -m unittest $(ls tests/test_*.py | grep -vE 'gui_typeahead|star_column|tree_navigation' | sed 's/\.py$//; s#/#.#g') -v
+        run: python -m unittest discover -s tests -v
       - name: Wiedergabe oft wiederholen (findet seltene Hänger)
         if: always()
         shell: bash

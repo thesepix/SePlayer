@@ -5,9 +5,9 @@ exe: `pip install -r requirements-build.txt`, dann `pyinstaller se_player_qt.spe
 Tests: `python -m unittest tests.test_qt` (offscreen, eigenes Konfig-Verzeichnis).
 
 Eigener Zustand in `state_qt.json`. Beim ersten Start werden Favoriten, Ordner und Einstellungen aus
-`state.json` gelesen; die tkinter-Version bleibt unverändert benutzbar.
+`state.json` gelesen.
 
-## Anders als in der tkinter-Version
+## Anders als in der früheren tkinter-Version (entfernt)
 - Eine obere Zeile, die unter Windows/macOS zugleich Titelleiste ist; Mini-Player; Seitenleiste ausblendbar.
 - Umbau (test2): links nur Start/Suche/Bibliothek/Gemerkt und Playlists; ein Herz für Künstler und Alben (gonic `star`),
   alte Ordner-Favoriten wandern einmalig dorthin, übrige Ordner bleiben als gemerkte Ordner nur in SePlayer.
@@ -101,7 +101,6 @@ Hintergrund-Thread), Anbindung an den Player in `seplayer_qt/gonic_link.py`, Lei
 
 ## Offen
 - Test durch den Nutzer unter Windows; macOS und Linux bisher nur automatisch getestet, nie von Hand.
-- Release-Build (`build.yml`) baut weiterhin die tkinter-Version.
 - Seltene Hänger in der CI: Deadlock zwischen Qt-Audio-Thread und GUI-Thread, behoben in `Player._avoid_deadlock`.
   Hängt ein Test, geben die Tests alle Threads aus, unter macOS zusätzlich die vollständigen Aufrufstapel.
 - Linux braucht zum Abspielen u. a. `libva2`, `libva-drm2`, `libva-x11-2`, `libpulse0` (Liste in `.github/workflows/qt-tests.yml`).

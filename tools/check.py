@@ -2,7 +2,7 @@
 """Ein-Kommando-Check fuer SePlayer (vor jedem Commit laufen lassen).
 
 Prueft: py_compile + AST aller Python-Dateien, Workflow-YAML (falls PyYAML installiert),
-Unit-Tests via unittest (GUI-Test in tests/ laeuft nur mit DISPLAY, sonst skip).
+Unit-Tests via unittest (die Oberflaeche laeuft dabei unsichtbar, ohne Bildschirm).
 Exit-Code 0 = alles gruen.
 """
 import ast
@@ -17,7 +17,7 @@ os.chdir(ROOT)
 fail = []
 
 files = (sorted(glob.glob("seplayer/*.py")) + sorted(glob.glob("seplayer_qt/*.py")) + sorted(glob.glob("tools/*.py"))
-         + sorted(glob.glob("tests/*.py")) + ["se_player.py", "se_player_qt.py"])
+         + sorted(glob.glob("tests/*.py")) + ["se_player_qt.py"])
 for f in files:
     try:
         py_compile.compile(f, doraise=True)
@@ -39,7 +39,7 @@ except Exception as exc:
 r = subprocess.run([sys.executable, "-m", "unittest", "discover", "-s", "tests",
                     "-p", "test_*.py", "-v"], capture_output=True, text=True)
 tail = (r.stdout + r.stderr).strip().splitlines()[-12:]
-print("[3/3] unittest (GUI-Test nur mit DISPLAY):")
+print("[3/3] unittest:")
 for line in tail:
     print("   ", line)
 if r.returncode != 0:

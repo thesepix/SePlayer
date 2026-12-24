@@ -1,6 +1,6 @@
 # SePlayer
 
-Desktop-Musikplayer für **Windows, macOS und Linux** — geschrieben in Python mit Qt (PySide6). Seit 1.4.0 ist die Qt-Oberfläche die veröffentlichte Version; die alte tkinter-Oberfläche (`se_player.py`) liegt noch im Code, wird aber nicht mehr gebaut. Als fertige Datei (exe/dmg/Linux-Binary) startbar **ohne Python-Installation**.
+Desktop-Musikplayer für **Windows, macOS und Linux** — geschrieben in Python mit Qt (PySide6). Seit 1.4.0 ist die Qt-Oberfläche die veröffentlichte Version; die alte tkinter-Oberfläche wurde danach entfernt (letzter Stand: v1.4.0). Als fertige Datei (exe/dmg/Linux-Binary) startbar **ohne Python-Installation**.
 
 ## Für Entwickler & KI-Agenten
 
@@ -8,7 +8,7 @@ Desktop-Musikplayer für **Windows, macOS und Linux** — geschrieben in Python 
 - [HANDOVER.md](HANDOVER.md) — vollständiger Projekt-Kontext, Historie, offene Punkte
 - [CONTRIBUTING.md](CONTRIBUTING.md) — Setup, Entwicklung, PR-Prozess
 - [CHANGELOG.md](CHANGELOG.md) — Versionshistorie
-- Vor jedem Commit: `python3 tools/check.py` (Tests inkl. headless GUI-Test, siehe `tests/README.md`)
+- Vor jedem Commit: `python3 tools/check.py` (Tests, siehe `tests/README.md`)
 - Lizenz: GPL-3.0 (s. LICENSE)
 
 ## Funktionen
@@ -46,8 +46,6 @@ Desktop-Musikplayer für **Windows, macOS und Linux** — geschrieben in Python 
   links angezeigt (z. B. „Ordner ‚v‘“)
   (Reihenfolge: Geschwister des aktuellen Knotens → alle geladenen Baumknoten → direkt im
   Dateisystem des aktuellen Ordners; nicht aufklappte Ordner werden dafür automatisch geladen)
-  Diagnose bei Problemen: Tastendrücke werden in `<Config>/SePlayer/typeahead.log` protokolliert
-  (Windows: `%APPDATA%\SePlayer\typeahead.log`)
 - **Suche (Strg+F bzw. Ansicht → Suchen …):** rekursive Suche ab einem Ordner nach Dateiname UND
   Tags (Titel/Interpret/Album/Genre), max. 500 Treffer, Stop-Taste; Doppelklick auf einen Treffer
   lädt dessen Ordner im Baum und spielt den Titel ab
@@ -103,12 +101,8 @@ auf 0–5 Sterne normiert), beim Schreiben werden alle Felder des Formats beschr
 
 ## Unterstützte Formate
 
-Über SDL_mixer (in pygame enthalten): **MP3, FLAC, OGG/Vorbis, WAV, OPUS** (je nach System-Build).
-FLAC und MP3 sind die priorisierten Formate und funktionieren überall.
-
-Hinweis: M4A/AAC/WMA werden im Datei-Browser mit aufgeführt, können aber von SDL_mixer nicht
-decodiert werden — beim Abspielen erscheint dann ein entsprechender Hinweis. Für diese Formate
-wäre ein VLC-basierter Player nötig.
+Über QtMultimedia (FFmpeg ist enthalten): **MP3, FLAC, OGG/Vorbis, OPUS, WAV, M4A/AAC, WMA**.
+FLAC und MP3 sind die priorisierten Formate.
 
 ## Fertige Programmdateien (kein Python nötig)
 
@@ -183,9 +177,9 @@ pyinstaller se_player_qt.spec --noconfirm --clean
 
 ```
 seplayer/  (Repo)
-├── se_player.py                 # Startpunkt
-├── se_player.spec               # PyInstaller-Spec (fertige Binaries: exe/app/linux)
-├── requirements.txt             # Laufzeit-Dependencies, gepinnt (pygame, mutagen, Pillow, pystray, imageio-ffmpeg)
+├── se_player_qt.py              # Startpunkt
+├── se_player_qt.spec            # PyInstaller-Spec (fertige Binaries: exe/app/linux)
+├── requirements-qt.txt          # Laufzeit-Dependencies, gepinnt
 ├── requirements-build.txt       # Build-Dependencies, gepinnt (PyInstaller)
 ├── .python-version              # Python 3.12
 ├── .editorconfig                # UTF-8, LF, 4 Spaces
@@ -198,20 +192,8 @@ seplayer/  (Repo)
 ├── CHANGELOG.md                 # Versionshistorie
 ├── LICENSE                      # GPL-3.0
 ├── tools/check.py               # Ein-Kommando-Check vor jedem Commit (Syntax + AST + YAML + Tests)
-├── tests/                       # Unit-Tests + headless GUI-Test (Xvfb-Rezept in tests/README.md)
-└── seplayer/
-    ├── __init__.py              # __version__
-    ├── audio.py                 # Wiedergabe-Engine (pygame.mixer; SDL-Dummy in gepackten Builds; free_file-Guard)
-    ├── tags.py                  # Tags/Ratings/Cover lesen+schreiben (POPM, RATING MM, RATING, RATING WMP, RIFF-INFO)
-    ├── state.py                 # state.json (Fenster, letzter Ordner, Favoriten, Spalten, Theme …)
-    ├── theme.py                 # Farbschema Hell/Dunkel
-    ├── util.py                  # Dateinamen-Muster, title_from_filename, Format-Helfer
-    ├── gui.py                   # tkinter-Oberfläche (Favoriten, Baum, Liste, Player, Type-Ahead, Kontextmenü)
-    ├── search.py                # Suche (Strg+F)
-    ├── properties.py            # Eigenschaften-Dialog (Mehrfachauswahl)
-    ├── organize.py              # Auto-Organize (Umbenennen per Muster)
-    ├── convert.py               # WAV→FLAC/MP3 (ffmpeg)
-    ├── preferences.py           # Einstellungen
-    ├── tray.py                  # Tray-Icon (pystray)
-    └── assets/                  # S-Icon (png/ico)
+├── tests/                       # Tests, auch der Oberfläche (tests/README.md)
+├── handy/                       # Android-App (handy/README.md)
+├── seplayer_qt/                 # Oberfläche (Qt)
+└── seplayer/                    # Logik ohne Oberfläche: Tags, Musikserver, Prüfungen, Listen, Traktor-Abgleich …
 ```

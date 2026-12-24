@@ -5,6 +5,8 @@
 #   -> Windows dist/SePlayer.exe, macOS dist/SePlayer.app, Linux dist/SePlayer
 # Bewusst KEIN eigenes app.manifest (siehe HANDOVER §3b, SxS-Fehler 14001).
 
+import sys
+
 import imageio_ffmpeg
 
 EXCLUDES = [
@@ -19,6 +21,8 @@ EXCLUDES = [
     "PySide6.QtScxml", "PySide6.QtTextToSpeech", "PySide6.QtSpatialAudio", "PySide6.QtHttpServer",
     "PySide6.QtWebSockets", "PySide6.QtWebChannel", "PySide6.QtOpenGL", "PySide6.QtOpenGLWidgets",
 ]
+
+ICON = "seplayer/assets/icon.icns" if sys.platform == "darwin" else "seplayer/assets/icon.ico"
 
 a = Analysis(
     ["se_player_qt.py"],
@@ -43,9 +47,8 @@ exe = EXE(
     strip=False,
     upx=False,
     console=False,
-    icon="seplayer/assets/icon.ico",
+    icon=ICON,
 )
 
-import sys
 if sys.platform == "darwin":
-    app = BUNDLE(exe, name="SePlayer.app", icon="seplayer/assets/icon.ico", bundle_identifier="com.thesepix.seplayer")
+    app = BUNDLE(exe, name="SePlayer.app", icon=ICON, bundle_identifier="com.thesepix.seplayer")

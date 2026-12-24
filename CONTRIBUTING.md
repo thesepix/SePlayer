@@ -1,30 +1,30 @@
 # CONTRIBUTING — Mitmachen an SePlayer
 
-Danke fürs Interesse! SePlayer ist ein Desktop-Musikplayer in Python (tkinter + pygame + mutagen). KI-Agenten: bitte zusätzlich `AGENTS.md` und `HANDOVER.md` lesen.
+Danke fürs Interesse! SePlayer ist ein Desktop-Musikplayer in Python (Qt/PySide6 + mutagen). KI-Agenten: bitte zusätzlich `AGENTS.md` und `HANDOVER.md` lesen.
 
 ## Setup (Entwicklung)
 
 ```bash
 python3 -m venv venv
 source venv/activate            # Windows: venv\Scripts\activate
-pip install -r requirements.txt
-python3 se_player.py            # Dev-Start (Linux/macOS: ggf. DISPLAY nötig)
+pip install -r requirements-qt.txt
+python3 se_player_qt.py         # Dev-Start
 ```
 
-Python 3.10+ (CI nutzt 3.12). Auf dem Mac am besten Python von python.org (bringt tkinter mit).
+Python 3.10+ (CI nutzt 3.12). Auf dem Mac am besten Python von python.org.
 
 ## Lokale Binaries bauen (wie CI)
 
 ```bash
 pip install -r requirements-build.txt
-pyinstaller se_player.spec --noconfirm --clean
+pyinstaller se_player_qt.spec --noconfirm --clean
 # Ergebnis: dist/SePlayer.exe (Windows) | dist/SePlayer.app (macOS) | dist/SePlayer (Linux)
 # macOS-DMG: hdiutil create -volname SePlayer -srcfolder dist/SePlayer.app -ov dist/SePlayer.dmg
 ```
 
 ## Vor jedem Commit
 
-- **`python3 tools/check.py`** muss „ALL CHECKS OK“ ausgeben (py_compile + AST + Workflow-YAML + Unit-Tests; GUI-Test nur mit DISPLAY, Rezept in `tests/README.md`).
+- **`python3 tools/check.py`** muss „ALL CHECKS OK“ ausgeben (py_compile + AST + Workflow-YAML + Unit-Tests).
 - Patch per grep im File verifizieren (nicht blind vertrauen).
 - Python-Version: `.python-version` (3.12); Requirements sind gepinnt.
 - Manuell testen: Start, Ordnerbaum, Wiedergabe, Tags schreiben, Dark Mode — Version im Fenstertitel notieren.
@@ -45,4 +45,4 @@ pyinstaller se_player.spec --noconfirm --clean
 - Python, UTF-8, 4 Spaces, LF (`.editorconfig`).
 - UI-Texte/Docstrings deutsch, Bezeichner englisch.
 - Keine Build-Artefakte committen (`build/`, `dist/`, `__pycache__/` sind ignoriert).
-- Fehlerbehandlung: GUI-Callbacks über `report_callback_exception` (Popup); pygame/Datei-Zugriffe breit absichern (`except Exception`), nie den App-Start crashen lassen.
+- Fehlerbehandlung: Unerwartetes landet über `seplayer/errorlog.py` in `fehler.log` und in einem Fenster; Datei- und Netzzugriffe absichern, nie den App-Start crashen lassen.

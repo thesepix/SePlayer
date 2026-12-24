@@ -3,7 +3,6 @@
 Tasten und Klicks laufen als echte Qt-Ereignisse durch die Widgets."""
 import contextlib
 import faulthandler
-import gc
 import os
 import shutil
 import sys
@@ -56,12 +55,6 @@ def _wav(path, seconds=30):
 
 
 @unittest.skipUnless(HAVE_QT, "PySide6 nicht installiert")
-def setUpModule():
-    """Reste der tkinter-Tests im selben Prozess hier wegräumen: Träfe die Speicherbereinigung sie erst in einem
-    Hintergrund-Thread, bricht Tcl den ganzen Lauf ab („async handler deleted by the wrong thread“)."""
-    gc.collect()
-
-
 class QtCase(unittest.TestCase):
     """base/{Aaron, AK1200, Music/{Album1, Album2}, zebra}; je zwei Titel in Aaron, AK1200, Album1/2."""
 

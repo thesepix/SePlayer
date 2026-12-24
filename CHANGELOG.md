@@ -4,6 +4,9 @@ Format: pro Version ein Abschnitt; neueste oben. Release-Regel: Version in `sepl
 Commit `vX.Y.Z: …`, push `main`, dann `git tag vX.Y.Z && git push origin vX.Y.Z` (CI baut + released;
 Tags nie löschen/re-pushen). Nie unfertiges auf `main` — WIP auf Branch `wip/<thema>`.
 
+## Unveröffentlicht (Branch `wip/umbau`)
+- Die alte tkinter-Oberfläche samt pygame, Pillow und pystray ist entfernt; letzter Stand mit ihr: v1.4.0.
+
 ## v1.4.0 — Neue Oberfläche mit Qt, Anbindung an den Musikserver gonic
 - **Die veröffentlichte Version ist jetzt die Qt-Oberfläche** (`se_player_qt.py`, `se_player_qt.spec`); der Release-Bau
   für Windows, macOS und Linux baut sie, Dateinamen wie bisher (`SePlayer-vX.Y.Z.exe` usw.). Die tkinter-Version
