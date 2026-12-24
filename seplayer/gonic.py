@@ -866,6 +866,7 @@ class Listens:
         self.library = Library(self.client, root)
         self.waiting = waiting   # [Datei, Beginn, abgelehnt, frühestens wieder]
         self.sent, self.problem = 0, ""
+        self._gone = set()       # wartende Dateien, die es unter diesem Namen nicht mehr gibt
         self._save = save
         self._now = None         # (Datei, Zeitpunkt) des laufenden Titels
         self._fails, self._pause = 0, 0.0  # Fehlschläge hintereinander; bis dahin Ruhe
@@ -891,8 +892,11 @@ class Listens:
 
     def status(self):
         lines = [f"Seit dem Start als gehört gemeldet: {self.sent}."] if self.sent else []
-        if self.waiting:
-            lines.append(f"Gehörte Titel, die noch gemeldet werden: {len(self.waiting)}.")
+        gone = sum(x[0] in self._gone for x in list(self.waiting))
+        if len(self.waiting) > gone:
+            lines.append(f"Gehörte Titel, die noch gemeldet werden: {len(self.waiting) - gone}.")
+        if gone:
+            lines.append(f"Nicht mehr zu melden, weil die Datei inzwischen anders heißt oder fehlt: {gone}.")
         if self.problem:
             lines.append(f"{self.problem} Nächster Versuch um {time.strftime('%H:%M', time.localtime(self._pause))} Uhr.")
         return "\n".join(lines)
@@ -935,7 +939,9 @@ class Listens:
 
     def _call(self, path, at, heard):
         """False: der Server kennt den Titel nicht. GonicError „refused“: genau dieser Titel wird abgelehnt."""
-        song = self.library.song_id(path) if os.path.isfile(path) else None
+        there = os.path.isfile(path)
+        (self._gone.discard if there else self._gone.add)(path)
+        song = self.library.song_id(path) if there else None
         if song is None:
             return False
         started = time.monotonic()

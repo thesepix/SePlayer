@@ -400,8 +400,6 @@ class MainWindow(QMainWindow):
         self.act_dark.setCheckable(True)
         self.act_check = add("Prüfung über der Titelliste", self._toggle_check_bar, None, view)
         self.act_check.setCheckable(True)
-        self.act_wave = add("Welle in der Abspielleiste", self._toggle_wave, None, view)
-        self.act_wave.setCheckable(True)
         self.columns_menu = view.addMenu("Spalten")
         self.columns_menu.aboutToShow.connect(lambda: self._fill_columns_menu(self.columns_menu))
         loop = m.addMenu("Wiederholen")
@@ -429,7 +427,6 @@ class MainWindow(QMainWindow):
         self.act_mini.setChecked(self._mini_restore is not None)
         self.act_dark.setChecked(self.dark)
         self.act_check.setChecked(self.state.get("check_bar", True))
-        self.act_wave.setChecked(self.slider.moving)
         for a in self.loop_group.actions():
             a.setChecked(a.data() == self.player.loop_mode)
 
@@ -583,6 +580,7 @@ class MainWindow(QMainWindow):
         self.facts.list.menu.connect(self._facts_menu)
         self.history.named.connect(self._on_listenbrainz)
         self.stats.connect_asked.connect(self._ask_listenbrainz)
+        self.stats.reported = lambda: self.link.sync.listens.status() if self.link.sync else ""
         self.stats.list.opened.connect(self._open_heard)
         self.stats.list.played.connect(lambda row: self._open_heard(row, True))
         self.stats.list.menu.connect(self._stats_menu)
@@ -613,8 +611,6 @@ class MainWindow(QMainWindow):
         self.btn_mute.clicked.connect(self._toggle_mute)
         self.slider.sliderMoved.connect(self._on_seek_preview)
         self.slider.sliderReleased.connect(self._on_seek)
-        self.slider.moving = self.state.get("wave", True)
-        self.player.state_changed.connect(self.slider.set_playing)
         self.volume.valueChanged.connect(self._on_volume)
         self.now_stars.rated.connect(self._rate_current)
         self.player.track_changed.connect(self._on_track_changed)
@@ -773,10 +769,6 @@ class MainWindow(QMainWindow):
             if self._head and same_path(self._head, target):
                 self.library.album.set_cover_state(" · ".join(f.text for f in result.findings if f.kind == "cover")
                                                    if result.count else None)
-
-    def _toggle_wave(self):
-        self.state["wave"] = not self.slider.moving
-        self.slider.set_moving(self.state["wave"])
 
     def _toggle_check_bar(self):
         self.state["check_bar"] = not self.state.get("check_bar", True)

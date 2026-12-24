@@ -3,7 +3,7 @@ import sqlite3
 import threading
 import time
 
-from PySide6.QtCore import QObject, Qt, Signal
+from PySide6.QtCore import QObject, Qt, QTimer, Signal
 from PySide6.QtWidgets import QButtonGroup, QFrame, QHBoxLayout, QLabel, QPushButton, QVBoxLayout, QWidget
 
 from seplayer import missing, plays
@@ -174,6 +174,13 @@ class StatsPage(QWidget):
         hl.setContentsMargins(18, 14, 18, 8)
         for row in (top, below, last):
             hl.addLayout(row)
+        self.reported = lambda: ""   # wie es dem Melden an ListenBrainz geht (setzt das Fenster)
+        self.report = QLabel()
+        self.report.setObjectName("hint")
+        self.report.setWordWrap(True)
+        hl.addWidget(self.report)
+        self._tick = QTimer(self, interval=3000)
+        self._tick.timeout.connect(self._show_report)
         self.list = RowList("Statistik")
         self.empty = QLabel()
         self.empty.setObjectName("hint")
@@ -188,6 +195,20 @@ class StatsPage(QWidget):
         lay.addWidget(self.empty, 1)
         history.changed.connect(lambda: self.isVisible() and self.fill())
         self.fill()
+
+    def showEvent(self, event):
+        super().showEvent(event)
+        self._show_report()
+        self._tick.start()
+
+    def hideEvent(self, event):
+        super().hideEvent(event)
+        self._tick.stop()
+
+    def _show_report(self):
+        text = " ".join(self.reported().split("\n"))
+        self.report.setText(f"Meldung an ListenBrainz: {text}" if text else "")
+        self.report.setVisible(bool(text))
 
     def choose(self, tab=None, period=None):
         self.tab, self.period = tab or self.tab, period or self.period

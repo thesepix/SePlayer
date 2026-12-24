@@ -495,6 +495,12 @@ class TestRatings(GonicCase):
         s.stop(1)
         self.assertEqual(gonic.load_config()["listens"], [])
 
+    def test_waiting_listen_of_a_renamed_file_is_named(self):
+        s = self.sync()
+        s.listened(self.local("Neu/weg.flac"), time.time() - 60)
+        self.wait(lambda: "anders heißt oder fehlt: 1" in s.status())
+        self.assertNotIn("noch gemeldet werden", s.status())
+
     def test_slow_listenbrainz_holds_nothing_up(self):
         self.server.slow = 1.5
         client = self.client()

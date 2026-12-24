@@ -34,8 +34,7 @@ Eigener Zustand in `state_qt.json`. Beim ersten Start werden Favoriten, Ordner u
   Prüfung; ein Klick richtet das Album, `seplayer_qt/numbers.py` die ganze Sammlung (nur auf Klick des Nutzers).
 - Entf löscht Kommentar, DJ-Tags oder Genre der markierten Titel (`MainWindow._clear_field`). Steht ein DJ-Tag nur im alten
   Kommentar, kommt er vorher ins eigene Feld.
-- Abspielleiste (test37): `widgets.SeekBar`, 38 Punkte hohe Trefferfläche, beim Spielen eine Welle. Die Mitte der Welle ist ein
-  fertiges Bild, das nur verschoben wird; der Zeitgeber steht bei Pause und verborgenem Fenster. Abschaltbar unter Ansicht.
+- Abspielleiste: `widgets.SeekBar`, 38 Punkte hohe Trefferfläche. Eine Bewegung beim Spielen (test37) wollte der Nutzer nicht.
 - `seplayer/rounds.py`, `seplayer_qt/roundview.py`, am Handy `Round.kt`: „Neu bewerten“. Der gemeinsame Stand liegt in
   Playlists wie „Neu bewerten, früher 4“ und „Neu bewertet am 2026-12-23“; die alten Sterne werden nur ausgeblendet.
 - `seplayer/genres.py`: Genres zum Antippen, Hauptgenre plus Unterart; dieselbe Liste steht in der App (`Genres.kt`).

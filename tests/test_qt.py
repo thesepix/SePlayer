@@ -813,29 +813,16 @@ class TestWindow(QtCase):
                   last_folder=3, last_track=[], loop_mode="x", last_position="?")
         self.assertTrue(self.win.isVisible())
 
-    def test_seek_bar_is_easy_to_hit_and_moves_only_while_playing(self):
+    def test_seek_bar_is_easy_to_hit(self):
         self.open("Aaron")
         bar = self.win.slider
-        self.assertFalse(bar._timer.isActive())
         self.win.play_row(0)
-        self.wait(lambda: self.win.player.is_playing() and self.win.player.duration() > 0, msg="beim Abspielen")
-        self.wait(lambda: bar._level == 1.0, msg="auf die Welle")
+        self.wait(bar.isEnabled, msg="beim Abspielen")
         for y in (2, bar.height() - 3):  # ganz oben und ganz unten getroffen
             with mock.patch.object(self.win.player, "seek") as seek, \
                     mock.patch.object(self.win.player, "duration", return_value=100.0):
                 QTest.mouseClick(bar, Qt.LeftButton, pos=QPoint(bar.width() // 2, y))
             self.assertAlmostEqual(seek.call_args[0][0], 50, delta=1)
-        self.win.player.toggle()
-        self.wait(lambda: not bar._timer.isActive() and not bar._level, msg="auf die glatte Leiste")
-        self.win.player.toggle()
-        self.wait(lambda: bar._timer.isActive(), msg="auf die Welle")
-        self.win.act_wave.trigger()
-        self.wait(lambda: not bar._timer.isActive(), msg="auf das Abschalten")
-        self.assertFalse(self.win.state["wave"])
-        self.win.act_wave.trigger()
-        self.assertTrue(bar._timer.isActive())
-        self.win.hide()
-        self.assertFalse(bar._timer.isActive())
 
     def test_album_page_names_the_artist_before_the_collection_is_read(self):
         gonic.save_config({"enabled": False, "music_dir": self.base})
@@ -1536,6 +1523,17 @@ class TestHeard(QtCase):
             for second in range(1, 8):
                 link._on_position(second, 10)
         self.assertEqual([p.title for p in self.win.history.plays("all")], ["Alpha"])
+
+    def test_statistics_say_how_reporting_goes(self):
+        self.open("Aaron")
+        self.win.show_stats()
+        self.assertFalse(self.win.stats.report.isVisible())  # kein Musikserver, nichts zu sagen
+        self.win.stats.reported = lambda: "Gehörte Titel, die noch gemeldet werden: 4.\ngonic klemmt."
+        self.win.stats._show_report()
+        self.assertTrue(self.win.stats.report.isVisible())
+        self.assertIn("werden: 4. gonic klemmt.", self.win.stats.report.text())
+        self.win.show_check()
+        self.assertFalse(self.win.stats._tick.isActive())
 
     def test_listenbrainz_name(self):
         self.open("Aaron")
