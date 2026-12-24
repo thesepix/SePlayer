@@ -23,9 +23,9 @@ class TestRules(unittest.TestCase):
         self.assertEqual(put_in(["Braindance"], W), ["Braindance", "Breakcore", W])
 
     def test_take_out_keeps_mix_history(self):
-        tags = ["Breakcore", W, "Breakcore/Mixed/Rundown 5", "Braindance"]
-        self.assertEqual(take_out(tags, W), ["Breakcore", "Breakcore/Mixed/Rundown 5", "Braindance"])
-        self.assertEqual(take_out(tags, "Breakcore"), ["Braindance", "Breakcore", "Breakcore/Mixed/Rundown 5"])
+        tags = ["Breakcore", W, "Breakcore/Mixed/Rundown 05", "Braindance"]
+        self.assertEqual(take_out(tags, W), ["Breakcore", "Breakcore/Mixed/Rundown 05", "Braindance"])
+        self.assertEqual(take_out(tags, "Breakcore"), ["Braindance", "Breakcore", "Breakcore/Mixed/Rundown 05"])
         self.assertEqual(take_out(["Breakcore", W], "Breakcore"), [])
 
 

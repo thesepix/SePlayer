@@ -144,7 +144,7 @@ def suggest_name(group, mixes):
     if not numbered:
         return NEW_NAME
     last = max(numbered, key=lambda m: int(m[2]))
-    return f"{group} {last[1]} {int(last[2]) + 1}"
+    return f"{group} {last[1]} {int(last[2]) + 1:02d}"
 
 
 def mixed_tag(name, group):
@@ -154,4 +154,4 @@ def mixed_tag(name, group):
         if name.casefold().startswith(g.casefold() + " "):
             group, name = g, name[len(g) + 1:].strip()
             break
-    return f"{group}/Mixed/{name}"
+    return djtags.tidy(f"{group}/Mixed/{name}")

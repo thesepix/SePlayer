@@ -55,6 +55,8 @@ class TestMixPlan(unittest.TestCase):
 
     def test_names(self):
         self.assertEqual(mixplan.suggest_name("Breakcore", ["Rundown 9", "Rundown 23", "Sonst"]), "Breakcore Rundown 24")
+        self.assertEqual(mixplan.suggest_name("Breakcore", ["Rundown 04"]), "Breakcore Rundown 05")
+        self.assertEqual(mixplan.mixed_tag("Breakcore Rundown 5", "Breakcore"), "Breakcore/Mixed/Rundown 05")
         self.assertEqual(mixplan.suggest_name("Breakcore", []), mixplan.NEW_NAME)
         self.assertEqual(mixplan.mixed_tag("braindance Roundup 19", "Breakcore"), "Braindance/Mixed/Roundup 19")
         self.assertEqual(mixplan.mixed_tag("Sommer / 1;2", "Breakcore"), "Breakcore/Mixed/Sommer 1 2")

@@ -571,6 +571,33 @@ class TestList(QtCase):
         self.assertEqual(taglib.read_metadata(self.path("Aaron", "01 - Alpha.wav"))["title"], "Neuer Titel")
         self.assertIsNone(self.playing())
 
+    def test_genre_cell_asks_instead_of_typing(self):
+        self.open("Aaron")
+        self.table.setColumnHidden(models.GENRE_COL, False)
+        self.table.selectAll()
+        idx = self.win.proxy.index(1, models.GENRE_COL)
+        QTest.mouseClick(self.table.viewport(), Qt.LeftButton, pos=self.table.visualRect(idx).center())
+        menu = QApplication.activePopupWidget()
+        self.assertIsNone(self.table.findChild(dialogs.QLineEdit, "cell"))
+        jungle = next(a.menu() for a in menu.actions() if a.text() == "Jungle")
+        next(a for a in jungle.actions() if a.text() == "Oldschool").trigger()
+        menu.close()
+        self.assertEqual([self.win._track_at(r)["genre"] for r in (0, 1)], ["Jungle, Oldschool"] * 2)  # beide markiert
+        self.table.select_only(0)
+        self.table.edit_cell(self.win.proxy.index(0, models.GENRE_COL))  # F2
+        menu = QApplication.activePopupWidget()
+        self.assertTrue(next(a for a in menu.actions() if a.text() == "Jungle").isChecked())
+        menu.close()
+
+    def test_rejected_is_on_top_of_the_dj_menu(self):
+        self.open("Aaron")
+        track = self.win.model.tracks[0]
+        menu = self.win._dj_menu([track])
+        self.assertEqual([a.text() for a in menu.actions()[:2]], ["Aussortiert", "Doppelt"])
+        menu.actions()[0].trigger()
+        self.assertEqual(taglib.read_dj(track["path"])[0], "Aussortiert")
+        self.assertNotIn("Weitere", [a.text() for a in self.win._dj_menu([track]).actions()])
+
     def test_rate_selection_by_key_and_row_does_not_jump(self):
         self.open("Aaron")
         self.table.sortByColumn(RATING_COL, Qt.AscendingOrder)
@@ -1191,7 +1218,7 @@ class TestDj(QtCase):
         d = djview.CommentsDialog(self.win, self.win.dj.comments())
         self.addCleanup(d.deleteLater)
         self.assertEqual([d.tables["sure"].item(0, c).text() for c in range(3)],
-                         ["Breakcore Rundown Five", "1", "Breakcore Rundown 5"])
+                         ["Breakcore Rundown Five", "1", "Rundown 05"])
         self.assertEqual(open(path, "rb").read(), before)
 
 
@@ -2424,6 +2451,13 @@ class TestDialogs(QtCase):
         tracks = [self.win._track_at(r) for r in rows]
         return dialogs.PropertiesDialog(self.win, tracks, self.win.player.release_file,
                                         self.win.model.refresh_track, self.win._cover_changed)
+
+    def test_properties_offer_genres(self):
+        d = self.props(0)
+        d.genre_pick.aboutToShow.emit()
+        techno = next(a.menu() for a in d.genre_pick.actions() if a.text() == "Techno")
+        next(a for a in techno.actions() if a.text() == "Acid").trigger()
+        self.assertEqual(d.entries["genre"].text(), "Techno, Acid")
 
     def test_properties_single(self):
         d = self.props(0)

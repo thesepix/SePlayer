@@ -28,6 +28,8 @@ Eigener Zustand in `state_qt.json`. Beim ersten Start werden Favoriten, Ordner u
 - Einzeltitel (test34): Ordner, die kein Album sind (`check.is_loose`: darunter liegen Alben, oder „Intros“ im Pfad; der Nutzer
   kann es je Ordner festlegen, `marks.set_loose`). Eigener Reiter auf „Prüfen“, eigene Punkte (`LOOSE_POINTS`), kein Vergleich mit MusicBrainz.
 - Bibliothek (test34): bei einem Album steht der große Albumkopf neben dem Baum (`MainWindow._show_head`), sonst die schmale Zeile.
+- DJ und Genre (test35): Ein Klick in diese Spalten öffnet das Menü, F2 bei Genre ebenso (`TrackTable._ask_cell`, `dialogs.fill_genres`).
+  `djtags.tidy` schreibt Mix-Nummern zweistellig („Roundup 01“); ältere Schreibweisen gelten beim Lesen als dasselbe.
 - `seplayer/rounds.py`, `seplayer_qt/roundview.py`, am Handy `Round.kt`: „Neu bewerten“. Der gemeinsame Stand liegt in
   Playlists wie „Neu bewerten, früher 4“ und „Neu bewertet am 2026-12-23“; die alten Sterne werden nur ausgeblendet.
 - `seplayer/genres.py`: Genres zum Antippen, Hauptgenre plus Unterart; dieselbe Liste steht in der App (`Genres.kt`).

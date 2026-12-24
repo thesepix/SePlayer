@@ -9,10 +9,10 @@ import threading
 from PySide6.QtCore import QObject, QRunnable, Qt, QThreadPool, QUrl, Signal
 from PySide6.QtGui import QDesktopServices
 from PySide6.QtWidgets import (QButtonGroup, QCheckBox, QDialog, QDialogButtonBox, QFileDialog, QFormLayout,
-                               QGroupBox, QHBoxLayout, QLabel, QLineEdit, QListWidget, QListWidgetItem, QMessageBox,
+                               QGroupBox, QHBoxLayout, QLabel, QLineEdit, QListWidget, QListWidgetItem, QMenu, QMessageBox,
                                QPushButton, QRadioButton, QTabWidget, QVBoxLayout, QWidget)
 
-from seplayer import check, discogs, fileops, gonic, missing, traktor
+from seplayer import check, discogs, fileops, genres, gonic, missing, traktor
 from seplayer import tags as taglib
 from seplayer.util import format_size, stars_text
 
@@ -46,13 +46,35 @@ def _failed_text(names):
 
 
 # ---------- Eigenschaften ----------
+def fill_genres(m, have, own, put):
+    """Hauptgenre und Unterart zum Anklicken. `have`: [Hauptgenre, Unterart] je Titel, `put(Hauptgenre, Unterart)`."""
+    m.clear()
+    for main, subs in genres.table([*own, *(", ".join(g[:2]) for g in have)]).items():
+        on = all(g[:1] == [main] for g in have)
+        if not subs:
+            a = m.addAction(main, lambda main=main: put(main, ""))
+            a.setCheckable(True)
+            a.setChecked(on)
+            continue
+        menu = m.addMenu(main)
+        menu.menuAction().setCheckable(True)
+        menu.menuAction().setChecked(on)
+        for sub in ("", *subs):
+            a = menu.addAction(sub or f"nur {main}", lambda main=main, sub=sub: put(main, sub))
+            a.setCheckable(True)
+            a.setChecked(all(g == [main, *filter(None, [sub])] for g in have))
+            if not sub:
+                menu.addSeparator()
+
+
 
 class PropertiesDialog(QDialog):
     """tracks: ausgewählte Titel (Mehrfachauswahl möglich)."""
 
-    def __init__(self, parent, tracks, guard, on_saved, on_cover_changed, on_rated=None, make_cover=None):
+    def __init__(self, parent, tracks, guard, on_saved, on_cover_changed, on_rated=None, make_cover=None, own_genres=()):
         super().__init__(parent)
         self.tracks, self.guard = tracks, guard
+        self.own_genres = own_genres
         self.make_cover = make_cover
         self.on_saved, self.on_cover_changed, self.on_rated = on_saved, on_cover_changed, on_rated
         multi = len(tracks) > 1
@@ -82,7 +104,7 @@ class PropertiesDialog(QDialog):
             self.entries[key] = QLineEdit(self.prefill[key])
             if len(values) > 0:
                 self.entries[key].setPlaceholderText("(unterschiedlich)")
-            form.addRow(label, self.entries[key])
+            form.addRow(label, self._genre_row() if key == "genre" else self.entries[key])
         ratings = {int(t.get("rating") or 0) for t in self.tracks}
         self.prefill_stars = ratings.pop() if len(ratings) == 1 else 0
         self.stars = QButtonGroup(self)
@@ -95,6 +117,19 @@ class PropertiesDialog(QDialog):
         row.addStretch(1)
         form.addRow("Bewertung", row)
         return page
+
+    def _genre_row(self):
+        """Feld mit Auswahl daneben; tippen geht weiterhin."""
+        entry, pick, row = self.entries["genre"], QPushButton("Auswählen"), QHBoxLayout()
+        self.genre_pick = QMenu(pick)
+        self.genre_pick.aboutToShow.connect(lambda: fill_genres(
+            self.genre_pick, [genres.split(entry.text())], self.own_genres,
+            lambda main, sub: entry.setText(genres.choose(entry.text(), main, sub))))
+        pick.setMenu(self.genre_pick)
+        pick.setAutoDefault(False)
+        row.addWidget(entry, 1)
+        row.addWidget(pick)
+        return row
 
     def _details_tab(self):
         page, form = QWidget(), QFormLayout()

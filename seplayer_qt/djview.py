@@ -36,7 +36,7 @@ class DjHead(QFrame):
         top.addSpacing(12)
         self.groups = top
         self.group_chips, self.sub_chips = {}, {}
-        for group in djtags.GROUPS:
+        for group in (*djtags.GROUPS, djtags.REJECTED):
             self.group_chips[group] = _chip(group, lambda _=False, g=group: self.chosen.emit(g))
             top.addWidget(self.group_chips[group])
         self.more = _chip("Weitere")
@@ -72,6 +72,10 @@ class DjHead(QFrame):
         lay.addLayout(top)
         lay.addLayout(self.subs)
 
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        self.comments.setVisible(self.width() >= 660)  # sonst wären die Knöpfe daneben abgeschnitten
+
     def _sub(self, sub):
         group = self.want.split("/")[0]
         self.chosen.emit(f"{group}/{sub}" if sub else group)
@@ -81,8 +85,8 @@ class DjHead(QFrame):
         group, _sep, sub = want.partition("/")
         for g, chip in self.group_chips.items():
             chip.setChecked(g == group)
-        others = sorted({t.split("/")[0] for t in known} - set(djtags.GROUPS), key=str.casefold)
-        self._fill(self.more, "Weitere", others, group if group not in djtags.GROUPS else "", "")
+        others = sorted({t.split("/")[0] for t in known} - set(self.group_chips), key=str.casefold)
+        self._fill(self.more, "Weitere", others, group if group not in self.group_chips else "", "")
         plain = group not in djtags.ASIDE
         for s, chip in self.sub_chips.items():
             chip.setChecked(s == sub.split("/")[0])

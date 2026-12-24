@@ -35,7 +35,7 @@ COLUMN_IDS = [c[0] for c in COLUMNS]
 RATING_COL = COLUMN_IDS.index("rating")
 OLD_STARS = Qt.UserRole + 40  # Sterne vor der Runde „Neu bewerten“
 TITLE_COL = COLUMN_IDS.index("title")
-DJ_COL = COLUMN_IDS.index("dj")
+DJ_COL, GENRE_COL = COLUMN_IDS.index("dj"), COLUMN_IDS.index("genre")
 DEFAULT_VISIBLE = ("nr", "title", "artist", "album", "rating", "duration", "comment", "dj")
 RIGHT_ALIGNED = {"nr", "duration", "year", "disc", "bitrate", "size"}
 # direkt in der Liste änderbar: Spalte -> Tag-Feld
@@ -61,7 +61,7 @@ def _display(track, col):
     if col == "rating":
         return ""  # zeichnet der Delegate
     if col == "dj":
-        return djtags.short(djtags.of(track), compact=True)
+        return djtags.short(djtags.of(track))
     if col == "title":
         return str(track.get("title") or track.get("filename") or "")
     return str(track.get(EDITABLE.get(col, col)) or "")

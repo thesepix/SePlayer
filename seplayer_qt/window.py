@@ -29,7 +29,7 @@ from .checkindex import CheckIndex, check_album
 from .checkview import NEXT, CheckPage, from_names
 from .collection import ArtistTile, Collection, Job, album_folder, cd_folders
 from .covermaker import CoverDialog, TrashDialog, trash
-from .dialogs import ConvertDialog, NewerStarsDialog, OrganizeDialog, PreferencesDialog, PropertiesDialog
+from .dialogs import ConvertDialog, NewerStarsDialog, OrganizeDialog, PreferencesDialog, PropertiesDialog, fill_genres
 from .djindex import DjIndex
 from .djview import CommentsDialog
 from .djsync import DjSync, PhoneDialog
@@ -41,7 +41,8 @@ from .mixpanel import MixPanel, start_drag
 from .factsview import FactsPage
 from .home import RECENT_MAX, HomePage, NavBar, album_of, finished, remember_folder
 from .library import KIND, LIST_ID, PATH, FolderTree, PlaylistList, display_name, has_subfolders, same_path, subfolders
-from .models import COLUMN_IDS, COLUMNS, TrackModel, TrackView, album_order, format_time, load_async, scan_folder
+from .models import (COLUMN_IDS, COLUMNS, GENRE_COL, TrackModel, TrackView, album_order, format_time, load_async,
+                     scan_folder)
 from .pages import ArtistPage, LibraryPage, SavedPage, SearchPage, folder_tile
 from .player import Player
 from .smartview import RuleDialog, SmartPage
@@ -500,6 +501,7 @@ class MainWindow(QMainWindow):
         self.btn_add.clicked.connect(self._show_add_menu)
         self.btn_dj.clicked.connect(self._show_dj_menu)
         self.table.dj_clicked.connect(lambda pos: self._dj_menu(self.selected_tracks()).popup(pos))
+        self.table.genre_clicked.connect(self._show_genre_menu)
         self.model.on_dj = lambda track: self.dj.set(
             track["path"], track.get("djtags") or "", track.get("old_comment") or "")
         self.nav.dj.connect(lambda: self.show_dj())
@@ -1319,7 +1321,7 @@ class MainWindow(QMainWindow):
     # ---------- DJ-Tags ----------
     def show_dj(self, want=None):
         """DJ-Seite: alle Titel der Sammlung mit diesem Tag."""
-        want = want or self.state.get("dj_want") or djtags.GROUPS[1]
+        want = djtags.tidy(want or self.state.get("dj_want") or djtags.GROUPS[1])
         self.state["dj_want"] = want
         if self._folder:
             self.state["last_folder"] = self._folder
@@ -1506,6 +1508,9 @@ class MainWindow(QMainWindow):
             a = boxes[tag] = menu.addAction(text.replace("&", "&&"))
             a.setCheckable(True)
             a.triggered.connect(lambda on, tag=tag: switch(tag, on))
+        for tag in (djtags.REJECTED, djtags.DOUBLE):  # am häufigsten gebraucht, deshalb ganz oben
+            box(tag, tag)
+        m.addSeparator()
         known = self.dj.known()
         for group in djtags.GROUPS:
             box(group, group)
@@ -1518,13 +1523,12 @@ class MainWindow(QMainWindow):
                 for tag in genres:
                     box(tag, tag.split("/")[1], menu)
             m.addSeparator()
-        others = [t for t in known if t.split("/")[0] not in (*djtags.GROUPS, djtags.DOUBLE)]
+        others = [t for t in known if t.split("/")[0] not in (*djtags.GROUPS, *djtags.ASIDE)]
         if others:
             menu = CheckMenu("Weitere", m)
             m.addMenu(menu)
             for tag in others:
                 box(tag, tag.replace("/", " "), menu)
-        box(djtags.DOUBLE, djtags.DOUBLE)
         m.addSeparator()
         m.addAction("Neues Genre …", lambda: self._new_dj_genre(tracks))
         sync()
@@ -1769,9 +1773,16 @@ class MainWindow(QMainWindow):
         if genres.is_own(text) and text not in own:
             own.append(text)
 
+    def _show_genre_menu(self, pos):
+        m = self._genre_menu(self.selected_tracks())
+        m.setAttribute(Qt.WA_DeleteOnClose)
+        m.popup(pos)
+
     def _own_genre(self, tracks):
+        now = {t.get("genre") or "" for t in tracks}
         text, ok = QInputDialog.getText(self, "Eigenes Genre", "Genre, mit Unterart nach einem Komma, "
-                                        "zum Beispiel „Techno, Schranz“:")
+                                        "zum Beispiel „Techno, Schranz“:", QLineEdit.Normal,
+                                        now.pop() if len(now) == 1 else "")
         text = ", ".join(genres.split(text)[:2]) if ok else ""
         if text:
             self._keep_genre(text)
@@ -1787,24 +1798,8 @@ class MainWindow(QMainWindow):
             text = now.pop() if len(now) == 1 else ", ".join(filter(None, (main, sub)))
             done = sum(self.model.write_fields(t, {"genre": text}) for t in tracks)
             self.message(f"Genre „{text or 'ohne'}“ bei {done} Titel{'n' if done != 1 else ''}")
-        have = [genres.split(t.get("genre")) for t in tracks]
         own = self.state.get("own_genres") or []
-        for main, subs in genres.table([*own, *(", ".join(g[:2]) for g in have)]).items():
-            on = all(g[:1] == [main] for g in have)
-            if not subs:
-                a = m.addAction(main, lambda main=main: put(main))
-                a.setCheckable(True)
-                a.setChecked(on)
-                continue
-            menu = m.addMenu(main)
-            menu.menuAction().setCheckable(True)
-            menu.menuAction().setChecked(on)
-            for sub in ("", *subs):
-                a = menu.addAction(sub or f"nur {main}", lambda main=main, sub=sub: put(main, sub))
-                a.setCheckable(True)
-                a.setChecked(all(g == [main, *filter(None, [sub])] for g in have))
-                if not sub:
-                    menu.addSeparator()
+        fill_genres(m, [genres.split(t.get("genre")) for t in tracks], own, put)
         m.addSeparator()
         m.addAction("Eigenes Genre …", lambda: self._own_genre(tracks))
         if own:
@@ -2933,7 +2928,7 @@ class MainWindow(QMainWindow):
             a = rate.addAction("★" * stars or "Keine", lambda s=stars: self.rate_selection(s))
             a.setShortcut(QKeySequence(f"Ctrl+{stars}"))
             a.setShortcutContext(Qt.WidgetShortcut)  # nur Anzeige; das Kürzel selbst gehört dem Fenster
-        actions = [edit, rate.menuAction()]
+        actions = [rate.menuAction()] if cell.column() == GENRE_COL else [edit, rate.menuAction()]  # Genre hat unten sein Menü
         for text, slot in (("Abspielen", lambda: self.play_row(self.table.selected_rows()[0])),
                            (f"Eigenschaften …{n}", self._open_properties),
                            (f"Auto-Organize: umbenennen …{n}", self._open_organize),
@@ -2973,7 +2968,8 @@ class MainWindow(QMainWindow):
             folders = {album_folder(os.path.dirname(t["path"])) for t in tracks}
             make = (lambda: self._make_cover(next(iter(folders)))) if len(folders) == 1 else None
             PropertiesDialog(self, tracks, self.player.release_file, self.model.refresh_track,
-                             self._cover_changed, self.model.on_rated, make).exec()
+                             self._cover_changed, self.model.on_rated, make,
+                             self.state.get("own_genres") or []).exec()
             self._check_timer.start()
 
     def _open_organize(self, tracks=None):

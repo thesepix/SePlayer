@@ -1,5 +1,5 @@
 """DJ-Tags: eigene Einteilung neben Genre und Sternen, z. B. „Breakcore“, „Breakcore/New“,
-„Braindance/Mixed/Roundup 13“. In der Datei stehen sie lesbar in einem eigenen Feld („DJTAGS“, getrennt
+„Braindance/Mixed/Roundup 03“. In der Datei stehen sie lesbar in einem eigenen Feld („DJTAGS“, getrennt
 durch „; “). Reine Funktionen ohne Oberfläche."""
 import re
 from functools import lru_cache
@@ -15,10 +15,16 @@ def clean(name):
     return " ".join(re.sub(r"[;/\\\x00-\x1f]+", " ", name).split())
 
 
+def tidy(tag):
+    """Einheitliche Schreibweise; „Roundup 1“ wird „Roundup 01“, auch wenn es in der Datei noch anders steht."""
+    tag = "/".join(filter(None, (clean(p) for p in tag.split("/"))))
+    return re.sub(r"(/(?:roundup|rundown)) (\d)$", r"\1 0\2", tag, flags=re.I)
+
+
 def split(text):
     out = []
     for tag in (text or "").split(";"):
-        tag = "/".join(filter(None, (clean(p) for p in tag.split("/"))))
+        tag = tidy(tag)
         if tag and tag.casefold() not in (t.casefold() for t in out):
             out.append(tag)
     return out
@@ -30,12 +36,13 @@ def join(tags):
 
 def has(tags, tag):
     """Trägt der Titel den Tag oder einen darunter?"""
-    tag = tag.casefold()
+    tag = tidy(tag).casefold()
     return any(t.casefold() == tag or t.casefold().startswith(tag + "/") for t in tags)
 
 
 def add(tags, tag):
     """Mit dem Untertag kommt auch die Gruppe dazu."""
+    tag = tidy(tag)
     parts = tag.split("/")
     for one in dict.fromkeys((parts[0], tag)):
         if one.casefold() not in (t.casefold() for t in tags):
@@ -45,7 +52,7 @@ def add(tags, tag):
 
 def remove(tags, tag):
     """Entfernt den Tag samt allem darunter."""
-    tag = tag.casefold()
+    tag = tidy(tag).casefold()
     return [t for t in tags if t.casefold() != tag and not t.casefold().startswith(tag + "/")]
 
 
@@ -61,20 +68,17 @@ def parse_genre(text):
     return text
 
 
-def short(text, compact=False):
-    """„Breakcore New, Rundown 5 · Doppelt“; `compact` (schmale Spalte) lässt bei bloßen Mixen die Gruppe weg."""
+def short(text):
+    """„Breakcore New, Rundown 05 · Doppelt“; bei bloßen Mixen genügt „Rundown 05“, der Name sagt schon die Gruppe."""
     groups, mixes = {}, set()
     for tag in split(text):
         group, _sep, sub = tag.partition("/")
         subs = groups.setdefault(group, [])
         if sub:
             subs.append(sub.split("/")[-1])
-            if compact and "/" in sub:
+            if "/" in sub:
                 mixes.add(subs[-1])
-    if compact:
-        return " · ".join(", ".join(s) if s and mixes.issuperset(s) else f"{g} {', '.join(s)}".strip()
-                          for g, s in groups.items())
-    return " · ".join(f"{g} {', '.join(s)}" if s else g for g, s in groups.items())
+    return " · ".join(", ".join(s) if s and mixes.issuperset(s) else f"{g} {', '.join(s)}".strip() for g, s in groups.items())
 
 
 def chosen(tags, want):

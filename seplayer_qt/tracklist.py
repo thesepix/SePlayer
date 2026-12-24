@@ -8,7 +8,7 @@ from PySide6.QtWidgets import (QAbstractItemView, QApplication, QHeaderView, QLi
                                QStyledItemDelegate, QTableView)
 
 from . import theme
-from .models import (COLUMN_IDS, COLUMNS, DEFAULT_VISIBLE, DJ_COL, EDITABLE, OLD_STARS, RATING_COL,
+from .models import (COLUMN_IDS, COLUMNS, DEFAULT_VISIBLE, DJ_COL, EDITABLE, GENRE_COL, OLD_STARS, RATING_COL,
                      RIGHT_ALIGNED, TITLE_COL)
 from .stars import STAR_GAP, paint_stars, stars_from_x, stars_rect
 
@@ -131,6 +131,7 @@ class TrackTable(QTableView):
     play_row = Signal(int)           # Zeile in der angezeigten Reihenfolge
     rate_clicked = Signal(int, int)  # Zeile, Sterne
     dj_clicked = Signal(object)      # Bildschirmposition unter der Zelle; gilt für die markierten Titel
+    genre_clicked = Signal(object)   # genauso für die Spalte „Genre“
     collect_clicked = Signal(int)    # Plus/Häkchen einer Zeile
     focus_tree = Signal()
     toggle_play = Signal()
@@ -331,7 +332,17 @@ class TrackTable(QTableView):
             index = self.editable_index(index)
             self.scrollTo(index)
             self.selectionModel().setCurrentIndex(index, QItemSelectionModel.NoUpdate)
-            self.edit(index)
+            if index.column() == GENRE_COL:
+                self._ask_cell(index)
+            else:
+                self.edit(index)
+
+    def _ask_cell(self, index):
+        """DJ und Genre: Menü unter der Zelle, statt zu tippen. Mehrere markiert: gilt für alle."""
+        if index.row() not in self.selected_rows():
+            self.select_only(index.row())
+        clicked = self.dj_clicked if index.column() == DJ_COL else self.genre_clicked
+        clicked.emit(self.viewport().mapToGlobal(self.visualRect(index).bottomLeft()))
 
     def editable_index(self, index):
         if COLUMN_IDS[index.column()] in EDITABLE and not self.isColumnHidden(index.column()):
@@ -541,13 +552,11 @@ class TrackTable(QTableView):
             return
         pos, idx = event.position(), self.indexAt(event.position().toPoint())
         row = idx.row()
-        if (idx.isValid() and idx.column() == DJ_COL and event.button() == Qt.LeftButton
+        if (idx.isValid() and idx.column() in (DJ_COL, GENRE_COL) and event.button() == Qt.LeftButton
                 and event.modifiers() == Qt.NoModifier):
             self.setFocus()
-            if row not in self.selected_rows():  # mehrere markiert: gilt für alle
-                self.select_only(row)
             self._click_row = -1
-            self.dj_clicked.emit(self.viewport().mapToGlobal(self.visualRect(idx).bottomLeft()))
+            self._ask_cell(idx)
             return
         plain = event.button() == Qt.LeftButton and event.modifiers() == Qt.NoModifier
         second = plain and self._is_second_click(row, pos)
@@ -604,7 +613,7 @@ class TrackTable(QTableView):
     def mouseDoubleClickEvent(self, event):
         if event.button() != Qt.LeftButton or self._plus_at(event.position()) >= 0:
             return
-        if self.indexAt(event.position().toPoint()).column() == DJ_COL:
+        if self.indexAt(event.position().toPoint()).column() in (DJ_COL, GENRE_COL):
             return
         self._clear_timer.stop()
         self._cancel_edit()

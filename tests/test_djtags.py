@@ -12,7 +12,10 @@ from seplayer import tags as taglib
 class TestRules(unittest.TestCase):
     def test_add_brings_group_and_remove_takes_all_below(self):
         tags = dj.add([], "Breakcore/Mixed/Rundown 5")
-        self.assertEqual(tags, ["Breakcore", "Breakcore/Mixed/Rundown 5"])
+        self.assertEqual(tags, ["Breakcore", "Breakcore/Mixed/Rundown 05"])
+        self.assertEqual(dj.split("Breakcore; Breakcore/Mixed/Rundown 5; Breakcore/Mixed/Rundown 05"), tags)  # alt und neu
+        self.assertEqual(dj.remove(tags, "Breakcore/Mixed/Rundown 5"), ["Breakcore"])
+        self.assertEqual(dj.tidy("Braindance/Mixed/Roundup 13"), "Braindance/Mixed/Roundup 13")
         self.assertTrue(dj.has(tags, "Breakcore/Mixed"))
         self.assertFalse(dj.has(tags, "Break"))
         self.assertEqual(dj.add(tags, "breakcore"), tags)
@@ -23,9 +26,9 @@ class TestRules(unittest.TestCase):
         self.assertEqual(dj.join(dj.split(text)), text)
         self.assertEqual(dj.split(" ;Breakcore ; breakcore;/;"), ["Breakcore"])
         self.assertEqual(dj.short("Breakcore; Breakcore/New; Breakcore/Mixed/Rundown 5; Doppelt"),
-                         "Breakcore New, Rundown 5 · Doppelt")
-        self.assertEqual(dj.short("Breakcore; Breakcore/Mixed/Rundown 5; Braindance/New", True),
-                         "Rundown 5 · Braindance New")
+                         "Breakcore New, Rundown 05 · Doppelt")
+        self.assertEqual(dj.short("Breakcore; Breakcore/Mixed/Rundown 5; Braindance/New"),
+                         "Rundown 05 · Braindance New")
         self.assertEqual(dj.parse_genre("braindance  Techno"), "Braindance/Techno")
         self.assertEqual(dj.parse_genre("Breakcore new"), "Breakcore/New")
         self.assertEqual(dj.parse_genre("Dub; Step/x"), "Dub Step x")
@@ -41,10 +44,10 @@ class TestRules(unittest.TestCase):
     def test_old_comments(self):
         for text, want, sure in (
                 ("Breakcore All", "Breakcore", True), ("Braindance B-Sides", "Braindance B-Sides", True),
-                ("Breakcore Rundown Nineteen", "Breakcore Rundown 19", True),
-                ("Braindance Roundup 09", "Braindance Roundup 9", True),
-                ("Braindance Roundup 10 + Breakcore Rundown 3", "Braindance Roundup 10 · Breakcore Rundown 3", True),
-                ("Breakcore Rundown 23 oder 22 oder so", "Breakcore Rundown 21", False),
+                ("Breakcore Rundown Nineteen", "Rundown 19", True),
+                ("Braindance Roundup 09", "Roundup 09", True),
+                ("Braindance Roundup 10 + Breakcore Rundown 3", "Roundup 10 · Rundown 03", True),
+                ("Breakcore Rundown 23 oder 22 oder so", "Rundown 21", False),
                 ("removed, double", "Doppelt", True), ("Breakcore 2024 - Double?", "Doppelt", False),
                 ("removed, not good enough", "Aussortiert", False), ("Braindance 2025", "Braindance", True), ("Jungle 2024", "Jungle", True),
                 ("Breakcore, Oldschool 2024", "Breakcore Oldschool", False), ("Breakcore B-Sides 2024", "Breakcore B-Sides", True),
