@@ -2038,6 +2038,64 @@ class TestMissing(QtCase):
         self.assertIn("laut Discogs", self.win.lost.list.model().rows[2].sub)
         self.assertEqual(self.win.lost.status.text(), "MusicBrainz: 1, Discogs: 1 von 1 Künstlern nachgesehen")
 
+    def test_artist_page_shows_what_is_missing(self):
+        self.use_discogs()
+        self.fake.artists[0][2].extend([("r7", "Alpha", "Single", [], "2003"), ("r8", "Solo", "Single", [], "2006")])
+        with contextlib.closing(missing.Store()) as store:       # Antworten von früher, noch ohne Singles
+            old = [missing.Release("r1", "Album1", "Album", [], "2001"), missing.Release("r2", "Lost", "EP", [], "2002")]
+            store.save("band", missing.Found(date.today().isoformat(), "a1", old))
+            store.save("band", missing.Found(date.today().isoformat(), "7", [missing.Release("d:master/3", "Rare", "", [], "")]), "Discogs")
+            store.db.execute("DELETE FROM singles")
+            store.db.commit()
+        os.rename(os.path.join(self.base, "Music"), os.path.join(self.base, "Band"))
+        self.start(missing_on=True)
+        self.assertEqual(self.titles(), ["Band", "Lost"])
+        win, page = self.win, self.win.artist
+        win.show_artist(os.path.join(self.base, "Band"))
+        rows = lambda: [r.title for r in page.lost.list.model().rows]
+        self.wait(lambda: rows() == ["Fresh", "Rare", "Lost", "Solo"] and not win.finder.running, msg="auf die Singles")
+        self.assertEqual((page.lost.isHidden(), page.missing.isHidden()), (False, True))
+        self.assertEqual(page.lost.status.text(), "3 Alben und EPs, 1 Single")
+        self.assertIn("1 weitere", page.lost.link.text())
+        calls = len(self.fake.calls)
+        win.show_artist(page.path)
+        self.settle()
+        self.assertEqual(len(self.fake.calls), calls)            # nur einmal gefragt
+        view = page.lost.list
+        view.scrollToBottom()
+        QTest.mouseClick(view.viewport(), Qt.LeftButton, pos=view.visualRect(view.model().index(3, 0)).center())
+        menu = self.app.activePopupWidget()
+        next(a for a in menu.actions() if a.text() == "Will ich nicht").trigger()
+        menu.close()
+        self.assertEqual(rows(), ["Fresh", "Rare", "Lost"])
+        page.lost.link.click()
+        self.assertIn("Stage", self.titles())
+        self.assertNotIn("Solo", self.titles())
+        win.lost.show_tab("hidden")
+        self.pick("Solo", "Wieder anzeigen")
+        win.lost.show_tab("artists")
+        win.lost.singles.click()
+        self.assertIn("Solo", self.titles())
+        win._toggle_missing()                                    # Suche aus: nur der alte Verweis
+        win.show_artist(page.path)
+        self.assertEqual((page.lost.isHidden(), page.missing.isHidden()), (True, False))
+
+    def test_name_above_the_list_opens_the_artist_page(self):
+        os.rename(os.path.join(self.base, "Music"), os.path.join(self.base, "Band"))
+        loose = self.path("Band", "Album1", "01 - Alpha.wav")
+        os.makedirs(os.path.join(self.base, "Solo"))
+        shutil.copy(loose, os.path.join(self.base, "Solo", "Lied.wav"))
+        taglib.write_metadata(os.path.join(self.base, "Solo", "Lied.wav"), {"artist": "Solo"})
+        self.start(missing_on=True)
+        win, title = self.win, self.win.library.title
+        for name, linked in (("Band", True), ("Solo", True), ("Aaron", False)):
+            win.goto_folder(os.path.join(self.base, name))
+            self.settle()
+            self.assertEqual((title.text(), title.linked), (name, linked))
+            QTest.mouseClick(title, Qt.LeftButton, pos=title.rect().center())
+            self.assertEqual(win.pages.currentWidget() is win.artist, linked, name)
+        win.go_back()
+
     def test_discogs_alone_and_hidden_once_is_hidden_everywhere(self):
         self.use_discogs()
         self.fake.busy = 999

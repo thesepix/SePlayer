@@ -134,6 +134,7 @@ QLineEdit#cell {{ border-radius: 0; padding: 0 8px; border-color: {c['acc']}; }}
 QListWidget#albums {{ background: {c['bg']}; border: 0; border-radius: 0; padding: 6px; }}
 #home {{ background: {c['bg']}; }}
 QLabel#homehead {{ font-size: 15px; font-weight: 700; }}
+QLabel#homehead[link="true"]:hover {{ text-decoration: underline; }}
 QPushButton#pill {{ background: transparent; border: 1px solid {c['off']}; border-radius: 11px; padding: 2px 11px; color: {c['fg']}; }}
 QPushButton#pill[state="done"] {{ color: {c['good']}; border-color: {c['good']}; }}
 QPushButton#pill[state="none"] {{ color: {c['dim']}; }}
@@ -154,6 +155,7 @@ QPushButton#tab {{ background: transparent; border: 0; border-radius: 12px; padd
     color: {c['dim']}; }}
 QPushButton#tab:hover {{ background: {c['hover']}; color: {c['fg']}; }}
 QPushButton#tab:checked {{ background: {c['sel_idle']}; color: {c['fg']}; }}
+#lostpanel {{ border-top: 1px solid {c['line']}; }}
 #traktorpane {{ background: {c['side']}; border-right: 1px solid {c['line']}; }}
 #traktorlists {{ background: {c['side']}; border: 0; }}
 #traktorlists::item {{ padding: 3px 4px; }}

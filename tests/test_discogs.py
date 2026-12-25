@@ -23,8 +23,8 @@ class TestDiscogs(unittest.TestCase):
 
     def test_kinds(self):
         for text, kind, extra in (("CD, Album", "Album", []), ("2xLP, Comp", "Album", ["Compilation"]), ('12", EP, W/Lbl', "EP", []),
-                                  ("4xFile, MP3, EP, 320", "EP", []), ('7", Single', "", []), ("CD, Album, Unofficial", "", []),
-                                  ("CD, Album, Promo", "", []), ("CD, MiniAlbum", "EP", []), ("", "", [])):
+                                  ("4xFile, MP3, EP, 320", "EP", []), ('7", Single', "Single", []), ("2xFile, FLAC", "Single", []), ("CD, Comp", "-", []), ("DVD", "-", []), ("CD, Album, Unofficial", "-", []),
+                                  ("CD, Album, Promo", "-", []), ("CD, MiniAlbum", "EP", []), ("", "-", [])):
             self.assertEqual(discogs.kind_of(text.split(",")), (kind, extra), text)
         self.assertEqual(discogs.kind_of(["EP"], "Eins Remixes"), ("EP", ["Remix"]))
 
@@ -38,8 +38,8 @@ class TestDiscogs(unittest.TestCase):
         found = self.look_up()
         self.assertEqual(found.id, "2")
         self.assertEqual([(r.id, r.kind, r.day) for r in found.releases], [
-            ("d:master/10", discogs.OPEN, "2005"), ("d:master/11", "Album", "2005-03"), ("d:master/12", "", "2005"),
-            ("d:release/13", "EP", "2005"), ("d:master/16", "", "2005")])
+            ("d:master/10", discogs.OPEN, "2005"), ("d:master/11", "Album", "2005-03"), ("d:master/12", "Single", "2005"),
+            ("d:release/13", "EP", "2005"), ("d:master/16", "-", "2005")])
         self.assertNotIn(("/releases/100", {}), self.fake.discogs_calls)  # liegt da: nicht nachgesehen
         self.fake.discogs_calls.clear()
         again = self.look_up(found)

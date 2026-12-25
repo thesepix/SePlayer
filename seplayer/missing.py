@@ -28,6 +28,8 @@ CANDIDATES = 4
 DB_FILE = "missing.sqlite"
 TABLES = {"MusicBrainz": "artists", "Discogs": "discogs"}
 HAVE, NO = "have", "no"
+SINGLE = "Single"
+SONGS = 2                         # so viele eigene Titel müssen Singles sein, damit er ohne Album sicher erkannt ist
 
 _NOBODY = {"", "various", "variousartists", "va", "unknown", "unknownartist", "diverse", "div", "artist", "untitled"}
 _YEAR = re.compile(r"^\s*[\[(]?(19|20)\d\d[\])]?\s*[-–.]?\s+")
@@ -54,7 +56,7 @@ class Refused(Busy):
 class Release:
     id: str
     title: str
-    kind: str          # „Album“ oder „EP“
+    kind: str          # „Album“, „EP“ oder „Single“
     extra: list        # „Live“, „Remix“, „Compilation“ …
     day: str           # „2013“, „2013-04“, „2013-04-22“ oder leer
 
@@ -75,6 +77,7 @@ class Artist:
     name: str = ""
     good: int = 0
     albums: set = field(default_factory=set)  # Namen aus Tags und Ordnern
+    songs: set = field(default_factory=set)   # seine Titel, mit `_song` vereinfacht
 
 
 @dataclass
@@ -86,6 +89,12 @@ class Found:
 
 
 # ---------- Sammlung ----------
+
+def _song(title):
+    """Vereinfachter Titel; Klammern bleiben nur, wenn sie eine andere Fassung nennen."""
+    bare = _BRACKETS.sub("", str(title or ""))
+    return norm(bare) if norm(bare) and not _OTHER.search(title) else norm(title)
+
 
 def artists(albums):
     """`albums`: {Ordner: {Datei: Angaben}} -> {Schlüssel: Artist}"""
@@ -100,6 +109,7 @@ def artists(albums):
             names.setdefault(key, Counter())[facts["artist"].strip()] += 1
             a.good += (facts["rating"] or 0) >= GOOD
             a.albums.add(facts["album"].strip())
+            a.songs.add(_song(facts.get("title")))
             a.albums.add(os.path.basename(folder))
             shared.setdefault(facts["artist"], set()).update((facts["album"].strip(), os.path.basename(folder)))
         if home in out:  # sein eigener Ordner: auch wenn in den Tags „A & B“ steht
@@ -112,6 +122,7 @@ def artists(albums):
     for key, a in out.items():
         a.name = names[key].most_common(1)[0][0]
         a.albums.discard("")
+        a.songs.discard("")
     return out
 
 
@@ -147,6 +158,12 @@ class Owned:
             return True
         return any(self._close(t, o) for t in mine if len(norm(t)) >= 6 for o in self.forms)
 
+    def has_songs(self, title):
+        """Single: Sind alle Titel da, die sie im Namen trägt („A / B“)?"""
+        title = re.sub(r"^\s*" + re.escape(self.artist.name) + r"\s*[-–:]\s*", "", title, flags=re.I) if self.artist.name else title
+        parts = [_song(_KIND.sub("", p)) for p in re.split(r"\s+/\s*|\s*/\s+", title)]
+        return all(p in self.artist.songs for p in parts)
+
     @staticmethod
     def _close(title, owned):
         """Tippfehler oder ein Zusatz wie die Katalognummer. „Vol. 2“ ist nicht „Vol. 3“ und Remixe sind ein anderes Album."""
@@ -166,8 +183,16 @@ def split(artist, releases):
     """(vorhanden, fehlt)"""
     owned, have, lost = Owned(artist), [], []
     for r in releases:
-        (have if owned.has(r.title) else lost).append(r)
+        (have if owned.has(r.title) or r.kind == SINGLE and owned.has_songs(r.title) else lost).append(r)
     return have, lost
+
+
+def sure_of(artist, releases):
+    """Wie sicher ist das derselbe? Vorhandene Alben zählen, ersatzweise mehrere Singles, deren Titel da sind. 0: nicht sicher."""
+    owned = Owned(artist)
+    albums = sum(owned.has(r.title) for r in releases)
+    songs = sum(r.kind == SINGLE and owned.has_songs(r.title) for r in releases)
+    return albums * 1000 + songs if albums or songs >= SONGS else 0
 
 
 # ---------- Abfragen ----------
@@ -211,10 +236,10 @@ class MusicBrainz(Service):
         return self._fetch(f"{API}{what}?{urllib.parse.urlencode({'fmt': 'json', **params})}")
 
     def releases(self, artist_id):
-        """Alben und EPs, von denen es eine offizielle Ausgabe gibt."""
+        """Alben, EPs und Singles, von denen es eine offizielle Ausgabe gibt."""
         out, offset = [], 0
         while offset < MOST:
-            data = self._get("release-group", artist=artist_id, type="album|ep", limit=PAGE, offset=offset,
+            data = self._get("release-group", artist=artist_id, type="album|ep|single", limit=PAGE, offset=offset,
                              **{"release-group-status": "website-default"})
             groups = data.get("release-groups") or []
             out += [Release(g["id"], g["title"], g.get("primary-type") or "Album", list(g.get("secondary-types") or ()),
@@ -229,7 +254,7 @@ class MusicBrainz(Service):
         return self._get("release", inc="recordings media", status="official", limit=PAGE, **{"release-group": release_id})
 
     def look_up(self, artist, known=None, elsewhere=()):
-        """Found. Viele Namen gibt es mehrfach: Es zählt nur, wer mindestens ein Album gemacht hat, das hier liegt."""
+        """Found. Viele Namen gibt es mehrfach: Es zählt nur, wer etwas gemacht hat, das hier liegt."""
         name = artist.name.replace("\\", " ").replace('"', " ")
         data = self._get("artist", query=f'artist:"{name}" OR alias:"{name}"', limit=25)
         same = [a for a in data.get("artists") or [] if artist.key in {
@@ -239,7 +264,7 @@ class MusicBrainz(Service):
             if self.stopped():
                 raise Busy("angehalten")
             releases = self.releases(a["id"])
-            hits = len(split(artist, releases)[0])
+            hits = sure_of(artist, releases)
             if hits > most:
                 best, most = Found(best.day, a["id"], releases), hits
         return best
@@ -254,6 +279,7 @@ class Store:
         self.db = sqlite3.connect(os.path.join(statelib.config_dir(), DB_FILE), timeout=5)
         for table in TABLES.values():
             self.db.execute(f"CREATE TABLE IF NOT EXISTS {table} (key TEXT PRIMARY KEY, day TEXT, id TEXT, releases TEXT)")
+        self.db.execute("CREATE TABLE IF NOT EXISTS singles (source TEXT, key TEXT, PRIMARY KEY (source, key))")
         self.db.execute("CREATE TABLE IF NOT EXISTS editions (id TEXT PRIMARY KEY, found TEXT)")
         self.db.execute("CREATE TABLE IF NOT EXISTS choices (id TEXT PRIMARY KEY, what TEXT)")
 
@@ -266,6 +292,11 @@ class Store:
         with self.db:
             self.db.execute(f"INSERT OR REPLACE INTO {TABLES[source]} VALUES (?,?,?,?)",
                             (key, found.day, found.id, json.dumps(rows, ensure_ascii=False)))
+            self.db.execute("INSERT OR REPLACE INTO singles VALUES (?,?)", (source, key))
+
+    def with_singles(self):
+        """{(Quelle, Künstler)}: Antworten von früher kennen noch keine Singles."""
+        return set(self.db.execute("SELECT source, key FROM singles"))
 
     def editions(self):
         """{ID der Veröffentlichung: [(Jahr, [[Titel, …], …]), …]}"""

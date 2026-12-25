@@ -177,6 +177,11 @@ class AlbumView(QListWidget):
         self.setContextMenuPolicy(Qt.CustomContextMenu)
         self.customContextMenuRequested.connect(self._ask_menu)
 
+    def content_height(self):
+        """So hoch sind alle Kacheln zusammen."""
+        self.executeDelayedItemsLayout()
+        return self.contentsSize().height()
+
     def _ask_menu(self, pos):
         album = self.album_at(pos)
         if album:

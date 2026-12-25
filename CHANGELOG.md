@@ -16,6 +16,9 @@ Tags nie löschen/re-pushen). Nie unfertiges auf `main` — WIP auf Branch `wip/
   Titelnummer lässt „Auto-Organize“ die Nummer weg, statt durchzuzählen.
 - DJ-Seite: Traktors eigene Listen zeigen und bearbeiten (hinzufügen, entfernen, umordnen, neu anlegen). Geschrieben wird erst,
   wenn Traktor zu ist, mit Sicherung; Änderungen auf beiden Seiten werden zusammengeführt (`traktorlists.py`, `traktorpane.py`).
+- Künstlerseite: zeigt unter den Alben, was von ihm fehlt, auch Singles, deren Titel nicht schon da sind. Der
+  Künstlername über der Titelliste führt dorthin. „Fehlende Alben“ hat dafür
+  den Schalter „Auch Singles“. Künstler, von denen nur Einzeltitel da sind, werden an ihren Singles erkannt.
 - Online vergleichen findet mehr: auch ohne „EP“, „LP“ und Klammern im Namen und zuletzt über die Titel. Ist MusicBrainz überlastet,
   versucht es SePlayer länger. Der Genre-Vorschlag sucht ebenso.
 - `Cover_Default.jpg` im Musikordner ist das Standardbild: überall gezeigt, wo es liegt, auf Klick in Ordner ohne Bild gelegt.

@@ -65,7 +65,24 @@ class TestService(unittest.TestCase):
         found = self.mb.look_up(self.anna)
         self.assertEqual((found.id, [r.title for r in found.releases]), ("a2", ["Eins", "Zwei"]))
         query = next(p for n, p in self.fake.calls if n == "release-group")
-        self.assertEqual((query["type"], query["release-group-status"]), ("album|ep", "website-default"))  # nur Offizielles
+        self.assertEqual((query["type"], query["release-group-status"]), ("album|ep|single", "website-default"))  # nur Offizielles
+
+    def test_known_by_its_singles(self):
+        """Nur Einzeltitel da: Mehrere Singles mit diesen Titeln machen ihn sicher, eine allein nicht."""
+        self.anna.albums.clear()
+        self.anna.songs = {"blau", "rot", "grun"}
+        self.fake.artists = [("a1", "Anna", [("r0", "Blau", "Single", [], "1970")]),
+                             ("a2", "Anna", [("r1", "Rot / Grün", "Single", [], "2001"), ("r2", "Blau", "Single", [], "2002"),
+                                             ("r3", "Rot / Gelb", "Single", [], "2003"), ("r4", "Neu", "EP", [], "2004")])]
+        found = self.mb.look_up(self.anna)
+        have, lost = missing.split(self.anna, found.releases)
+        self.assertEqual((found.id, [r.id for r in have], [r.id for r in lost]), ("a2", ["r1", "r2"], ["r3", "r4"]))
+        self.fake.artists.pop()
+        self.assertEqual(self.mb.look_up(self.anna).id, "")
+
+    def test_songs(self):
+        self.assertEqual([missing._song(t) for t in ("Blau (Master)", "Blau (Rot Remix)", "(Blau)", None)], ["blau", "blaurotremix", "blau", ""])
+        self.assertTrue(Owned(Artist("anna", "Anna", 0, set(), {"blau"})).has_songs("Anna - Blau EP"))
 
     def test_unsure_is_not_claimed(self):
         self.fake.artists = [("a1", "Anna", [("r0", "Volkslieder", "Album", [], "1970")])]

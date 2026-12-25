@@ -5,7 +5,7 @@ import re
 
 from PySide6.QtCore import Qt, QThreadPool, Signal
 from PySide6.QtWidgets import (QButtonGroup, QFrame, QHBoxLayout, QLabel, QLineEdit, QListWidget, QListWidgetItem,
-                               QPushButton, QScrollArea, QSplitter, QStackedWidget, QVBoxLayout, QWidget)
+                               QPushButton, QScrollArea, QSizePolicy, QSplitter, QStackedWidget, QVBoxLayout, QWidget)
 
 from seplayer import check
 from seplayer import tags as taglib
@@ -17,6 +17,7 @@ from .djview import DjHead
 from .headside import ArtistPicture, MoreAlbums
 from .home import Section
 from .library import LetterBar
+from .missingview import LostPanel
 from .traktorpane import TraktorPane
 from .widgets import CoverView, IconButton
 
@@ -276,6 +277,35 @@ def release_text(tracks):
     return "  ·  ".join(filter(None, (common("label"), common("catalog"), when)))
 
 
+class HeadLabel(QLabel):
+    """Name über der Titelliste; bei einem Künstler führt ein Klick auf seine Seite."""
+    clicked = Signal()
+
+    def __init__(self):
+        super().__init__()
+        self.linked = False
+        self.setObjectName("homehead")
+        self.setTextFormat(Qt.PlainText)
+        self.setMinimumWidth(10)
+        self.setSizePolicy(QSizePolicy.Maximum, QSizePolicy.Preferred)
+
+    def set_link(self, on):
+        if on != self.linked:
+            self.linked = on
+            self.setProperty("link", on)
+            self.style().unpolish(self)
+            self.style().polish(self)
+            self.setCursor(Qt.PointingHandCursor if on else Qt.ArrowCursor)
+            self.setToolTip("Zur Künstlerseite: seine Alben und was dir fehlt" if on else "")
+
+    def mousePressEvent(self, event):
+        event.setAccepted(self.linked and event.button() == Qt.LeftButton)
+
+    def mouseReleaseEvent(self, event):
+        if self.linked and event.button() == Qt.LeftButton and self.rect().contains(event.position().toPoint()):
+            self.clicked.emit()
+
+
 class LibraryPage(QWidget):
     """Links der Baum mit A–Z, rechts die Titel; darüber Herz des Ordners und das Filterfeld, bei
     einem Album der große Albumkopf. Die Albumseite ist dasselbe ohne Baum, damit Sterne, Menü und Bearbeiten
@@ -304,9 +334,7 @@ class LibraryPage(QWidget):
         hl = self.head_row = QHBoxLayout(head)
         hl.setContentsMargins(8, 0, 10, 0)
         self.heart = HeartButton()
-        self.title = QLabel()
-        self.title.setObjectName("homehead")
-        self.title.setMinimumWidth(10)
+        self.title = HeadLabel()
         self.filter = QLineEdit(placeholderText="Diese Liste filtern")
         self.filter.setClearButtonEnabled(True)
         self.filter.setToolTip("Zeigt nur passende Titel dieser Liste (Strg+F)")
@@ -315,7 +343,8 @@ class LibraryPage(QWidget):
         self.filter.setMinimumWidth(90)
         self.filter.setMaximumWidth(230)
         hl.addWidget(self.heart)
-        hl.addWidget(self.title, 3)
+        hl.addWidget(self.title)
+        hl.addStretch(3)
         hl.addWidget(self.filter, 2)
         right = QWidget()
         rl = QVBoxLayout(right)
@@ -541,8 +570,24 @@ class ArtistPage(QWidget):
         hl.addWidget(self.folder)
         self.view = AlbumView()
         self.view.setAccessibleName("Alben des Künstlers")
+        self.lost, self._head = LostPanel(), head
         lay.addWidget(head)
         lay.addWidget(self.view, 1)
+        lay.addWidget(self.lost)
+
+    def show_lost(self, finder, key):
+        self.lost.fill(finder, key)
+        self.missing.setVisible(self.lost.isHidden())
+        self._share()
+
+    def _share(self):
+        """Das Fehlende bekommt, was die Alben übrig lassen, aber immer zwei Fünftel der Höhe, wenn es so viel braucht."""
+        room = self.height() - self._head.sizeHint().height()
+        self.lost.setFixedHeight(max(0, min(self.lost.wish(), max(room - self.view.content_height(), room * 2 // 5))))
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        self._share()
 
     def show_artist(self, path, albums, ready):
         self.path = path

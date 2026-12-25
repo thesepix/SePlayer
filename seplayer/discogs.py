@@ -7,19 +7,20 @@ from datetime import date
 
 from . import state as statelib
 from .check import norm
-from .missing import PAGE, Artist, Busy, Found, Owned, Release, Service, split
+from .missing import PAGE, SINGLE, Artist, Busy, Found, Owned, Release, Service, split, sure_of
 
 API = "https://api.discogs.com/"
 KEY_PAGE = "https://www.discogs.com/settings/developers"
 CONFIG_FILE = "discogs.json"
 CANDIDATES = 8            # Namen wie „FFF (2)“ gibt es dort oft
 PAGES = 10
-OPEN, OTHER = "?", ""     # Art noch nicht nachgesehen, weder Album noch EP
+OPEN, OTHER = "?", "-"    # Art noch nicht nachgesehen, nichts davon; leer ist es in Antworten von früher
 
 _NUMBER = re.compile(r"\s*\(\d+\)\s*$|\*\s*$")
 _REFUSED = {"unofficial", "unofficialrelease", "promo", "tp", "testpressing"}
 _EXTRA = {"comp": "Compilation", "compilation": "Compilation", "smplr": "Compilation", "sampler": "Compilation",
           "mixed": "DJ-mix", "pmixed": "DJ-mix", "mixtape": "Mixtape/Street"}
+_FILMS = {"dvd", "dvdv", "vhs", "bluray"}
 _TITLE = ((re.compile(r"\b(remix\w*|rmx\w*)\b", re.I), "Remix"), (re.compile(r"\blive\b", re.I), "Live"))
 
 
@@ -57,9 +58,10 @@ def kind_of(words, title=""):
     words = {norm(re.sub(r"^\s*\d+\s*x\s*", "", w)) for w in words}
     if words & _REFUSED:
         return OTHER, []
-    kind = "Album" if words & {"album", "lp"} else "EP" if words & {"ep", "minialbum"} else OTHER
+    kind = "Album" if words & {"album", "lp"} else "EP" if words & {"ep", "minialbum"} else \
+        OTHER if words & (_EXTRA.keys() | _FILMS) or not any(words) else SINGLE   # kleine Labels schreiben oft gar nichts dazu
     extra = {_EXTRA[w] for w in words if w in _EXTRA} | {name for pattern, name in _TITLE if pattern.search(title)}
-    return kind, sorted(extra) if kind else []
+    return kind, sorted(extra) if kind != OTHER else []
 
 
 def link(release_id):
@@ -116,7 +118,7 @@ class Discogs(Service):
     def look_up(self, artist, known=None, elsewhere=()):
         """Found. `known`: letzte Antwort, `elsewhere`: was MusicBrainz von ihm kennt; beides spart Anfragen."""
         self.main = {}
-        wider = Artist(artist.key, artist.name, artist.good, artist.albums | {r.title for r in elsewhere})
+        wider = Artist(artist.key, artist.name, artist.good, artist.albums | {r.title for r in elsewhere}, artist.songs)
         data = self._get("database/search", q=artist.name, type="artist", per_page=50)
         same = [a for a in data.get("results") or [] if norm(_NUMBER.sub("", a.get("title") or "")) == artist.key]
         best, most = Found(date.today().isoformat()), 0
@@ -124,18 +126,18 @@ class Discogs(Service):
             if self.stopped():
                 raise Busy("angehalten")
             releases = self.releases(a["id"])
-            hits = len(split(wider, releases)[0])
+            hits = sure_of(wider, releases)
             if hits > most:
                 best, most = Found(best.day, str(a["id"]), releases), hits
         lost = {r.id for r in split(wider, best.releases)[1]}
-        before = {r.id: r for r in known.releases if r.kind != OPEN} if known else {}
+        before = {r.id: r for r in known.releases if r.kind not in (OPEN, "")} if known else {}
         recent = str(date.today().year - 1)
         for n, r in enumerate(best.releases):
             if r.id not in lost:
                 continue
             if r.id in before:
                 best.releases[n] = before[r.id]
-            elif r.kind == OPEN or (r.kind and r.day >= recent):
+            elif r.kind == OPEN or (r.kind in ("Album", "EP") and r.day >= recent):
                 if self.stopped():
                     raise Busy("angehalten")
                 best.releases[n] = self._details(r)
@@ -146,12 +148,12 @@ def merge(first, second):
     """(alle Veröffentlichungen, {ID: ID derselben bei Discogs}). Was MusicBrainz kennt, kommt von dort."""
     out, twin, seen = list(first), {}, {}
     known = [(r, Owned(Artist("", "", 0, {r.title}))) for r in first]
-    for r in second:
+    for r in sorted(second, key=lambda r: r.kind == SINGLE):  # heißt eine Single wie das Album, zählt das Album
         same = next((k for k, owned in known if owned.has(r.title)), None)
         key = norm(re.sub(r"\s+(e\.?p\.?|l\.?p\.?)\s*$", "", r.title, flags=re.I))
         if same:
             twin.setdefault(same.id, r.id)
-        elif r.kind not in (OPEN, OTHER) and key not in seen:
+        elif r.kind not in (OPEN, OTHER, "") and key not in seen:
             seen[key] = r
             out.append(r)
     return out, twin

@@ -539,7 +539,12 @@ class MainWindow(QMainWindow):
         self.lost.toggled.connect(self._toggle_missing)
         self.lost.list.menu.connect(self._missing_menu)
         self.lost.list.refused.connect(lambda row: self._miss(row, missing.NO))
+        self.library.title.clicked.connect(lambda: self.show_artist(self._folder))
         self.artist.missing.clicked.connect(self._missing_of_artist)
+        self.artist.lost.more.connect(self._more_of_artist)
+        self.artist.lost.list.menu.connect(self._missing_menu)
+        self.artist.lost.list.refused.connect(lambda row: self._miss(row, missing.NO))
+        self.finder.changed.connect(self._fill_lost)
         self.again.list.opened.connect(self.show_album)
         self.again.list.customContextMenuRequested.connect(self._again_menu)
         self.again.end.clicked.connect(self._end_round)
@@ -1458,6 +1463,16 @@ class MainWindow(QMainWindow):
         if self.finder.online and key not in self.finder.entries:
             self.finder.ask(key)
 
+    def _more_of_artist(self):
+        self.lost.more.setChecked(True)
+        self._missing_of_artist()
+
+    def _fill_lost(self):
+        if self.pages.currentWidget() is self.artist and self.artist.path:
+            key = missing.norm(os.path.basename(self.artist.path))
+            self.finder.wanted(key)
+            self.artist.show_lost(self.finder, key)
+
     def _miss(self, row, what):
         """Veröffentlichung oder (ohne `release`) ganzen Künstler ausblenden; `what` None: wieder zeigen."""
         self.finder.choose(row.release.id if row.release else "artist:" + row.key, what)
@@ -1468,7 +1483,7 @@ class MainWindow(QMainWindow):
         m = QMenu(self)
         m.setAttribute(Qt.WA_DeleteOnClose)
         entry = self.finder.entries.get(row.key)
-        hidden = self.lost.tab == "hidden"
+        hidden = self.lost.tab == "hidden" and self.pages.currentWidget() is self.lost
         if row.release:
             query = quote_plus(f"{entry.artist.name if entry else ''} {row.title}".strip())
             own = row.release.id.startswith("d:")
@@ -2711,6 +2726,7 @@ class MainWindow(QMainWindow):
     def show_artist(self, path):
         self.artist.show_artist(path, self.collection.index.albums_of(path), self.collection.ready)
         self.pages.setCurrentWidget(self.artist)
+        self._fill_lost()
         self._mark_album()
         self._update_view()
 
@@ -3047,6 +3063,11 @@ class MainWindow(QMainWindow):
                                                "Bilder (*.jpg *.jpeg *.png *.webp)")
         if path:
             self.pictures.choose(path)
+
+    def _is_artist(self, path):
+        """Ein Ordner des Künstlers, auch wenn darin nur lose Titel liegen."""
+        return bool(path and not self._playlist and not self._dj and (
+            any(same_path(path, a.path) for _n, a in self.collection.index.artists) or self.finder.key_of(display_name(path))))
 
     def _open_album_artist(self):
         path = self._album_artist(self._head)[1]
@@ -3673,6 +3694,7 @@ class MainWindow(QMainWindow):
         self._update_nav()
         self.library.title.setText(self._playlist.name if self._playlist else self._dj_name() if self._dj else
                                    display_name(self._folder) if self._folder else "")
+        self.library.title.set_link(self._is_artist(self._folder))
         self._show_head()
         self._note_place()
         self._update_love()
