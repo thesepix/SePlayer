@@ -96,6 +96,40 @@ class TestLookUp(unittest.TestCase):
         self.fake.pressings["g"] = [pressing("r1", "g", "Disc", "The Band", [("Ganz", 1), ("Was", 2), ("Anderes", 3)])]
         self.assertEqual(self.look(), ([], ""))
 
+    def test_name_with_ep_is_found(self):
+        self.assertEqual(online.spellings("Disc [LBL 1] EP"), ["Disc [LBL 1] EP", "Disc EP", "Disc"])
+        self.assertEqual(online.spellings("EP"), ["EP"])
+        for f in self.files:
+            f["album"] = "Disc EP"
+        self.fake.pressings["g"] = [pressing("r1", "g", "Disc", "The Band", THREE, "2005")]
+        self.assertEqual(self.look()[0][0].edition.id, "r1")
+        self.assertEqual(len(self.fake.calls), 2)          # eine Suche, einmal die Ausgaben
+        self.fake.pressings.clear()
+        self.fake.details[7] = self.discogs_disc()
+        self.assertEqual(self.look(more=True)[0][0].edition.id, "7")
+
+    def test_wrong_album_name_is_found_by_the_titles(self):
+        for f in self.files:
+            f["album"] = "Ganz falsch"
+        self.fake.pressings["g"] = [pressing("r1", "g", "Disc", "The Band", THREE, "2005")]
+        self.fake.pressings["h"] = [pressing("r2", "h", "Sampler", "The Band", [("One", 200), ("Other", 9)], "2006")]
+        found, _problem = self.look()
+        self.assertEqual([m.edition.id for m in found], ["r1"])
+        self.fake.pressings.clear()
+        self.fake.details[7] = self.discogs_disc()
+        self.assertEqual(self.look(more=True)[0][0].edition.id, "7")
+
+    def test_outdated_id_does_not_stop_the_search(self):
+        for f in self.files:
+            f["mb_group"] = "weg"
+        self.fake.pressings["g"] = [pressing("r1", "g", "Disc", "The Band", THREE, "2005")]
+        self.assertEqual(self.look()[0][0].edition.id, "r1")
+
+    @staticmethod
+    def discogs_disc():
+        return {"id": 7, "title": "Disc", "artists": [{"name": "The Band"}], "labels": [], "formats": [{"name": "File"}],
+                "tracklist": [{"type_": "track", "title": t, "duration": f"{s // 60}:{s % 60:02d}"} for t, s in THREE]}
+
     def test_discogs_helps_out(self):
         self.fake.details[7] = {
             "id": 7, "title": "Disc", "artists": [{"name": "The Band (3)"}], "labels": [{"name": "Klein (2)", "catno": "KL 7"}],

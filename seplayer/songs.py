@@ -8,7 +8,7 @@ from .check import norm
 
 MOST = 6          # so viele Veröffentlichungen je Titel
 LOOKS = 2         # so viele davon werden bei Discogs genau angesehen, jede kostet eine Anfrage
-WAITS = (2, 4, 8)
+WAITS = (1, 2, 3, 4, 6, 8)
 _BRACKETS = re.compile(r"\s*[(\[][^)\]]*[)\]]")
 _KINDS = {"Album": "Album", "EP": "EP", "Single": "Single", "Compilation": "Sampler", "DJ-mix": "DJ-Mix", "Remix": "Remixe",
           "Mixtape/Street": "Mixtape", "Soundtrack": "Soundtrack", "Live": "Live"}

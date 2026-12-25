@@ -7,13 +7,15 @@ from dataclasses import dataclass, field
 from . import discogs, missing
 from .check import norm
 from .compare import _find, _number, _plain, _year
+from .missing import _BRACKETS, _KIND
 
 ENOUGH = 0.6      # so viele der Dateien müssen in einer Ausgabe vorkommen
 GROUPS = 3        # so viele gleichnamige Veröffentlichungen werden angesehen
+ASKED = 3         # nach so vielen Titeln wird gesucht, wenn der Albumname nichts bringt
 PRESSINGS = 4     # so viele Ausgaben bei Discogs, jede kostet eine Anfrage
 OFF_SECONDS = 7   # ab so viel Unterschied ist ein Titel wohl eine andere Fassung
 SAME_SECONDS = 3
-WAITS = (2, 4, 8)
+WAITS = (1, 2, 3, 4, 6, 8)   # oft ist nur jede zweite Anfrage zu viel
 _VARIOUS = {"various", "variousartists", "va"}
 _COUNTRIES = {"GB": "Großbritannien", "UK": "Großbritannien", "US": "USA", "DE": "Deutschland", "JP": "Japan", "XW": "weltweit",
               "XE": "Europa", "FR": "Frankreich", "NL": "Niederlande", "BE": "Belgien", "AT": "Österreich", "CH": "Schweiz",
@@ -95,6 +97,18 @@ def album_and_artist(files, folder_name=""):
     return missing._YEAR.sub("", most(files, "album") or folder_name).strip(), artist
 
 
+def spellings(album):
+    """Der Albumname, dann ohne Klammern und „EP“ am Ende: Online heißt „Name EP“ oft nur „Name“."""
+    bare = _BRACKETS.sub("", album).strip()
+    return list(dict.fromkeys(n for n in (album, bare, _KIND.sub("", bare).strip()) if norm(n)))
+
+
+def telling(files):
+    """Die längsten Titelnamen des Albums, sie sind am wenigsten verwechselbar."""
+    names = dict.fromkeys(_BRACKETS.sub("", f["title"]).strip() for f in files)
+    return sorted((n for n in names if len(norm(n)) >= 3), key=len, reverse=True)[:ASKED]
+
+
 # ---------- Antworten lesen ----------
 
 def from_musicbrainz(r):
@@ -142,10 +156,24 @@ def from_discogs(r):
 class MusicBrainz(missing.MusicBrainz):
     waits = WAITS
 
+    @staticmethod
+    def _any(what, names):
+        clean = lambda text: text.replace("\\", " ").replace('"', " ")
+        return f"{what}:(" + " OR ".join(f'"{clean(n)}"' for n in names) + ")"
+
+    def by_titles(self, titles, artist):
+        """Dasselbe über die Titel, die darauf sind; was die meisten davon hat, zuerst."""
+        found = self._get("recording", query=self._any("recording", titles) + " AND " + self._any("artist", [artist]), limit=100)
+        hits = {}
+        for rec in found.get("recordings") or []:
+            for r in rec.get("releases") or []:
+                if r.get("release-group"):
+                    hits.setdefault(r["release-group"]["id"], set()).add(norm(rec.get("title")))
+        return sorted(hits, key=lambda g: -len(hits[g]))[:GROUPS]
+
     def search(self, album, artist):
         """Kennungen der Veröffentlichungen, die so heißen."""
-        clean = lambda text: text.replace("\\", " ").replace('"', " ")
-        query = f'release:"{clean(album)}"' + (f' AND artist:"{clean(artist)}"' if artist else "")
+        query = self._any("release", spellings(album)) + (" AND " + self._any("artist", [artist]) if artist else "")
         found = self._get("release", query=query, limit=50).get("releases") or []
         same = [r for r in found if _plain(r.get("title") or "", artist) == _plain(album, artist)] or \
             [r for r in found if (r.get("score") or 0) >= 90]
@@ -160,10 +188,20 @@ class MusicBrainz(missing.MusicBrainz):
 class Discogs(discogs.Discogs):
     waits = WAITS
 
-    def pressings(self, album, artist):
-        found = self._get("database/search", type="release", release_title=album, per_page=25,
-                          **({"artist": artist} if artist else {})).get("results") or []
-        return [from_discogs(self._get(f"releases/{r['id']}")) for r in found[:PRESSINGS]]
+    def look(self, files, album, artist):
+        """[Match]: erst über den Albumnamen, dann über die Titel."""
+        seen = set()
+        asks = [{"release_title": name} for name in spellings(album)] + ([{"track": t} for t in telling(files)] if artist else [])
+        for ask in asks:
+            if self.stopped():
+                break
+            rows = self._get("database/search", type="release", per_page=25, **ask, **({"artist": artist} if artist else {}))
+            new = [r["id"] for r in rows.get("results") or [] if r["id"] not in seen][:PRESSINGS]
+            seen.update(new)
+            found = matches(files, [from_discogs(self._get(f"releases/{i}")) for i in new])
+            if found:
+                return found
+        return []
 
 
 def look_up(files, folder_name, mb, more=None, tell=lambda who: None):
@@ -174,16 +212,22 @@ def look_up(files, folder_name, mb, more=None, tell=lambda who: None):
     problem = ""
     try:
         known = most(files, "mb_group")
-        groups = [known] if known else mb.search(album, artist)
-        found = matches(files, [e for g in groups for e in mb.pressings(g)])
-        if found:
-            return found, ""
+        titles, seen = telling(files), set()
+        for ask in (lambda: [known] if known else [], lambda: mb.search(album, artist),
+                    lambda: mb.by_titles(titles, artist) if artist and titles else []):
+            groups = [g for g in ask() if g not in seen]
+            seen.update(groups)
+            found = matches(files, [e for g in groups for e in mb.pressings(g)])
+            if found:
+                return found, ""
+            if mb.stopped():
+                return [], ""
     except (missing.Busy, missing.Offline) as exc:
         problem = f"{exc}."
     if more and not mb.stopped():
         tell("Discogs")
         try:
-            return matches(files, more.pressings(album, artist)), problem
+            return more.look(files, album, artist), problem
         except (missing.Busy, missing.Offline) as exc:
             problem = f"{problem} {exc}.".strip()
     return [], problem

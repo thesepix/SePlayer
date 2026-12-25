@@ -12,6 +12,7 @@ from . import state as statelib
 from .check import norm
 from .discogs import _NUMBER, CANDIDATES, Discogs
 from .missing import AGENT, AGAIN_AFTER, Busy, Offline, Owned
+from .online import spellings
 
 FOLDER = "artist_pics"
 STYLES_FILE = "album_styles.json"
@@ -65,10 +66,11 @@ class Photos(Discogs):
 
     def styles(self, artist, album):
         """Stilrichtungen des Albums, sonst die groben Genres; leer, wenn es dort nicht sicher zu finden ist."""
-        want = norm(album)
-        for kind in ("master", "release"):
-            rows = self._get("database/search", type=kind, artist=artist, release_title=album, per_page=25).get("results") or []
-            same = [r for r in rows if norm((r.get("title") or "").split(" - ", 1)[-1]) == want]
+        names = spellings(album) or [album]
+        want = {norm(n) for n in names}
+        for kind, name in ((k, n) for n in names for k in ("master", "release")):
+            rows = self._get("database/search", type=kind, artist=artist, release_title=name, per_page=25).get("results") or []
+            same = [r for r in rows if norm((r.get("title") or "").split(" - ", 1)[-1]) in want]
             for key in ("style", "genre"):
                 found = next((r[key] for r in same if r.get(key)), None)
                 if found:

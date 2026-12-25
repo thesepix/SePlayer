@@ -74,6 +74,8 @@ class OnlineDialog(QDialog):
             while time.monotonic() < end and not self._stopped:
                 time.sleep(0.05)
 
+        self._asked_discogs = bool(token)
+
         def work():
             files, found, problem = [], [], ""
             try:
@@ -109,7 +111,9 @@ class OnlineDialog(QDialog):
         self.files, self.found, self.answered = files, found, bool(found or not problem)
         if not found:
             self.status.setText(f"{problem} Versuch es später noch einmal.".strip() if problem else
-                                "Dieses Album ist online nicht zu finden, oder es passt keine Ausgabe sicher zu deinen Dateien.")
+                                "Dieses Album ist online nicht zu finden, oder es passt keine Ausgabe sicher zu deinen Dateien."
+                                + ("" if self._asked_discogs else " Discogs wurde nicht gefragt, dafür fehlt der Schlüssel in den "
+                                   "Einstellungen."))
             return
         for w in (self.choice, self.tree):
             w.setEnabled(True)

@@ -45,8 +45,12 @@ class FakeMusicBrainz:
             self.busy -= 1
             raise urllib.error.HTTPError(request.full_url, 503, "busy", {}, None)
         if url.path.endswith("/release") and "query" in params:
-            name = params["query"].split('"')[1].casefold()
-            data = {"releases": [{**r, "score": 100} for rs in self.pressings.values() for r in rs if name == r["title"].casefold()]}
+            names = params["query"].split(" AND ")[0].casefold().split('"')[1::2]
+            data = {"releases": [{**r, "score": 100} for rs in self.pressings.values() for r in rs if r["title"].casefold() in names]}
+        elif url.path.endswith("/recording"):
+            names = params["query"].split(" AND ")[0].casefold().split('"')[1::2]
+            data = {"recordings": [{"title": t["title"], "releases": [r]} for rs in self.pressings.values() for r in rs
+                                   for m in r["media"] for t in m["tracks"] if t["title"].casefold() in names]}
         elif url.path.endswith("/release") and params["release-group"] in self.pressings:
             data = {"releases": self.pressings[params["release-group"]]}
         elif url.path.endswith("/release"):
@@ -69,6 +73,9 @@ class FakeMusicBrainz:
             raise fail(401)
         if path == "/oauth/identity":
             data = {"id": 1, "username": "hoerer"}
+        elif path == "/database/search" and "track" in params:
+            data = {"results": [{"id": i} for i, d in self.details.items()
+                                if params["track"] in [t["title"] for t in d.get("tracklist", ())]]}
         elif path == "/database/search" and params["type"] == "release":
             data = {"results": [{"id": i} for i, d in self.details.items() if d.get("title") == params["release_title"]]}
         elif path == "/database/search" and "release_title" in params:
