@@ -50,6 +50,23 @@ class TestSongs(unittest.TestCase):
         self.assertEqual(([h.album for h in hits], hits[0].exact, len(service.asked)), (["Remixe"], True, 1))
         self.assertEqual(hits[0].writes, {"album": "Remixe", "year": "2003"})
 
+    def test_borrowed_song_is_not_his_version(self):
+        song = lambda name, by, album: {**recording(name, (album, "2003", "Album")), "artist-credit": [{"name": by}]}
+        star, mine = [song("Lied", "Star", "Hits")], [song("Lied (Bastler Remix)", "Star", "Remixe")]
+        look = lambda track, answers: [(h.album, h.original) for h in songs.look_up({"duration": 200, **track}, [Service(answers)], "Bastler")[0]]
+        remix, plain = {"artist": "Star", "title": "Lied (Bastler Remix)"}, {"artist": "Star", "title": "Lied"}
+        self.assertEqual(look(remix, {'"Star"': star}), [("Hits", True)])
+        self.assertEqual(look(remix, {'"Star"': star + mine}), [("Remixe", False)])           # dann ohne die Originale
+        self.assertEqual(look(plain, {'"Star"': star}), [("Hits", True)])
+        self.assertEqual(look(plain, {'"Bastler"': [song("Lied", "Bastler", "Seine EP")], '"Star"': star}), [("Seine EP", False)])
+        own = [song("Lied", "Bastler", "Sampler"), song("Lied (Freund)", "Bastler", "EP")]
+        self.assertEqual(look({"artist": "Bastler", "title": "Lied"}, {'"Bastler"': own}), [("Sampler", False), ("EP", False)])
+
+    def test_remixer(self):
+        for title, who in (("A (Bastler Remix)", "Bastler"), ("A [der bastler rmx]", "der bastler"), ("A (Zoe's Dub Mix)", "Zoe"), ("A (Radio Edit)", ""),
+                           ("A (Extended Club Mix)", ""), ("A (Remix)", ""), ("A (Freund)", "")):
+            self.assertEqual(songs.remixer(title), who)
+
     def test_trouble_is_told(self):
         self.assertEqual(self.names({"artist": "Band", "title": "Song"}, {"Song": missing.Busy("überlastet")}), ([], "überlastet"))
         self.assertEqual(self.names({"artist": "", "title": "Song"}, {}), ([], ""))

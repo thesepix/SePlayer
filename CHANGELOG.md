@@ -16,6 +16,9 @@ Tags nie löschen/re-pushen). Nie unfertiges auf `main` — WIP auf Branch `wip/
   Titelnummer lässt „Auto-Organize“ die Nummer weg, statt durchzuzählen.
 - DJ-Seite: Traktors eigene Listen zeigen und bearbeiten (hinzufügen, entfernen, umordnen, neu anlegen). Geschrieben wird erst,
   wenn Traktor zu ist, mit Sicherung; Änderungen auf beiden Seiten werden zusammengeführt (`traktorlists.py`, `traktorpane.py`).
+- „Online nachschlagen“: gefundene Titel stehen oben, der Rest zugeklappt darunter. Platten, auf denen nur das Original eines anderen
+  ist und nicht der eigene Remix, stehen getrennt; vor dem Übernehmen steht da, was in die Datei käme. Ohne Antwort: noch einmal fragen.
+- Statistik: sagt, wie weit ListenBrainz gerade hinterherhinkt und wie viele Lieder von hier dort noch fehlen.
 - Umbenennen: Wörter wie „Year“ oder „Album“ in einem Titel wurden durch das Jahr oder den Albumnamen ersetzt.
 - Künstlerseite neu: Bild, Genres, Kurztext und Links von Discogs, Cover auch zu fehlenden Platten, dazu Alben anderer, auf denen er
   dabei ist. Für die 300 liebsten Künstler holt SePlayer das langsam im Hintergrund und merkt es sich (`artistinfo.py`).

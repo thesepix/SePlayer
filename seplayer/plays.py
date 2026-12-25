@@ -1,7 +1,9 @@
 """Was wann gehört wurde: eigener Verlauf dieses Rechners, dazu auf Wunsch der von ListenBrainz (alle Geräte). Daraus
 kommen die Statistik und „lange nicht gehört“. Ohne Oberfläche."""
+import http.client
 import json
 import os
+import re
 import sqlite3
 import time
 import urllib.error
@@ -16,6 +18,8 @@ from .check import norm
 from .missing import AGENT, Busy, Offline
 
 API = "https://api.listenbrainz.org/1/user/"
+RECENT = "https://listenbrainz.org/recent/"
+FRESH = 900         # Sekunden, die nicht als Verspätung gelten
 DB_FILE = "plays.sqlite"
 PAGE, PAGES = 1000, 500
 SAME = 240          # Sekunden: derselbe Titel so knapp daneben ist dieselbe Wiedergabe, einmal hier und einmal dort gezählt
@@ -94,6 +98,10 @@ class Store:
         return [Play(*row) for row in self.db.execute(
             "SELECT at, artist, title, album, seconds, path FROM plays WHERE at>=? ORDER BY at", (since,))]
 
+    def newer_here(self, at):
+        """So viele hier gezählte Wiedergaben sind neuer."""
+        return self.db.execute("SELECT COUNT(*) FROM plays WHERE source='' AND at>?", (at + SAME,)).fetchone()[0]
+
     def heard(self):
         """{Lied: (zuletzt, wie oft)}"""
         return {tuple(song.split("|", 1)): (last, count) for song, last, count in self.db.execute(
@@ -147,6 +155,43 @@ def ranking(plays, what):
 
 class Unknown(Exception):
     """Diesen Namen gibt es dort nicht."""
+
+
+def delay(tries=3, pause=2.0):
+    """Um wie viele Sekunden ListenBrainz gerade für alle hinterherhinkt, None: unbekannt. Gefragt wird nach dem Neuesten von allen
+    Nutzern, ohne Namen. Mancher Ausschnitt ist voll alter, gerade nachgetragener Titel, darum mehrere Versuche."""
+    newest = 0
+    for n in range(tries):
+        if n:
+            time.sleep(pause)
+        try:
+            request = urllib.request.Request(RECENT, data=b"", headers={"User-Agent": AGENT})
+            with urllib.request.urlopen(request, timeout=15) as answer:
+                found = [int(x) for x in re.findall(rb'"listened_at":\s*(\d{9,11})\b', answer.read())]
+        except (OSError, http.client.HTTPException):
+            continue
+        newest = max([newest, *(at for at in found if at <= time.time())])
+        if time.time() - newest < FRESH:
+            break
+    late = time.time() - newest
+    return late if late < 7 * DAY else None
+
+
+def behind_text(late, newest, waiting, now=None):
+    """Was die Statistik dazu sagt. `newest`: dein neuestes Lied dort, `waiting`: wie viele von hier neuer sind."""
+    parts = []
+    if late is not None and late >= FRESH:
+        hours = late / 3600
+        parts.append("ListenBrainz hinkt gerade für alle Nutzer etwa " +
+                     (f"{round(late / 60)} Minuten" if hours < 1 else "1 Stunde" if hours < 1.5 else f"{hours:.0f} Stunden") + " hinterher.")
+    if newest and waiting:
+        day, today = date.fromtimestamp(newest), date.fromtimestamp(now or time.time())
+        when = {0: "heute", 1: "gestern"}.get((today - day).days, f"am {day:%d.%m.%Y}")
+        parts.append(f"Dein neuestes Lied dort lief {when} um {time.strftime('%H:%M', time.localtime(newest))} Uhr, "
+                     + ("ein neueres von diesem Rechner fehlt" if waiting == 1 else f"{waiting} neuere von diesem Rechner fehlen") + " dort noch.")
+    elif late is not None and late < FRESH:
+        parts.append("ListenBrainz ist auf dem neuesten Stand.")
+    return " ".join(parts)
 
 
 class ListenBrainz:

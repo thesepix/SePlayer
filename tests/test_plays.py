@@ -1,10 +1,12 @@
 """Hörverlauf, Statistik, schlaue Listen und Radio."""
+
 import io
 import json
 import os
 import random
 import shutil
 import tempfile
+import time
 import unittest
 import urllib.error
 from unittest import mock
@@ -45,6 +47,33 @@ class TestStatistics(Case):
         self.store.add([Play(NOW, "Anna", "Eins", "Album", 100, "x.mp3")])
         self.store.add([Play(NOW + 3, "ANNA", "Eins!", "Album", 100), Play(NOW + 900, "Anna", "Eins")], "lb")
         self.assertEqual([p.at for p in self.store.plays()], [NOW, NOW + 900])
+
+
+class TestDelay(Case):
+    def delay(self, *pages):
+        answers = [p if isinstance(p, Exception) else io.BytesIO(p) for p in pages]
+        with mock.patch.object(plays.urllib.request, "urlopen", side_effect=answers) as asked:
+            return plays.delay(len(pages), 0), asked.call_count
+
+    def test_delay(self):
+        page = lambda ago: b'{"a":{"listened_at":%d},"b":{"listened_at": %d}}' % (time.time() - ago, time.time() + 9999)   # falsche Uhr
+        self.assertAlmostEqual(self.delay(page(90 * 86400), OSError(), page(7200))[0], 7200, delta=5)
+        self.assertEqual(self.delay(page(60), page(5))[1], 1)
+        self.assertIsNone(self.delay(OSError(), b"<html>")[0])
+        self.assertIsNone(self.delay(page(90 * 86400))[0])
+
+    def test_text(self):
+        now = time.mktime((2026, 5, 10, 12, 0, 0, 0, 0, -1))
+        self.assertEqual(plays.behind_text(39000, now - 86400, 3, now),
+                         "ListenBrainz hinkt gerade für alle Nutzer etwa 11 Stunden hinterher. "
+                         "Dein neuestes Lied dort lief gestern um 12:00 Uhr, 3 neuere von diesem Rechner fehlen dort noch.")
+        self.assertEqual(plays.behind_text(10, now, 0, now), "ListenBrainz ist auf dem neuesten Stand.")
+        self.assertEqual(plays.behind_text(None, now, 0, now), "")
+
+    def test_newer_here(self):
+        self.store.add([Play(1000, "A", "x"), Play(5000, "A", "y")])
+        self.store.add([Play(9000, "A", "z")], "lb")
+        self.assertEqual(self.store.newer_here(1000), 1)
 
 
 class TestListenBrainz(Case):

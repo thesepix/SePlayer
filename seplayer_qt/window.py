@@ -2134,8 +2134,12 @@ class MainWindow(QMainWindow):
         """Einzelne Titel: Auf welcher Platte sind sie erschienen?"""
         tracks = tracks or self.selected_tracks()
         have = {missing.norm(missing._YEAR.sub("", album.name)) for _n, _p, album in self.collection.index.albums}
+        folder = os.path.dirname(tracks[0]["path"]) if tracks else ""
+        owner = split_name(os.path.basename(folder))[0]
+        if not any(missing.norm(owner) in missing.norm(t.get("artist")) for t in self.model.tracks):
+            owner = ""  # kein Künstlerordner
         if tracks:
-            with shown(SongsDialog(self, tracks, self.finder.token, lambda name: missing.norm(name) in have)) as dialog:
+            with shown(SongsDialog(self, tracks, self.finder.token, lambda name: missing.norm(name) in have, owner)) as dialog:
                 if dialog.exec():
                     self._write_plan(dialog.chosen(), "Online nachschlagen")
 

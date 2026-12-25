@@ -186,6 +186,7 @@ QPushButton:disabled {{ color: {c['off']}; background: {c['bar']}; border-color:
 QRadioButton::indicator {{ width: 13px; height: 13px; border-radius: 7px; border: 1px solid {c['dim']};
     background: {c['field']}; }}
 #online::item {{ padding: 4px 0; }}
+#online::item:selected, #online::branch:selected {{ background: {c['hover']}; color: {c['fg']}; }}
 #online::indicator {{ width: 13px; height: 13px; border-radius: 3px; border: 1px solid {c['dim']}; background: {c['field']}; }}
 #online::indicator:checked {{ border: 1px solid {c['acc']}; background: {c['acc']}; }}
 QRadioButton::indicator:hover {{ border-color: {c['acc']}; }}

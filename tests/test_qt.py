@@ -1849,11 +1849,13 @@ class TestHeard(QtCase):
             self.wait(lambda: self.warnings)
         self.assertFalse(self.win.state.get("listenbrainz_user"))
         with mock.patch.object(window.QInputDialog, "getText", return_value=("ich", True)), \
-                mock.patch.object(plays.ListenBrainz, "_page", return_value=[listen]):
+                mock.patch.object(plays, "delay", return_value=39000), mock.patch.object(plays.ListenBrainz, "_page", return_value=[listen]):
             self.win.stats.source.click()
             self.wait(lambda: [r.title for r in self.win.stats.list.rows()] == ["Fern"])
             self.wait(lambda: not self.win.history.running)
         self.assertEqual(self.win.state["listenbrainz_user"], "ich")
+        self.win.stats._show_report()
+        self.assertIn("für alle Nutzer etwa 11 Stunden hinterher", self.win.stats.report.text())
         with mock.patch.object(window.QInputDialog, "getText", return_value=("", True)):
             self.win.stats.source.click()
         self.assertEqual(self.win.stats.list.rows(), [])
@@ -4008,8 +4010,13 @@ class TestCheck(QtCase):
         self.assertEqual(taglib.read_metadata(files[1])["title"], "Zwei")
         asked = []
 
-        def look_up(track, services):
+        def look_up(track, services, owner):
             asked.append(track["title"])
+            self.assertEqual(owner, "Solo")
+            if track["title"] == "Drei":
+                return [songs.Hit("MusicBrainz", "Hits", "Star", "https://example.org", "1990", "Album", original=True)], ""
+            if track["title"] == "Zwei" and asked.count("Zwei") == 1:
+                return [], "überlastet"
             return ([songs.Hit("MusicBrainz", "Platte", "Solo", "https://example.org", "1999", "Album"),
                      songs.Hit("MusicBrainz", "Album1", "Solo", "https://example.org", "2001", "Album")] if track["title"] == "Eins" else [], "")
 
@@ -4022,11 +4029,21 @@ class TestCheck(QtCase):
             top.child(0).setCheckState(0, Qt.Checked)     # nur eine Platte je Titel
             self.assertEqual(top.child(1).checkState(0), Qt.Unchecked)
             self.assertIn("1 von 3", dialog.status.text())
+            shown = lambda: [(p.text(0), p.isExpanded()) for p in dialog.parts if not p.isHidden()]
+            self.assertEqual(shown(), [("Gefunden  (1)", True), ("Nur das Original eines anderen gefunden, nicht deine Fassung  (1)", False),
+                                       ("Keine Antwort bekommen  (1)", False)])
+            self.assertEqual(dialog.parts[1].child(0).child(0).text(4), "Original von Star")
+            dialog.tree.setCurrentItem(top.child(0))
+            self.assertRegex(dialog.writes.text(), "^Würde eintragen:  Album „Platte“.*  ·  Jahr „1999“")
+            dialog.retry.click()                          # nur die ohne Antwort
+            self.wait(lambda: "Gefunden" in dialog.status.text(), msg="auf die zweite Antwort")
+            self.assertEqual((shown()[-1][0], dialog.retry.isHidden()), ("Nicht gefunden  (1)", True))
+            self.assertEqual(top.child(0).checkState(0), Qt.Checked)
             return 1
         self.wait(lambda: self.win.collection.ready, msg="auf die Sammlung")
         with mock.patch.object(songs, "look_up", look_up), mock.patch.object(window.SongsDialog, "exec", run):
             head.online.click()
-        self.assertEqual(sorted(asked), ["Drei", "Eins", "Zwei"])
+        self.assertEqual(sorted(asked), ["Drei", "Eins", "Zwei", "Zwei"])
         meta = taglib.read_metadata(files[0])
         self.assertEqual((meta["album"], meta["year"], meta["track"]), ("Platte", "1999", ""))
 

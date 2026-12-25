@@ -24,7 +24,7 @@ class History(QObject):
     def __init__(self, user="", parent=None):
         super().__init__(parent)
         self.user, self.problem, self._run, self._asked = user, "", None, None
-        self._heard = None
+        self._heard, self.behind = None, ""   # wie weit ListenBrainz hinterherhinkt, als Text
         self.changed.connect(self._forget)   # als Erstes, vor allen Anzeigen
         self._back.connect(self._on_back)
         try:
@@ -86,7 +86,7 @@ class History(QObject):
         threading.Thread(target=work, daemon=True).start()
 
     def set_user(self, user):
-        self.user, self.problem, self._asked, self._heard = user, "", None, None
+        self.user, self.problem, self._asked, self._heard, self.behind = user, "", None, None, ""
         self._run = None
         if not user and self.store:
             try:
@@ -115,6 +115,10 @@ class History(QObject):
                 store = plays.Store()
                 try:
                     plays.ListenBrainz(user, lambda: self._run is not run).sync(store, tell)
+                    newest = float(store.about("lb_newest") or 0)
+                    text = plays.behind_text(plays.delay(), newest, store.newer_here(newest))
+                    if self._run is run:
+                        self.behind = text
                 finally:
                     store.close()
             except (missing.Offline, missing.Busy, plays.Unknown) as exc:
@@ -225,7 +229,7 @@ class StatsPage(QWidget):
         self._tick.stop()
 
     def _show_report(self):
-        text = " ".join(self.reported().split("\n"))
+        text = " ".join([*self.reported().split("\n"), self.history.behind]).strip()
         self.report.setText(f"Meldung an ListenBrainz: {text}" if text else "")
         self.report.setVisible(bool(text))
 
