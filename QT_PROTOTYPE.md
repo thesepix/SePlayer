@@ -1,4 +1,4 @@
-# SePlayer mit Qt-Oberfläche (Branch `wip/qt`)
+# SePlayer mit Qt-Oberfläche (seit v1.4.0 die veröffentlichte Version)
 
 Start: `pip install -r requirements-qt.txt`, dann `python se_player_qt.py`.
 exe: `pip install -r requirements-build.txt`, dann `pyinstaller se_player_qt.spec --noconfirm` → `dist/SePlayer(.exe)` (seit 1.4.0 auch der Release-Bau).

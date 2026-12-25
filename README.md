@@ -130,13 +130,13 @@ fertige Dateien pro System:
 
 Die Binaries werden automatisch per **GitHub Actions** gebaut: bei jedem Push auf `main` als
 Workflow-Artefakte (Retention 3 Tage, Dateiname `dev-<commit>`) und bei jedem Tag `vX.Y.Z`
-(z. B. `git tag v1.3.33 && git push origin v1.3.33`) als **Release** mit allen drei versionierten
+(z. B. `git tag v1.4.0 && git push origin v1.4.0`) als **Release** mit allen drei versionierten
 Dateien (`SePlayer-vX.Y.Z.exe` / `.dmg` / `SePlayer-linux-vX.Y.Z`) unter
 https://github.com/thesepix/SePlayer/releases — ältere Releases werden automatisch gelöscht
-(nur das neueste bleibt). Die Version steht außerdem in `seplayer/__init__.py` (`__version__`)
+(die neuesten drei bleiben). Die Version steht außerdem in `seplayer/__init__.py` (`__version__`)
 und wird im **Fenstertitel** sowie unter *Hilfe → Über* angezeigt.
 
-Ein manuelles „Run workflow“ im Actions-Tab ist **nicht nötig**: Der Workflow „Binaries bauen“ startet bei jedem Push auf `main` und bei jedem Tag `v*` von allein. Fertige Downloads liegen unter **Releases** → https://github.com/thesepix/SePlayer/releases (Dateiname enthält die Version, z. B. `SePlayer-v1.3.33.exe` / `.dmg`).
+Ein manuelles „Run workflow“ im Actions-Tab ist **nicht nötig**: Der Workflow „Binaries bauen“ startet bei jedem Push auf `main` und bei jedem Tag `v*` von allein. Fertige Downloads liegen unter **Releases** → https://github.com/thesepix/SePlayer/releases (Dateiname enthält die Version, z. B. `SePlayer-v1.4.0.exe` / `.dmg`).
 
 ## Entwicklung: Voraussetzungen & Start mit Python
 

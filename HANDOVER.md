@@ -1,6 +1,6 @@
 # SePlayer — Handover / Kontext für die nächste KI
 
-**Repo:** `thesepix/SePlayer` (**PUBLIC** — alles inkl. dieser Datei ist öffentlich sichtbar) · **Aktueller Stand:** `v1.3.56` (Version steht maßgeblich in `seplayer/__init__.py`)
+**Repo:** `thesepix/SePlayer` (**PUBLIC** — alles inkl. dieser Datei ist öffentlich sichtbar) · **Aktueller Stand:** `v1.4.0` veröffentlicht, Umbau auf `wip/umbau` (Version steht maßgeblich in `seplayer/__init__.py`)
 **Projekt:** privater Desktop-Musikplayer (MediaMonkey-artig) für Windows/macOS/Linux.
 **Nutzer:** deutschsprachig, testet primär auf einem Windows-PC, auch Mac. Mag robuste Datei-Sperr-Behandlung
 (Umbenennen/Beschreiben während der Wiedergabe), versionierte Binaries (nie „welche Version teste ich gerade?"),ärgert sich über CI-Benachrichtigungs-Mails und über das Testen staler Exes.
@@ -14,7 +14,7 @@
 - CI `.github/workflows/build.yml`: `on: push branches:[main], tags:["v*"], workflow_dispatch`; Matrix windows-latest / macos-latest / ubuntu-22.04; `permissions: contents: write`.
   - Artefakt-Upload nur bei main-Pushes (`retention-days: 3`, `continue-on-error: true`).
   - Release bei Tags `v*` via softprops/action-gh-release mit versionierten Dateinamen (`SePlayer-vX.Y.Z.exe/.dmg`, `SePlayer-linux-vX.Y.Z`; auf main: `dev-<sha>`).
-  - Cleanup-Step löscht alle älteren Releases (nur neuestes bleibt) — `shell: bash`, `continue-on-error: true`, `gh api .../releases?per_page=100 --jq ... .id` + DELETE (NICHT `gh release list --json databaseId`, das ist ungültig; keine `gh api --arg`).
+  - Cleanup-Step behält die neuesten 3 Releases — `shell: bash`, `continue-on-error: true`, `gh api .../releases?per_page=100 --jq ... .id` + DELETE (NICHT `gh release list --json databaseId`, das ist ungültig; keine `gh api --arg`).
   - macOS: `codesign --force --deep --sign - dist/SePlayer.app` + `codesign --verify --deep --strict`, DMG mit Applications-Symlink (`hdiutil ... -format UDZO`), `xattr -cr` + DMG ad-hoc signieren.
 - Version steht in `seplayer/__init__.py` (`__version__`) und erscheint im **Fenstertitel** + Hilfe→Über. Artefakt-Dateinamen enthalten die Version.
 - **Binaries bauen automatisch** bei jedem Push auf main und jedem Tag `v*` — der Nutzer muss nichts manuell im Actions-Tab starten („Run workflow" nur für Ausnahmen). Downloads: https://github.com/thesepix/SePlayer/releases
@@ -34,12 +34,10 @@
 
 ## 3a. Aktueller Arbeitsstand (vor jeder Aufgabe ausfüllen, nach jedem Teilschritt aktualisieren)
 
-**Stand v1.3.53 (erledigt):** Titelleiste (Rahmen-Neuzeichnen via `SWP_FRAMECHANGED` + `WM_NCACTIVATE`,
-richtiges Ordinal 135 = `SetPreferredAppMode`, Dialoge mit), Tray-Stop beim Beenden, Resume am Track-Ende,
-Type-Ahead-Dedupe über `event.time`, Tests laufen unter Windows (32/32). Details: CHANGELOG.
+**Stand 25.12.2026:** Veröffentlicht ist v1.4.0 (`main`). Gearbeitet wird auf **`wip/umbau`**; was dort neu ist, steht im
+CHANGELOG unter „Unveröffentlicht“. Der Nutzer probiert Testversionen von diesem Zweig aus.
 
-**Nächste Aufgabe:** Qt-Version auf Branch `wip/qt` fertigstellen. Das Layout (eine obere Zeile, Seitenleiste,
-Player-Leiste, Mini-Player) hat der Nutzer als Entwurf gesehen und freigegeben. (Erledigt; weiterer Umbau auf `wip/umbau`.)
+**Danach:** `wip/umbau` nach `main` holen und als neue Version veröffentlichen, sobald der Nutzer es freigibt.
 
 - Start: `python se_player_qt.py` (`requirements-qt.txt`), exe: `se_player_qt.spec`, Tests: `tests/test_qt.py`
   (laufen per `.github/workflows/qt-tests.yml` auf allen drei Systemen).
@@ -72,7 +70,7 @@ Weiterhin verbindlich:
 
 ## 3c. Letzter bekannt guter Stand
 
-- **v1.3.52** (Tag + Release mit exe/dmg/linux, CI grün). Zurückgehen: `git checkout v1.3.52`.
+- **v1.4.0** (Tag + Release mit exe/dmg/linux). Zurückgehen: `git checkout v1.4.0`.
 - Release v1.3.49 hat keine exe (CI-Bug, in v1.3.50 gefixt) — ignorieren.
 
 ## 4. Prozess-Regeln (allgemeingültig — funktionieren mit jedem Werkzeug)
@@ -92,17 +90,17 @@ Weiterhin verbindlich:
 
 ## 7. Offene Punkte
 
-- [x] **Qt-Oberfläche** nach Entwurf auf Branch `wip/qt`, Funktionsumfang wie tkinter-Version.
+- [ ] `wip/umbau` veröffentlichen (Freigabe durch den Nutzer).
 - [ ] Echter Test unter macOS und Linux; bisher nur automatisch getestet.
 - Nutzer-seitig (Web-UI): Actions-Artefakt-Retention auf 1 Tag stellen (Repo → Settings → Actions → General).
 - „Titel aus Dateiname übernehmen" (v1.3.29) ist genau dafür gedacht, die durch den Pre-v1.3.20-Multi-Edit-Bug überschriebenen Titel zu reparieren: alle Tracks markieren → Rechtsklick → „Titel aus Dateiname übernehmen".
 - macOS: erster Start nach Download einmalig Rechtsklick→Öffnen (ad-hoc signiert, nicht notarisiert). Linux: Tray braucht AppIndicator.
-- Immer dem Nutzer sagen: Version im **Dateinamen UND Fenstertitel** prüfen (z. B. „SePlayer 1.3.53“), nie alte Exe testen.
+- Immer dem Nutzer sagen: Version im **Dateinamen UND Fenstertitel** prüfen (z. B. „SePlayer 1.4.0“), nie alte Exe testen.
 
 ## 8. CI-/Release-Check (Copy&Paste)
 
 ```bash
 gh run list --repo thesepix/SePlayer --limit 2 --json databaseId,headBranch,status,conclusion
-gh api repos/thesepix/SePlayer/releases/tags/v1.3.53 --jq '"release \(.tag_name): " + ([.assets[].name]|join(", "))'
+gh api repos/thesepix/SePlayer/releases/tags/v1.4.0 --jq '"release \(.tag_name): " + ([.assets[].name]|join(", "))'
 ```
 Release-URL-Muster: https://github.com/thesepix/SePlayer/releases/tag/vX.Y.Z

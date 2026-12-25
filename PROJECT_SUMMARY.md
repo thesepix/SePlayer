@@ -1,4 +1,4 @@
-# SePlayer — Projekt-Zusammenfassung & Übergabe (Stand: v1.3.56)
+# SePlayer — Projekt-Zusammenfassung & Übergabe (Stand: v1.4.0, Umbau auf `wip/umbau`)
 
 Diese Datei ist die **Einstiegs-Dokumentation für eine andere KI**, die hier weiterarbeiten soll.
 Details/aktuelle To-dos stehen in `HANDOVER.md`, Historie in `CHANGELOG.md`, Features in `README.md`.
@@ -43,6 +43,7 @@ manuelles Mergen und Bugs, die über Releases persistieren. GUI soll „sauber a
   und fassen die echte state.json nicht mehr an.
 - v1.3.54–55: Bewertungen nach RATING_SPEC.md, ID3-Version und ID3v1 bleiben erhalten.
 - v1.3.56: goldene, größere Sterne in der Liste (`star_column.py`), scharfe Darstellung bei Windows-Skalierung (`dpi.py`).
+- v1.4.0: neue Oberfläche mit Qt, Anbindung an den Musikserver gonic. Danach auf `wip/umbau`: tkinter-Oberfläche entfernt, siehe CHANGELOG.
 - Repo-Standards: HANDOVER.md, AGENTS.md, CONTRIBUTING.md, PR/Issue-Templates, .editorconfig, .gitignore,
   CHANGELOG.md, tools/check.py, tests/, gepinnte Requirements, README.
 
@@ -50,7 +51,7 @@ manuelles Mergen und Bugs, die über Releases persistieren. GUI soll „sauber a
 - **Windows-Titelleiste im Dark Mode:** runtime-only (ohne Manifest, wg. SxS); v1.3.53 zeichnet den Rahmen
   aktiv neu (vom Nutzer bestätigt). Auf macOS folgt die Titelleiste dem Systemmodus.
 - Release **v1.3.49** hat keine exe (CI-Pwsh-Hereredoc-Bug, in v1.3.50 gefixt) — ignorieren, neueste nehmen.
-- SeAnimation: ggf. offene Dependabot-PRs in der Web-UI mergen; alte `vibe/*`-Branches aufräumen.
+- SeAnimation ruht (Stand Dezember 2026).
 - User-seitig (nicht im Code): Actions-Artefakt-Retention auf 1 Tag stellen; Repo-Beschreibung/Topics setzen.
 - SePlayer↔SeAnimation-Kopplung (OSC/UDP FFT) war mal im Gespräch, nie umgesetzt.
 
