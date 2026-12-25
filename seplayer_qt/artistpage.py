@@ -12,14 +12,14 @@ from . import theme
 from .albums import Grid, LostGrid
 from .collection import LostTile
 from .missingview import Row, kind_text
-from .pages import HeartButton
+from .pages import AlbumHead, HeartButton
 
 SHORT = 330     # so viele Zeichen des Kurztexts stehen da, der Rest nach „Mehr“
 
 
 class Portrait(QWidget):
     clicked = Signal()
-    BIG, SMALL = 212, 120
+    BIG, SMALL = AlbumHead.COVER, AlbumHead.SMALL   # wie im Albumkopf, damit beim Durchklicken nichts springt
 
     def __init__(self):
         super().__init__()
@@ -101,7 +101,8 @@ class ArtistPage(QWidget):
         self.path, self.key, self.albums, self._text, self._whole = None, "", [], "", False
         self.portrait = Portrait()
         self.name, self.count = QLabel(), _label()
-        self.name.setObjectName("pagetitle")
+        self.name.setObjectName("albumtitle")
+        self.name.setFixedHeight(36)
         self.name.setTextFormat(Qt.PlainText)
         self.name.setMinimumWidth(10)
         self.heart = HeartButton((40, 36), 25)
@@ -299,7 +300,7 @@ class ArtistPage(QWidget):
 
     def resizeEvent(self, event):
         super().resizeEvent(event)
-        side = Portrait.BIG if self.width() >= 720 else Portrait.SMALL
+        side = Portrait.BIG if self.width() >= 620 and self.height() >= 460 else Portrait.SMALL
         if side != self.portrait.width():
             self.portrait.setFixedSize(side, side)
 

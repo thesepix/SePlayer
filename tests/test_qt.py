@@ -2176,7 +2176,10 @@ class TestMissing(QtCase):
                 head.set_picture(image)                          # ohne Cover steht dort sein Bild, nicht noch einmal rechts
                 at = lambda: head.cover.grab().toImage().pixelColor(head.cover.rect().center()).name()
                 self.assertEqual((at(), head.picture.isVisible()), ("#ff0000", False))
-                head.artist.click()                              # auch neben dem Baum mit großem Kopf
+                self.assertEqual((head.name.text(), head.artist.isVisible()), ("Solo", False))   # der Name steht nur einmal da
+                QTest.mouseClick(head.name, Qt.LeftButton, pos=QPoint(head.name.width() - 3, 15))    # daneben: nichts
+                self.assertIs(win.pages.currentWidget(), win.library)
+                QTest.mouseClick(head.name, Qt.LeftButton, pos=QPoint(12, 15))
                 self.assertIs(win.pages.currentWidget(), win.artist)
         win.go_back()
 
@@ -2190,11 +2193,14 @@ class TestMissing(QtCase):
         self.assertIs(win.library.shown_artist, page)
         self.assertEqual((page.name.text(), page.folder.isHidden(), win.library.folders.isVisible()), ("Band", True, True))
         self.assertIn("2 Alben", win.foot.text())
+        at = lambda w: (w.mapTo(win, w.rect().topLeft()), w.size())
+        portrait, name = at(page.portrait), at(page.name)[0]
         self.assertEqual(win._place(), ("folder", folder, False))
         page.view.opened.emit(page.view.item(0).data(albums.ALBUM))   # bleibt in der Bibliothek
         self.settle(300)
         self.assertEqual((win.library.shown_artist, win._folder, win._album), (None, os.path.join(folder, "Album1"), False))
         self.assertTrue(win.library.table.isVisible())
+        self.assertEqual((at(win.library.album.cover), at(win.library.album.name)[0]), (portrait, name))   # beides an derselben Stelle
         high = win.library.album.height()
         win.goto_folder(os.path.join(folder, "Album2"))
         self.settle(300)

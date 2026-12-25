@@ -46,8 +46,40 @@ TEXT_WIDTH = 400    # so viel behalten Name und Knöpfe neben dem Cover mindeste
 
 
 class TitleLabel(QLabel):
-    """Immer eine Zeile: Lange Namen werden erst kleiner geschrieben, dann gekürzt."""
+    """Immer eine Zeile: Lange Namen werden erst kleiner geschrieben, dann gekürzt. Ist es der Name des Künstlers, führt
+    ein Klick darauf zu seiner Seite."""
     SIZES = (26, 23, 20, 18)
+    clicked = Signal()
+
+    def __init__(self):
+        super().__init__()
+        self.linked, self._hover, self._wide = False, False, 0
+        self.setMouseTracking(True)
+
+    def set_link(self, on):
+        self.linked = on
+        self._point(False)
+
+    def _point(self, hover):
+        """Nur der Name selbst ist anklickbar, nicht der leere Platz daneben."""
+        if hover != self._hover:
+            self._hover = hover
+            self.setCursor(Qt.PointingHandCursor if hover else Qt.ArrowCursor)
+            self.update()
+
+    def mouseMoveEvent(self, event):
+        self._point(self.linked and event.position().x() <= self._wide)
+
+    def leaveEvent(self, _event):
+        self._point(False)
+
+    def mousePressEvent(self, event):
+        event.setAccepted(self.linked and event.button() == Qt.LeftButton and event.position().x() <= self._wide)
+
+    def mouseReleaseEvent(self, event):
+        if self.linked and event.button() == Qt.LeftButton and self.rect().contains(event.position().toPoint()) \
+                and event.position().x() <= self._wide:
+            self.clicked.emit()
 
     def sizeHint(self):
         return QSize(10, 36)
@@ -61,6 +93,8 @@ class TitleLabel(QLabel):
             metrics = QFontMetrics(font)
             if metrics.horizontalAdvance(self.text()) <= self.width():
                 break
+        self._wide = min(metrics.horizontalAdvance(self.text()), self.width())
+        font.setUnderline(self._hover)
         p.setFont(font)
         p.setPen(self.palette().color(self.foregroundRole()))
         p.drawText(self.rect(), Qt.AlignLeft | Qt.AlignVCenter, metrics.elidedText(self.text(), Qt.ElideRight, self.width()))
@@ -92,8 +126,10 @@ class AlbumHead(QFrame):
         self.artist.setObjectName("artistlink")
         self.artist.setCursor(Qt.PointingHandCursor)
         self.artist.setMinimumWidth(10)
+        self.name.clicked.connect(self.artist.click)
         self.info = QLabel()
         self.info.setObjectName("hint")
+        self.info.setMinimumWidth(10)
         self.release = QLabel()   # Label, Katalognummer und genaues Datum, soweit sie in den Dateien stehen
         self.release.setObjectName("hint")
         self.release.setTextFormat(Qt.PlainText)
@@ -158,6 +194,7 @@ class AlbumHead(QFrame):
         lay.addWidget(self.more)
         self.picture.lower()
         self.setContextMenuPolicy(Qt.CustomContextMenu)
+        self.setMinimumWidth(280)   # in kleinen Fenstern drückt der Kopf sonst die Leiste links zusammen
         self.set_compact(False)
 
     def set_picture(self, image):
@@ -290,9 +327,11 @@ class AlbumHead(QFrame):
         """`part`: Name des CD-Ordners, wenn nur diese CD offen ist."""
         name, year = split_name(os.path.basename(self._path))
         self.name.setText(name)
-        self.name.setToolTip(name)
+        same = name == artist   # Ordner des Künstlers: sein Name steht nur einmal da
+        self.name.setToolTip("Zur Künstlerseite" if same and linked else name)
+        self.name.set_link(same and linked)
         self.artist.setText(artist.replace("&", "&&"))
-        self.artist.setVisible(bool(artist))
+        self.artist.setVisible(bool(artist) and not same)
         self.artist.setEnabled(linked)
         self.arrange()
         self.info.setText("  ·  ".join(x for x in (year, part, f"{tracks} Titel" if tracks else "", length) if x))
