@@ -231,6 +231,7 @@ class AlbumStyles(QObject):
 
 class ArtistPicture(QWidget):
     """Füllt seine Fläche und läuft nach links in den Hintergrund aus."""
+    RATIO = 1.2
     clicked = Signal()
 
     def __init__(self, parent=None):
@@ -247,7 +248,7 @@ class ArtistPicture(QWidget):
         """Breite bei dieser Höhe; 0 ohne Bild."""
         if self.image.isNull():
             return 0
-        return round(height * min(1.6, max(0.95, self.image.width() / self.image.height())))
+        return round(height * self.RATIO)   # immer gleich breit, damit beim Durchklicken nichts springt
 
     def mouseReleaseEvent(self, event):
         if event.button() == Qt.LeftButton and self.rect().contains(event.position().toPoint()):

@@ -555,6 +555,9 @@ class MainWindow(QMainWindow):
         self.infos.info.connect(self._on_artist_info)
         self.infos.cover.connect(self.artist.set_cover)
         self.finder.changed.connect(self._fill_lost)
+        self._beside = None                      # Stand der Sammlung, zu dem die Seite neben dem Baum gehört
+        self._beside_timer = QTimer(self, singleShot=True, interval=250)
+        self._beside_timer.timeout.connect(self._fill_lost)
         self._prepare = QTimer(self, singleShot=True, interval=20000)   # Vorrat für die Lieblingskünstler
         self._prepare.timeout.connect(self._prepare_infos)
         self.finder.changed.connect(lambda: self._prepare.isActive() or self._prepare.start())
@@ -1481,7 +1484,7 @@ class MainWindow(QMainWindow):
         self._missing_of_artist()
 
     def _fill_lost(self):
-        if self.pages.currentWidget() is not self.artist or not self.artist.path:
+        if not self._artist_shown() or not self.artist.path or self._beside_timer.isActive():
             return
         page = self.artist
         self.finder.wanted(page.key)
@@ -1496,6 +1499,7 @@ class MainWindow(QMainWindow):
                 self._on_artist_info(page.key, None)
             self.infos.online = self.finder.online
             self.infos.show(job)
+        self._update_foot()
 
     @staticmethod
     def _job(key, entry, releases):
@@ -2725,7 +2729,7 @@ class MainWindow(QMainWindow):
 
     def _shown_path(self):
         """Wovon das Herz (und Strg+D) gerade handelt: Künstlerseite, Album im Kopf oder offener Ordner."""
-        return self.artist.path if self.pages.currentWidget() is self.artist else self._head or self._folder
+        return self.artist.path if self._artist_shown() else self._head or self._folder
 
     def _love_shown(self):
         if self._shown_path():
@@ -2788,11 +2792,45 @@ class MainWindow(QMainWindow):
             self._update_view()
 
     def show_artist(self, path):
+        self.library.show_artist(None)
+        if self.pages.indexOf(self.artist) < 0:   # stand zuletzt neben dem Baum
+            self.library.deck.removeWidget(self.artist)
+            self.pages.addWidget(self.artist)
+        self.artist.folder.show()
         self.artist.show_artist(path, self.collection.index.albums_of(path), self.collection.ready)
         self.pages.setCurrentWidget(self.artist)
         self._fill_lost()
         self._mark_album()
         self._update_view()
+
+    def _artist_shown(self):
+        """Ist die Künstlerseite zu sehen, für sich oder in der Bibliothek neben dem Baum?"""
+        page = self.pages.currentWidget()
+        return page is self.artist or page is self.library and self.library.shown_artist is not None
+
+    def _artist_beside(self):
+        """Künstlerordner ohne eigene Titel: neben dem Baum seine Seite statt einer leeren Liste."""
+        if self.pages.currentWidget() is not self.library:
+            return
+        if self._playlist or self._album or self._dj or not self._folder:
+            self.library.show_artist(None)
+            return
+        if self._loader and self._fresh:
+            return  # bis die Titel da sind, bleibt stehen, was da ist
+        path = os.path.normpath(self._folder)
+        albums = [] if self._recursive or self.model.rowCount() or self._loader or not self._is_artist(path) else \
+            self.collection.index.albums_of(path)
+        if not albums:
+            self.library.show_artist(None)
+            return
+        if self.library.shown_artist and same_path(self.artist.path, path) and self._beside is self.collection.index:
+            return
+        self._beside = self.collection.index
+        self.artist.show_artist(path, albums, self.collection.ready)
+        self.artist.folder.hide()
+        self.pages.removeWidget(self.artist)
+        self.library.show_artist(self.artist)
+        self._beside_timer.start()   # wer mit den Pfeiltasten durchgeht, fragt nicht für jeden im Netz nach
 
     def _home_shown(self):
         return self.pages.currentWidget() is self.home
@@ -2810,6 +2848,8 @@ class MainWindow(QMainWindow):
         self.home.set_collection([a.path for _n, _p, a in self.collection.index.albums], self.collection.index.newest)
         if self.pages.currentWidget() is self.artist:
             self.show_artist(self.artist.path)
+        elif self.pages.currentWidget() is self.library:
+            self._artist_beside()
         elif self.pages.currentWidget() is self.results:
             self._show_results()
 
@@ -3010,7 +3050,11 @@ class MainWindow(QMainWindow):
 
     def _open_tile(self, album):
         """Kachel angeklickt: Seite des Künstlers oder Albums zeigen."""
-        self._open_album(album)
+        beside = self.library.shown_artist and self.pages.currentWidget() is self.library
+        if beside and album.path and not isinstance(album, ArtistTile):
+            self.goto_folder(album.path)   # in der Bibliothek bleiben
+        else:
+            self._open_album(album)
         # Der zweite Klick eines Doppelklicks träfe sonst, was auf der neuen Seite an dieser Stelle liegt
         page = self.pages.currentWidget()
         page.setAttribute(Qt.WA_TransparentForMouseEvents, True)
@@ -3042,7 +3086,7 @@ class MainWindow(QMainWindow):
         if self._album or self._playlist or self._dj or self._loader and self._fresh:
             return
         path = self._check_target() if self.model.rowCount() else None
-        path = path if path and self._has_head(path) else None
+        path = path if path and (self._has_head(path) or self._is_artist(path)) else None
         if path and not (self._head and same_path(self._head, path)):
             self.library.album.show_album(path)
         self._head = path
@@ -3429,6 +3473,8 @@ class MainWindow(QMainWindow):
         self._refresh_collection(force=True)
         page = self.pages.currentWidget()
         if page is self.library:
+            if self.library.shown_artist:
+                self.artist.view.forget_covers()
             self._reload()
             return
         for view in self._tile_views():
@@ -3763,6 +3809,7 @@ class MainWindow(QMainWindow):
                                    display_name(self._folder) if self._folder else "")
         self.library.title.set_link(self._is_artist(self._folder))
         self._show_head()
+        self._artist_beside()
         self._note_place()
         self._update_love()
         self._length = sum(t.get("duration") or 0 for t in self._visible_tracks()) if not self._loader else 0
@@ -3849,6 +3896,9 @@ class MainWindow(QMainWindow):
             view = self.saved.views[self.saved.tab] if page is self.saved else self.artist.view if page is self.artist else None
             what = {"artists": "Künstler", "folders": "Ordner"}.get(self.saved.tab, "Alben") if page is self.saved else "Alben"
             self.foot.setText(self.artist.count.text() if page is self.artist else f"{view.count()} {what}" if view else "")
+            return
+        if self.library.shown_artist:
+            self.foot.setText(self.artist.count.text())
             return
         total, shown = self.model.rowCount(), self.proxy.rowCount()
         text = f"{shown} Titel" if shown == total else f"{shown} von {total} Titeln"

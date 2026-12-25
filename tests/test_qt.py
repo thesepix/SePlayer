@@ -1320,7 +1320,10 @@ class TestAlbumPage(QtCase):
         head.play.click()
         self.wait(self.playing)
         self.wait(lambda: head.play.name == "pause")
-        self.go("Music")  # kein Album: die schmale Zeile, das Filterfeld wieder dort
+        self.wait(lambda: self.win.collection.ready)
+        self.go("Music")  # kein Album: die Seite des Künstlers
+        self.assertEqual((head.isVisible(), page.table.isVisible(), page.shown_artist), (False, False, self.win.artist))
+        self.go()         # auch das nicht: die schmale Zeile, das Filterfeld wieder dort
         self.assertEqual((head.isVisible(), page.head.isVisible(), page.filter.isVisible()), (False, True, True))
         self.show("Aaron")
         self.assertEqual((page.folders.isVisible(), page.filter.isVisible(), head.folder.isVisible()), (False, False, True))
@@ -2153,6 +2156,13 @@ class TestMissing(QtCase):
             win.goto_folder(os.path.join(self.base, name))
             self.settle()
             self.assertEqual((title.text(), title.linked), (name, linked))
+            if name == "Band":                                   # keine eigenen Titel: die Seite steht neben dem Baum
+                self.assertIs(win.library.shown_artist, win.artist)
+                self.assertIs(win.pages.currentWidget(), win.library)
+                win.show_artist(win._folder)
+                self.assertIs(win.pages.currentWidget(), win.artist)
+                continue
+            self.assertIsNone(win.library.shown_artist)
             if name == "Solo":
                 win.show_album(win._folder)                      # wie „Läuft gerade“
                 self.settle()
@@ -2161,9 +2171,51 @@ class TestMissing(QtCase):
                 self.assertEqual((win.pages.currentWidget() is win.artist, win.artist.name.text()), (True, "Solo"))
                 win.goto_folder(os.path.join(self.base, name))
                 self.settle()
-            QTest.mouseClick(title, Qt.LeftButton, pos=title.rect().center())
-            self.assertEqual(win.pages.currentWidget() is win.artist, linked, name)
+                head, image = win.library.album, QImage(90, 60, QImage.Format_RGB32)
+                image.fill(Qt.red)
+                head.set_picture(image)                          # ohne Cover steht dort sein Bild, nicht noch einmal rechts
+                at = lambda: head.cover.grab().toImage().pixelColor(head.cover.rect().center()).name()
+                self.assertEqual((at(), head.picture.isVisible()), ("#ff0000", False))
+                head.artist.click()                              # auch neben dem Baum mit großem Kopf
+                self.assertIs(win.pages.currentWidget(), win.artist)
         win.go_back()
+
+    def test_artist_page_beside_the_tree(self):
+        os.rename(os.path.join(self.base, "Music"), os.path.join(self.base, "Band"))
+        self.start(missing_on=True)
+        win, page = self.win, self.win.artist
+        folder = os.path.join(self.base, "Band")
+        win.goto_folder(folder)
+        self.wait(lambda: page.records.count(), msg="auf das, was fehlt")
+        self.assertIs(win.library.shown_artist, page)
+        self.assertEqual((page.name.text(), page.folder.isHidden(), win.library.folders.isVisible()), ("Band", True, True))
+        self.assertIn("2 Alben", win.foot.text())
+        self.assertEqual(win._place(), ("folder", folder, False))
+        page.view.opened.emit(page.view.item(0).data(albums.ALBUM))   # bleibt in der Bibliothek
+        self.settle(300)
+        self.assertEqual((win.library.shown_artist, win._folder, win._album), (None, os.path.join(folder, "Album1"), False))
+        self.assertTrue(win.library.table.isVisible())
+        high = win.library.album.height()
+        win.goto_folder(os.path.join(folder, "Album2"))
+        self.settle(300)
+        win.library.album.set_release("Label")
+        win.library.album.set_mine("oft")
+        win.library.album.name.setText("Ein sehr langer Name " * 9)
+        self.settle(100)
+        self.assertEqual(win.library.album.height(), high)       # der Kopf springt nicht
+        win.go_back()
+        win.go_back()
+        self.settle(300)
+        self.assertIs(win.library.shown_artist, page)
+        win.show_artist(folder)                                  # für sich, dann wieder neben dem Baum
+        self.assertEqual((win.pages.currentWidget() is page, page.isVisible(), page.folder.isHidden()), (True, True, False))
+        page.folder.click()
+        self.settle(300)
+        self.assertEqual((win.library.shown_artist is page, page.isVisible()), (True, True))
+        win.show_folder(folder, True)                            # „Alle“ zeigt die Titel
+        self.settle(300)
+        self.assertIsNone(win.library.shown_artist)
+        self.assertEqual(win.model.rowCount(), 4)
 
     def test_discogs_alone_and_hidden_once_is_hidden_everywhere(self):
         self.use_discogs()
@@ -3962,7 +4014,7 @@ class TestCheck(QtCase):
         self.open("Music")
         self.assertNotIn("cover", self.checked())
         self.assertTrue(self.bar().result.loose)
-        self.assertFalse(self.win.library.album.isVisible())   # kein Album, kein Albumkopf
+        self.wait(lambda: self.win.library.album.isVisible(), msg="auf den Kopf des Künstlers")
         self.win.nav.buttons["check"].click()
         self.wait(lambda: self.win.checks.ready, msg="beim Durchsehen")
         page, music = self.win.check, self.path("Music")

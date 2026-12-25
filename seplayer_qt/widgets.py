@@ -328,6 +328,16 @@ class CoverView(QWidget):
         self._pm = QPixmap()
         self._scaled = None
         self.info = ""
+        self._instead = QPixmap()
+
+    def set_instead(self, image):
+        """Quadratisch zugeschnitten zu sehen, solange es kein Cover gibt; None: nur die Note."""
+        if image is None and self._instead.isNull():
+            return
+        side = min(image.width(), image.height()) if image is not None else 0
+        self._instead = QPixmap.fromImage(image.copy((image.width() - side) // 2, (image.height() - side) // 4, side, side)) if side else QPixmap()
+        self._scaled = None
+        self.update()
 
     def set_cover(self, data):
         pm = QPixmap()
@@ -349,7 +359,8 @@ class CoverView(QWidget):
         p.setRenderHint(QPainter.Antialiasing)
         side = max(10, min(self.width(), self.height()) - self.margin)
         box = QRectF((self.width() - side) / 2, (self.height() - side) / 2, side, side)
-        if self._pm.isNull():
+        shown = self._instead if self._pm.isNull() else self._pm
+        if shown.isNull():
             p.setPen(Qt.NoPen)
             p.setBrush(theme.color("hover"))
             p.drawRoundedRect(box, 5, 5)
@@ -360,7 +371,7 @@ class CoverView(QWidget):
         dpr = self.devicePixelRatioF()
         want = round(side * dpr)
         if self._scaled is None or self._scaled[0] != want:
-            pm = self._pm.scaled(want, want, Qt.KeepAspectRatio, Qt.SmoothTransformation)
+            pm = shown.scaled(want, want, Qt.KeepAspectRatio, Qt.SmoothTransformation)
             pm.setDevicePixelRatio(dpr)
             self._scaled = (want, pm)
         pm = self._scaled[1]

@@ -3,7 +3,8 @@ import os
 from collections import Counter
 import re
 
-from PySide6.QtCore import Qt, QThreadPool, Signal
+from PySide6.QtCore import QSize, Qt, QThreadPool, Signal
+from PySide6.QtGui import QFont, QFontMetrics, QPainter
 from PySide6.QtWidgets import (QButtonGroup, QFrame, QHBoxLayout, QLabel, QLineEdit, QListWidget, QListWidgetItem,
                                QPushButton, QScrollArea, QSizePolicy, QSplitter, QStackedWidget, QVBoxLayout, QWidget)
 
@@ -17,6 +18,7 @@ from .djview import DjHead
 from .headside import ArtistPicture, MoreAlbums
 from .home import Section
 from .library import LetterBar
+from .models import scan_folder
 from .traktorpane import TraktorPane
 from .widgets import CoverView, IconButton
 
@@ -43,10 +45,34 @@ def split_name(folder):
 TEXT_WIDTH = 400    # so viel behalten Name und Knöpfe neben dem Cover mindestens
 
 
-class AlbumHead(QFrame):
-    """Über den Titeln eines Albums: großes Cover, Name, Künstler, Abspielen, Zufall, Herz und „Neu bewerten“."""
+class TitleLabel(QLabel):
+    """Immer eine Zeile: Lange Namen werden erst kleiner geschrieben, dann gekürzt."""
+    SIZES = (26, 23, 20, 18)
 
-    COVER, SMALL = 176, 96
+    def sizeHint(self):
+        return QSize(10, 36)
+
+    minimumSizeHint = sizeHint
+
+    def paintEvent(self, _event):
+        p, font = QPainter(self), QFont(self.font())
+        for size in self.SIZES:
+            font.setPixelSize(size)
+            metrics = QFontMetrics(font)
+            if metrics.horizontalAdvance(self.text()) <= self.width():
+                break
+        p.setFont(font)
+        p.setPen(self.palette().color(self.foregroundRole()))
+        p.drawText(self.rect(), Qt.AlignLeft | Qt.AlignVCenter, metrics.elidedText(self.text(), Qt.ElideRight, self.width()))
+
+
+class AlbumHead(QFrame):
+    """Über den Titeln eines Albums: großes Cover, Name, Künstler, Abspielen, Zufall, Herz und „Neu bewerten“.
+    Der Kopf ist bei jedem Album gleich hoch, Name und Knöpfe stehen immer an derselben Stelle."""
+
+    COVER, SMALL = 192, 96
+    TOP, BOTTOM = 16, 14
+    SMALL_HIGH = 176        # Höhe mit kleinem Cover
     _compact = False
 
     def __init__(self):
@@ -59,11 +85,9 @@ class AlbumHead(QFrame):
         self.badge.setCursor(Qt.PointingHandCursor)
         self.badge.setFocusPolicy(Qt.NoFocus)
         self.badge.hide()
-        self.name = QLabel()
+        self.name = TitleLabel()
         self.name.setObjectName("albumtitle")
         self.name.setTextFormat(Qt.PlainText)
-        self.name.setWordWrap(True)
-        self.name.setMinimumWidth(10)
         self.artist = QPushButton()
         self.artist.setObjectName("artistlink")
         self.artist.setCursor(Qt.PointingHandCursor)
@@ -117,18 +141,17 @@ class AlbumHead(QFrame):
         facts.addWidget(self.online)
         facts.addStretch(1)
         text = QVBoxLayout()
-        text.setSpacing(3)
-        text.addStretch(1)
+        text.setSpacing(2)
         text.addWidget(self.name)
         text.addWidget(self.artist, 0, Qt.AlignLeft)
         text.addLayout(facts)
         text.addWidget(self.release)
         text.addWidget(self.styles)
         text.addWidget(self.mine)
-        text.addSpacing(8)
+        text.addStretch(1)
         text.addLayout(buttons)
         lay = QHBoxLayout(self)
-        lay.setContentsMargins(18, 16, 18, 14)
+        lay.setContentsMargins(18, self.TOP, 18, self.BOTTOM)
         lay.setSpacing(20)
         lay.addWidget(self.cover, 0, Qt.AlignTop)
         lay.addLayout(text, 1)
@@ -147,9 +170,12 @@ class AlbumHead(QFrame):
 
     def arrange(self):
         """Verteilt den Platz rechts: zuerst das Künstlerbild, dann die weiteren Alben, beides nur, wenn genug übrig ist."""
+        # Einzelne Titel eines Künstlers haben kein Cover: dann steht dort sein Bild und nicht noch einmal rechts
+        instead = not self.cover.has_cover() and self.artist.text() == self.name.text().replace("&", "&&") and not self.picture.image.isNull()
+        self.cover.set_instead(self.picture.image if instead else None)
         free = 0 if self._compact else self.width() - self.COVER - 2 * 18 - 20 - TEXT_WIDTH
         wide = self.picture.wanted(self.height())
-        wide = min(wide, free) if free >= 190 else 0
+        wide = min(wide, free) if free >= 190 and not instead else 0
         self.picture.setVisible(wide > 0)
         self.picture.setGeometry(self.width() - wide, 0, wide, self.height())
         self.more.fit(free - wide - 20)
@@ -165,6 +191,7 @@ class AlbumHead(QFrame):
         if self.badge.property("bad"):
             self.badge.setText("Passt nicht" if compact else "Cover passt nicht")
         self.cover.setFixedSize(side, side)
+        self.setFixedHeight(self.SMALL_HIGH if compact else self.COVER + self.TOP + self.BOTTOM)
         self._place_badge()
         self.mine.setVisible(not compact and bool(self.mine.text()))
         self.styles.setVisible(not compact and len(self.styles.text()) > len("Laut Discogs: "))
@@ -197,7 +224,8 @@ class AlbumHead(QFrame):
         path = self._path
 
         def work(cancelled):
-            for n, file in enumerate(cover_files(path)):
+            deep = not scan_folder(path)   # bei einzelnen Titeln eines Künstlers zählt kein Cover aus seinen Alben
+            for n, file in enumerate(cover_files(path, deep)):
                 if cancelled():
                     return None
                 if n >= 12:
@@ -207,8 +235,12 @@ class AlbumHead(QFrame):
                     return data
             return check.folder_picture(path)
         self._job = Job(work)
-        self._job.signals.done.connect(self.cover.set_cover)
+        self._job.signals.done.connect(self._on_cover)
         QThreadPool.globalInstance().start(self._job)
+
+    def _on_cover(self, data):
+        self.cover.set_cover(data)
+        self.arrange()
 
     def stop(self):
         if self._job:
@@ -258,9 +290,11 @@ class AlbumHead(QFrame):
         """`part`: Name des CD-Ordners, wenn nur diese CD offen ist."""
         name, year = split_name(os.path.basename(self._path))
         self.name.setText(name)
+        self.name.setToolTip(name)
         self.artist.setText(artist.replace("&", "&&"))
         self.artist.setVisible(bool(artist))
         self.artist.setEnabled(linked)
+        self.arrange()
         self.info.setText("  ·  ".join(x for x in (year, part, f"{tracks} Titel" if tracks else "", length) if x))
 
 
@@ -378,7 +412,9 @@ class LibraryPage(QWidget):
         self.split.setHandleWidth(1)
         self.split.setChildrenCollapsible(False)
         self.split.addWidget(self.folders)
-        self.split.addWidget(right)
+        self.deck, self._list = QStackedWidget(), right   # Titelliste oder Künstlerseite
+        self.deck.addWidget(right)
+        self.split.addWidget(self.deck)
         self.split.addWidget(plan)
         plan.hide()
         self.split.setStretchFactor(1, 1)
@@ -389,6 +425,17 @@ class LibraryPage(QWidget):
         lay = QHBoxLayout(self)
         lay.setContentsMargins(0, 0, 0, 0)
         lay.addWidget(self.split)
+
+    def show_artist(self, page):
+        """Künstlerseite neben dem Baum statt der Titelliste, None: wieder die Liste."""
+        if page and self.deck.indexOf(page) < 0:
+            self.deck.addWidget(page)
+        self.deck.setCurrentWidget(page or self._list)
+
+    @property
+    def shown_artist(self):
+        page = self.deck.currentWidget()
+        return page if page is not self._list else None
 
     def _moved(self, *_):
         tree, _list, plan = self.split.sizes()
@@ -473,7 +520,7 @@ class LibraryPage(QWidget):
         self._fit_traktor()
 
     def take_focus(self):
-        self.table.take_focus()
+        (self.shown_artist or self.table).take_focus()
 
 
 class SavedPage(QWidget):
