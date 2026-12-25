@@ -111,6 +111,21 @@ class Round:
                 self.tracks.pop(key, None)
         self._save()
 
+    def moved(self, paths):
+        """Dateien wurden umbenannt: {alt: neu}. Bis der Server sie unter dem neuen Namen kennt, gilt der Stand hier."""
+        new, hit = {_key(a): b for a, b in paths.items() if a != b}, False
+        for store in (self.tracks, self.waiting):
+            for key in [k for k in store if k in new]:
+                store[_key(new[key])] = (new[key], store.pop(key)[1])
+                hit = True
+        if hit:
+            for path in new.values():
+                entry = self.tracks.get(_key(path))
+                if entry:  # noch einmal melden, der Server hat den Titel sonst nicht mehr in der Runde
+                    self.waiting.setdefault(_key(path), entry)
+            self._save()
+        return hit
+
     # ---------- Abgleich ----------
     def exchange(self, client, library):
         """Läuft im Hintergrund und ändert hier nichts; das Ergebnis geht an `apply`."""

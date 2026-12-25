@@ -181,6 +181,9 @@ class CheckBar(QFrame):
                          f"text-decoration:none'>{check.KINDS.get(kind, 'Datum').replace(' ', '&nbsp;')}:&nbsp;passt&nbsp;so</a>")
         if result.loose:
             parts.insert(0, f"<span style='color:{theme.colors['dim']}'>Einzeltitel</span>")
+        elif result.default:
+            parts.insert(0, f"<a href='cover' title='Zu diesem Album gibt es kein Cover, im Ordner liegt dein Standardbild. Klick: doch eines "
+                            f"machen' style='color:{theme.colors['dim']}; text-decoration:none'>Standardbild</a>")
         elif "cover" not in fine and not any(f.kind == "cover" for f in result.findings):  # der Nutzer will sehen, dass es passt
             parts.insert(0, f"<a href='cover' title='Cover.jpg mit 500×500 liegt im Ordner und steckt in jeder Datei. "
                             f"Klick: anderes Cover nehmen' style='color:{good}; text-decoration:none'>✓&nbsp;Cover&nbsp;passt</a>")
@@ -340,6 +343,7 @@ class _List(QListView):
 
 class CheckPage(QWidget):
     again = Signal()
+    tidy = Signal()                 # Kontrollliste „Überflüssige Einträge“
     pad = Signal()                  # alle einstelligen Nummern umschreiben, oder damit aufhören
 
     def __init__(self):
@@ -368,6 +372,11 @@ class CheckPage(QWidget):
             chip.setToolTip(tip)
             top.addWidget(chip)
         top.addStretch(1)
+        self.junk = QPushButton("Überflüssige Einträge …")
+        self.junk.setToolTip("Doppelte Albumkünstler und uralte Traktor-Einträge in den Dateien suchen und aufräumen")
+        self.junk.setObjectName("homelink")
+        self.junk.setCursor(Qt.PointingHandCursor)
+        self.junk.clicked.connect(self.tidy)
         top.addWidget(self.redo)
         self.pick = QPushButton()
         self.pick.setObjectName("homelink")
@@ -385,6 +394,8 @@ class CheckPage(QWidget):
             self.order.menu().addAction(text, lambda k=key: self.sort_by(k))
         below = QHBoxLayout()
         below.addWidget(self.status, 1)
+        below.addWidget(self.junk)
+        below.addSpacing(16)
         below.addWidget(self.pick)
         below.addSpacing(16)
         below.addWidget(self.order)

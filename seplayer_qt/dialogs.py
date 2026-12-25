@@ -279,7 +279,8 @@ class OrganizeDialog(QDialog):
         self.tracks, self.guard, self.on_done = tracks, guard, on_done
         self.setWindowTitle(f"Auto-Organize — {len(tracks)} Datei(en) umbenennen")
         self.resize(680, 440)
-        self.pattern = QLineEdit(fileops.DEFAULT_PATTERN)
+        numbered = any(str(t.get("track") or "").strip() for t in tracks)  # sonst entstünde eine Reihenfolge, die es nicht gibt
+        self.pattern = QLineEdit(fileops.DEFAULT_PATTERN if numbered else fileops.PLAIN_PATTERN)
         self.pattern.textChanged.connect(self._refresh)
         self.preview = QListWidget()
         self.preview.setSelectionMode(QListWidget.NoSelection)

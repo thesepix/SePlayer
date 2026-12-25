@@ -19,6 +19,7 @@ import secrets
 import socket
 import threading
 import time
+import traceback
 import unicodedata
 import urllib.error
 import urllib.parse
@@ -28,8 +29,10 @@ from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from email.utils import parsedate_to_datetime
 
+from . import errorlog
 from . import state as statelib
 from . import tags as taglib
+from .follow import Follow
 
 CONFIG_FILE = "gonic.json"
 API_VERSION = "1.15.0"
@@ -612,6 +615,7 @@ class Shelf:
         self.client, self.library = client, library
         self._lists = {}   # Playlist-ID -> (Stand, Dateien, Einträge): nur geänderte werden neu gelesen
         self.skip = lambda listed: False  # diese Playlists führt jemand anders (DJ-Tags fürs Handy)
+        self.watch = lambda listed: False  # davon beim Umbenennen trotzdem zu retten („Neu bewerten“)
         self._paths = {}   # Album-ID -> Pfad am Server; ändert sich nicht, einmal fragen genügt
 
     def hearts(self, folders):
@@ -696,11 +700,23 @@ class Shelf:
         self.client.star(album_id, False)
         return self.albums()
 
+    def _read(self, wanted):
+        return [Playlist(p["id"], p.get("name") or "Playlist", p.get("songCount") or 0,
+                         (p.get("owner") or self.client.user).casefold() == self.client.user.casefold(),
+                         *self._files(p))
+                for p in self.client.playlists() if wanted(p)]
+
+    def repair(self, follow, hearts):
+        """Umbenannte Dateien wieder in ihre Listen eintragen; `hearts`: die Lieblingsalben. Anzahl (Titel, Alben)."""
+        for key, paths in follow.lists.items():
+            # liest der Server die Musik neu ein, gilt ihm die Playlist nicht als geändert: selbst neu nachsehen
+            if key in self._lists and not all(map(os.path.isfile, paths)):
+                del self._lists[key]
+        titles = follow.repair(self.client, self.library, self._read(lambda p: self.watch(p) or not self.skip(p)))
+        return titles, follow.repair_hearts(self.client, self.library, [a.path for a in hearts if a.path])
+
     def playlists(self):
-        found = [Playlist(p["id"], p.get("name") or "Playlist", p.get("songCount") or 0,
-                          (p.get("owner") or self.client.user).casefold() == self.client.user.casefold(),
-                          *self._files(p))
-                 for p in self.client.playlists() if not self.skip(p)]
+        found = self._read(lambda p: not self.skip(p))
         return sorted(found, key=lambda p: (p.name.casefold(), p.id))
 
     def _files(self, listed):
@@ -861,7 +877,8 @@ class Listens:
     Klemmt es, wird nur alle paar Minuten EIN Titel versucht: gonic zählt jeden Versuch als gehört, auch wenn
     ListenBrainz ihn nicht annimmt."""
 
-    def __init__(self, client, root, waiting, save):
+    def __init__(self, client, root, waiting, save, where=lambda path: path):
+        self._where = where      # findet umbenannte Dateien wieder
         self.client = client.with_timeout(LISTEN_TIMEOUT)
         self.library = Library(self.client, root)
         self.waiting = waiting   # [Datei, Beginn, abgelehnt, frühestens wieder]
@@ -872,7 +889,11 @@ class Listens:
         self._fails, self._pause = 0, 0.0  # Fehlschläge hintereinander; bis dahin Ruhe
         self._stopping = False
         self._cond = threading.Condition()
-        threading.Thread(target=self._run, name="gehört", daemon=True).start()
+        self._thread = threading.Thread(target=self._run, name="gehört", daemon=True)
+
+    def start(self):
+        """Erst, wenn der Besitzer fertig aufgebaut ist: Der Thread ruft gleich dessen `save` auf."""
+        self._thread.start()
 
     def add(self, path, at):
         with self._cond:
@@ -892,7 +913,7 @@ class Listens:
 
     def status(self):
         lines = [f"Seit dem Start als gehört gemeldet: {self.sent}."] if self.sent else []
-        gone = sum(x[0] in self._gone for x in list(self.waiting))
+        gone = sum((self._where(x[0]) or x[0]) in self._gone for x in list(self.waiting))
         if len(self.waiting) > gone:
             lines.append(f"Gehörte Titel, die noch gemeldet werden: {len(self.waiting) - gone}.")
         if gone:
@@ -935,10 +956,21 @@ class Listens:
             with self._cond:
                 if self._stopping:
                     return
-            self._save()
+            try:
+                self._save()
+            except Exception:  # sonst wäre der Thread zu Ende und bis zum Neustart würde nichts mehr gemeldet
+                errorlog.write(traceback.format_exc())
+
+    def moved(self, paths):
+        """Dateien wurden umbenannt: {alt: neu}."""
+        new = {os.path.normcase(a): b for a, b in paths.items()}
+        with self._cond:
+            for entry in self.waiting:
+                entry[0] = new.get(os.path.normcase(entry[0]), entry[0])
 
     def _call(self, path, at, heard):
         """False: der Server kennt den Titel nicht. GonicError „refused“: genau dieser Titel wird abgelehnt."""
+        path = self._where(path) or path
         there = os.path.isfile(path)
         (self._gone.discard if there else self._gone.add)(path)
         song = self.library.song_id(path) if there else None
@@ -997,6 +1029,7 @@ class Sync:
         self.client = client or Client(cfg["url"], cfg["user"], cfg["salt"], cfg["token"])
         self.library = Library(self.client, cfg["music_dir"])
         self.shelf = Shelf(self.client.with_timeout(max(self.client.timeout, SHELF_TIMEOUT)), self.library)
+        self.follow = Follow()
         self.on_offer = on_offer
         self.armed = False
         self.last_error = None
@@ -1015,7 +1048,8 @@ class Sync:
         # Gehörtes, das der Server noch nicht hat: [Datei, Beginn, Versuche, frühestens wieder]
         self._saving = threading.Lock()
         self.listens = Listens(self.client, cfg["music_dir"], [
-            [*x[:3], 0] for x in cfg.get("listens") or [] if isinstance(x, list) and len(x) == 4], self._save)
+            [*x[:3], 0] for x in cfg.get("listens") or [] if isinstance(x, list) and len(x) == 4], self._save,
+            self.follow.where)
         self._jobs = deque()   # (Aufgabe, Rückmeldung, ändert etwas?)
         self._in_job = False
         self._actions = 0      # zählt, wann der Nutzer zuletzt selbst etwas abgespielt hat
@@ -1023,6 +1057,7 @@ class Sync:
         self._sent = []        # Titel-IDs der zuletzt gemeldeten Warteschlange
         self._thread = threading.Thread(target=self._run, name="gonic", daemon=True)
         self._thread.start()
+        self.listens.start()
 
     # --- aus der Oberfläche, kehrt sofort zurück ---
     def user_played(self):
@@ -1053,6 +1088,15 @@ class Sync:
             if relative_parts(path, self.library.root):
                 self._ratings[path], self._rate = stars, True
                 self._cond.notify()
+
+    def moved(self, paths):
+        """Dateien wurden umbenannt: {alt: neu}. Playlists und Herzen kommen nach, wenn der Server neu eingelesen hat."""
+        self.follow.moved(paths)
+        self.listens.moved(paths)
+        with self._cond:
+            for old, new in paths.items():
+                if old in self._ratings:
+                    self._ratings[new] = self._ratings.pop(old)
 
     def retry_ratings(self):
         with self._cond:

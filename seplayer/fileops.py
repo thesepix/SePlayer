@@ -2,6 +2,7 @@
 import contextlib
 import glob
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -10,6 +11,7 @@ import time
 from .util import apply_filename_pattern
 
 DEFAULT_PATTERN = "## - artist - title"
+PLAIN_PATTERN = "artist - title"   # Einzeltitel ohne Nummern
 
 EDIT_FIELDS = [
     ("title", "Titel"), ("artist", "Interpret"), ("album", "Album"),
@@ -45,8 +47,10 @@ def plan_save(tracks, field_values, prefill, stars, prefill_stars):
 def planned_names(tracks, pattern):
     """[(track, neuer Dateiname oder "")]"""
     planned = []
-    for i, track in enumerate(tracks):
-        base = apply_filename_pattern(pattern, track, i + 1)
+    for track in tracks:
+        # ohne Nummer fällt sie im Namen weg; durchzuzählen ergäbe eine Reihenfolge, die es nicht gibt
+        numbered = str(track.get("track") or "").strip()
+        base = apply_filename_pattern(pattern if numbered else re.sub(r"#+[\s._-]*", "", pattern), track)
         ext = os.path.splitext(track["path"])[1]
         planned.append((track, base + ext if base else ""))
     return planned

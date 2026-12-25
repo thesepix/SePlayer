@@ -80,6 +80,11 @@ class Store:
                                 (p.at, p.artist, p.title, p.album, p.seconds, p.path, song, source))
             self._note(about)
 
+    def moved(self, paths):
+        """Dateien wurden umbenannt: {alt: neu}."""
+        with self.db:
+            self.db.executemany("UPDATE plays SET path=? WHERE path=?", [(b, a) for a, b in paths.items() if a != b])
+
     def drop(self, source):
         with self.db:
             self.db.execute("DELETE FROM plays WHERE source=?", (source,))

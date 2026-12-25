@@ -45,6 +45,14 @@ class History(QObject):
                 return  # nur eine Zählung
             self.changed.emit()
 
+    def moved(self, paths):
+        """Dateien wurden umbenannt: {alt: neu}."""
+        if self.store:
+            try:
+                self.store.moved(paths)
+            except sqlite3.Error:
+                pass  # die Titel werden auch am Namen erkannt
+
     def _forget(self):
         self._heard = None
 

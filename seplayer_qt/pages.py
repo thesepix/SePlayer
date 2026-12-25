@@ -7,6 +7,7 @@ from PySide6.QtCore import Qt, QThreadPool, Signal
 from PySide6.QtWidgets import (QButtonGroup, QFrame, QHBoxLayout, QLabel, QLineEdit, QListWidget, QListWidgetItem,
                                QPushButton, QScrollArea, QSplitter, QStackedWidget, QVBoxLayout, QWidget)
 
+from seplayer import check
 from seplayer import tags as taglib
 
 from .albums import AlbumView, cover_files
@@ -94,8 +95,8 @@ class AlbumHead(QFrame):
         self.online.setObjectName("pill")
         self.online.setCursor(Qt.PointingHandCursor)
         self.online.setFocusPolicy(Qt.NoFocus)
-        self.set_compared(None)
         self.play = IconButton("play", "Album abspielen", (46, 46), round_=True)
+        self.set_compared(None)
         self.shuffle = IconButton("shuffle", "In zufälliger Reihenfolge abspielen", (42, 40))
         self.shuffle.icon_size = 24
         self.heart = HeartButton((42, 40), 26)
@@ -196,12 +197,14 @@ class AlbumHead(QFrame):
 
         def work(cancelled):
             for n, file in enumerate(cover_files(path)):
-                if cancelled() or n >= 12:
+                if cancelled():
                     return None
+                if n >= 12:
+                    break
                 data = taglib.read_cover(file)
                 if data:
                     return data
-            return None
+            return check.folder_picture(path)
         self._job = Job(work)
         self._job.signals.done.connect(self.cover.set_cover)
         QThreadPool.globalInstance().start(self._job)
@@ -225,11 +228,14 @@ class AlbumHead(QFrame):
         self.again.setToolTip("Klick: nicht mehr neu bewerten, die alten Sterne gelten wieder" if running else
                               "Noch einmal hören und bewerten, ohne die alten Sterne zu sehen")
 
-    def set_compared(self, seen):
-        """`seen`: (Tag, Quelle) aus seplayer.compared; None: noch nicht verglichen."""
+    def set_compared(self, seen, single=False):
+        """`seen`: (Tag, Quelle) aus seplayer.compared; None: noch nicht verglichen. `single`: lauter Einzeltitel."""
+        self.play.setToolTip("Alle abspielen" if single else "Album abspielen")
         day, source = seen or ("", "")
         when = f" am {day[8:]}.{day[5:7]}.{day[:4]}" if day else ""
-        if not seen:
+        if single:
+            text, tip, seen, source = "Online nachschlagen", "Sucht zu jedem Titel, auf welcher Platte er erschienen ist", None, ""
+        elif not seen:
             text, tip = "Online vergleichen", "Zeigt, was bei MusicBrainz über das Album steht und in deinen Dateien fehlt"
         elif not source:
             text, tip = "Online nicht gefunden", f"Gesucht{when}\nKlick: noch einmal suchen"

@@ -25,6 +25,7 @@ class GonicLink(QObject):
     stars_missing = Signal(object)          # {Datei: Sterne}, die nur der Server hat
     _uploaded = Signal(object, str, bool)   # aus dem Hintergrund: Upload, Stand, läuft noch?
     recent_found = Signal(object)           # Ordner der zuletzt gehörten Alben von allen Geräten
+    rescued = Signal(int, int)              # umbenannte Titel, die wieder in ihren Playlists stehen; Alben mit Herz
     refreshed = Signal()                    # der Server hat Herzen und Playlists geliefert
     failed = Signal(str)                    # etwas, das der Nutzer wollte, ging nicht
     _answer = Signal(object, object, object, object, bool)  # Sync, was dann, Ergebnis, Fehler, leise?
@@ -41,6 +42,7 @@ class GonicLink(QObject):
         self.albums, self.playlists, self.artists = [], [], []
         self.artist_folders = {}  # Künstler-ID -> Ordner, wenn er in den Tags anders heißt (merkt das Fenster)
         self.skip = lambda listed: False  # Playlists, die nicht in die Liste gehören
+        self.watch = lambda listed: False  # davon beim Umbenennen trotzdem zu retten
         self._changing = 0       # Änderungen unterwegs: bis dahin gilt, was der Nutzer angeklickt hat
         self._by_path = {}       # Ordner -> Album; bei CD1/CD2 auch der Ordner darüber
         self._artist_by_path = {}
@@ -68,7 +70,7 @@ class GonicLink(QObject):
         self.close()
         if gonic.is_ready(cfg):
             self.sync = sync = gonic.Sync(cfg, lambda offer: self._found.emit(sync, offer))
-            sync.shelf.skip = self.skip
+            sync.shelf.skip, sync.shelf.watch = self.skip, self.watch
             if self.player.is_playing() and self.player.user_started:
                 sync.user_played()
                 self._soon.start()
@@ -197,6 +199,11 @@ class GonicLink(QObject):
         if self.sync:
             self.sync.rate(track["path"], track["rating"])
 
+    def moved(self, paths):
+        """Dateien wurden umbenannt: {alt: neu}."""
+        if self.sync:
+            self.sync.moved(paths)
+
     def uploading(self):
         return self._upload is not None
 
@@ -264,13 +271,17 @@ class GonicLink(QObject):
         """Im Hintergrund nachsehen, was am Handy geändert wurde."""
         if self.sync and (now or self._lists_at is None or time.monotonic() - self._lists_at > LISTS_EVERY):
             self._lists_at = time.monotonic()
-            folders = dict(self.artist_folders)
+            folders, sync = dict(self.artist_folders), self.sync
 
             def work(shelf):
                 hearts = playlists = None
                 try:
                     hearts = shelf.hearts(folders)
                     playlists = shelf.playlists()
+                    titles, albums = shelf.repair(sync.follow, hearts[0])
+                    if titles or albums:
+                        hearts, playlists = shelf.hearts(folders), shelf.playlists()
+                        self.rescued.emit(titles, albums)
                 except gonic.GonicError as exc:
                     return hearts, playlists, str(exc)
                 except Exception as exc:  # unerwartete Antwort

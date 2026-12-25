@@ -7,6 +7,7 @@ import ctypes
 import json
 import os
 import random
+import shutil
 import subprocess
 import sys
 from ctypes import wintypes
@@ -20,7 +21,7 @@ from PySide6.QtWidgets import (QApplication, QFileDialog, QHBoxLayout, QInputDia
                                QMainWindow, QMenu, QMessageBox, QPushButton, QSplitter, QStackedWidget,
                                QSystemTrayIcon, QVBoxLayout, QWidget, QWidgetAction)
 
-from seplayer import artistpic, check, compared, discogs, djlists, djtags, genres, gonic, inbox, marks, missing, mixplan, plays, rounds, smart
+from seplayer import artistpic, check, compared, discogs, djlists, djtags, genres, gonic, inbox, marks, missing, mixplan, plays, rounds, smart, spelling
 from seplayer import traktor
 from seplayer import state as statelib
 from seplayer.fileops import rename_folder
@@ -42,18 +43,20 @@ from .gonic_link import GonicLink
 from .missingview import Finder, MissingPage
 from .numbers import Padder, short_numbers
 from .onlineview import OnlineDialog
+from .songview import SongsDialog, SpellingDialog
 from .mixpanel import MixPanel, start_drag
 from .factsview import FactsPage
 from .headside import AlbumStyles, ArtistPictures
 from .home import RECENT_MAX, HomePage, NavBar, album_of, finished, remember_folder
 from .library import KIND, LIST_ID, PATH, FolderTree, PlaylistList, display_name, has_subfolders, same_path, subfolders
-from .models import (COLUMN_IDS, COLUMNS, GENRE_COL, TrackModel, TrackView, album_order, format_time, load_async,
-                     scan_folder)
+from .models import (COLUMN_IDS, COLUMNS, GENRE_COL, TrackModel, TrackView, album_order, bpm_of, bpm_text, format_time,
+                     load_async, parse_bpm, scan_folder)
 from .pages import ArtistPage, LibraryPage, SavedPage, SearchPage, folder_tile, release_text, split_name
 from .player import Player
 from .smartview import RuleDialog, SmartPage
 from .stars import StarBar
 from .statsview import History, StatsPage
+from .tidyview import TidyDialog
 from .tracklist import CLEARABLE, TrackTable
 from .traktorsync import TraktorSync
 from .trayicon import show_in_taskbar
@@ -549,6 +552,8 @@ class MainWindow(QMainWindow):
         self.padder.progress.connect(lambda done, total: self.check.set_numbers(0, (done, total)) if self.padder.running else None)
         self.padder.done.connect(self._on_padded)
         self.check.pad.connect(self._pad_all)
+        self.check.tidy.connect(self._open_tidy)
+        self.tidy = None
         self.check.list.opened.connect(self._open_checked)
         self.check.list.mark.connect(self._mark_menu)
         self.check.again.connect(lambda: self._refresh_checks(force=True))
@@ -642,6 +647,8 @@ class MainWindow(QMainWindow):
         self.djsync.apply = self._dj_from_phone
         self.djsync.ask = lambda text: QMessageBox.question(self, "DJ-Tags am Handy", text) == QMessageBox.Yes
         self.djsync.note.connect(lambda text, running: text and self.message(text, 60000 if running else 10000))
+        self.link.watch = rounds.owns
+        self.link.rescued.connect(self._on_rescued)
         self.link.skip = lambda listed: self.djsync.lists.owns(listed) or inbox.owns(listed) or rounds.owns(listed)
         self.link.refreshed.connect(self.round.kick)
         self.inbox = PhoneInbox(self)
@@ -782,11 +789,12 @@ class MainWindow(QMainWindow):
             bar.show_result(result)
             bar.show_mark(self.marks.get(target))
             bar.setVisible(bool(result.count) and self.state.get("check_bar", True))
-            if not self._album and result.count and result.loose == bool(self._head):
+            if not self._album and result.count and (result.loose and not result.single) == bool(self._head):
                 self._update_view()  # erst jetzt steht fest, ob es ein Album ist
             if self._head and same_path(self._head, target):
                 self.library.album.set_cover_state(" · ".join(f.text for f in result.findings if f.kind == "cover")
-                                                   if result.count else None)
+                                                   if result.count and not result.loose and not result.default else None)
+                self._update_compared()
 
     def _toggle_check_bar(self):
         self.state["check_bar"] = not self.state.get("check_bar", True)
@@ -831,6 +839,11 @@ class MainWindow(QMainWindow):
         result = shown if shown and same_path(shown.path, path) else self.checks.results.get(path)
         return result.loose if result else self.marks.is_loose(path)
 
+    def _has_head(self, path):
+        """Alben haben ihren großen Kopf, Ordner mit lauter Einzeltiteln auch; nicht aber Künstlerordner mit Alben darunter."""
+        result = self.library.check.result
+        return result.single if result and result.loose and same_path(result.path, path) else not self._is_loose(path)
+
     def _loose_entry(self, path):
         on = not self._is_loose(path)
         return "Als Einzeltitel prüfen" if on else "Als Album prüfen", lambda: self._set_loose(path, on)
@@ -869,6 +882,12 @@ class MainWindow(QMainWindow):
 
     def _repair(self, finding, pos):
         """Hinweis angeklickt: gleich die passende Reparatur, als Dialog oder als kleines Menü."""
+        if finding.kind == "bild" or finding.kind == "cover" and self._no_picture() and self._default_cover():
+            self._default_menu(finding, pos)
+            return
+        if finding.kind == "klein":
+            self._fix_spelling([self._track_of(p) for p in self.library.check.result.files])
+            return
         if finding.fix == "pad":
             self._pad(finding.paths)
             return
@@ -907,6 +926,53 @@ class MainWindow(QMainWindow):
         m.setAttribute(Qt.WA_DeleteOnClose)
         m.popup(pos)
 
+    # ---------- Standardbild ----------
+    def _default_cover(self):
+        """Pfad von „Cover_Default.jpg“ im Musikordner oder None."""
+        root = self._check_root()
+        try:
+            name = check.default_cover(os.listdir(root)) if root else None
+        except OSError:
+            name = None
+        return os.path.join(root, name) if name else None
+
+    def _no_picture(self):
+        result = self.library.check.result
+        return not check.read_cover_file(result.path) and not any(f["cover"] for f in result.files.values())
+
+    def _default_menu(self, finding, pos):
+        m, folder = QMenu(self), self.library.check.result.path
+        default = self._default_cover()
+        if default:
+            m.addAction("Standardbild in den Ordner legen", lambda: self._put_default(default, folder))
+        m.addAction("Eigenes Cover machen …", self._make_cover)
+        self._add_overrule(m, finding)
+        m.setAttribute(Qt.WA_DeleteOnClose)
+        m.popup(pos)
+
+    def _put_default(self, default, folder):
+        try:
+            if not check.default_cover(os.listdir(folder)):
+                shutil.copyfile(default, os.path.join(folder, os.path.basename(default)))
+        except OSError as exc:
+            QMessageBox.warning(self, "Standardbild", f"Das ging nicht:\n{exc.strerror or exc}")
+            return
+        for view in self._tile_views():
+            view.covers.pop(folder, None)
+        self._cover_changed()
+        self._look_at_album()
+        self.message("Standardbild liegt im Ordner")
+
+    # ---------- Groß- und Kleinschreibung ----------
+    def _fix_spelling(self, tracks=None):
+        plan = spelling.plan(tracks or self.selected_tracks())
+        if not plan:
+            self.message("An der Groß- und Kleinschreibung gibt es nichts zu ändern")
+            return
+        with shown(SpellingDialog(self, plan)) as dialog:
+            if dialog.exec():
+                self._write_plan(dialog.chosen(), "Groß- und Kleinschreibung")
+
     # ---------- Jahr im Ordnernamen und in den Titeln verschieden ----------
     def _year_menu(self, finding, pos):
         """Was stimmt, weiß nur der Nutzer: beide Richtungen anbieten."""
@@ -928,10 +994,9 @@ class MainWindow(QMainWindow):
 
     def _rename_album(self, old, name):
         new = os.path.join(os.path.dirname(old), name)
-        text = (f"{os.path.basename(old)}  →  {name}\n\nSterne, Markierung und Mix-Pläne nimmt SePlayer mit. Playlists auf dem Server "
-                "und Traktor kennen die Titel danach noch unter dem alten Ordner.")
-        if self.is_loved(old):
-            text += " Das Herz musst du neu setzen."
+        text = (f"{os.path.basename(old)}  →  {name}\n\nSterne, Markierung und Mix-Pläne nimmt SePlayer mit. Playlists und Herzen "
+                "kommen nach, sobald der Musikserver den Ordner neu eingelesen hat. Nur Traktor kennt die Titel danach noch "
+                "unter dem alten Ordner.")
         if QMessageBox.question(self, "Ordner umbenennen", text) != QMessageBox.Yes:
             return
         root = os.path.normcase(old) + os.sep
@@ -955,15 +1020,29 @@ class MainWindow(QMainWindow):
         for track in self.model.tracks:
             if track.get("rating"):
                 self.link.rate(track)  # für den Server ist es ein neuer Titel ohne Sterne
-        if self.plans.moved(paths):
-            self.mix.refresh()
-            self._read_mix()
+        self._files_moved(paths)
         self.state["recent_folders"] = [new if same_path(p, old) else p for p in self.state.get("recent_folders") or []]
         self._head = None
         self.show_album(new)
         self.tree.refresh()
         self.tree.select_path(new)
         self.message(f"Ordner heißt jetzt „{name}“")
+
+    def _files_moved(self, paths):
+        """Nach jedem Umbenennen: {alt: neu}. Alles, was sich Dateien merkt, zieht mit."""
+        if not paths:
+            return
+        self.link.moved(paths)
+        self.round.moved(paths)
+        self.history.moved(paths)
+        if self.plans.moved(paths):
+            self.mix.refresh()
+            self._read_mix()
+
+    def _on_rescued(self, titles, albums):
+        parts = [f"{titles} umbenannte{'r' if titles == 1 else ''} Titel wieder in den Playlists"] * bool(titles)
+        parts += [f"{albums} Herz{'en' if albums != 1 else ''} wieder da"] * bool(albums)
+        self.message(", ".join(parts), 10000)
 
     # ---------- Zweistellige Titelnummern ----------
     def _pad(self, paths):
@@ -988,6 +1067,21 @@ class MainWindow(QMainWindow):
         else:
             self.message(f"{len(paths)} Titelnummer{'n' if len(paths) != 1 else ''} zweistellig geschrieben")
         return failed
+
+    def _open_tidy(self):
+        if self.tidy:
+            self.tidy.activateWindow()
+            return
+        root = self._check_root()
+        if not root or not os.path.isdir(root):
+            self.message("Den Musikordner gibt es gerade nicht")
+            return
+        self.tidy = TidyDialog(self, root, lambda: self.player.current and self.player.current["path"])
+        self.tidy.finished.connect(self._tidy_closed)
+        self.tidy.show()
+
+    def _tidy_closed(self, _result):
+        self.tidy = None
 
     def _pad_all(self):
         if self.padder.running:
@@ -1063,7 +1157,7 @@ class MainWindow(QMainWindow):
     def _names_from_tags(self):
         result = self.library.check.result
         wrong = next((f.paths for f in result.findings if f.kind == "name"), [])
-        paths = [p for p in wrong if str(result.files[p]["track"]).strip() and result.files[p]["artist"].strip()
+        paths = [p for p in wrong if (str(result.files[p]["track"]).strip() or len(result.files) == 1) and result.files[p]["artist"].strip()
                  and result.files[p]["title"].strip()]
         if len(paths) < len(wrong):
             QMessageBox.information(self, "Umbenennen", f"Bei {len(wrong) - len(paths)} Dateien fehlen Nummer, Interpret oder "
@@ -1767,6 +1861,9 @@ class MainWindow(QMainWindow):
 
     def _compare_online(self):
         folder = self._head
+        if folder and self._is_loose(folder):
+            self._look_up_songs(list(self.model.tracks))
+            return
         paths = scan_folder(folder, True) if folder else []
         if not paths:
             return
@@ -1778,14 +1875,23 @@ class MainWindow(QMainWindow):
                 except OSError:
                     pass  # nur das Häkchen fehlt dann beim nächsten Start
             if write:
-                self._write_online(dialog.chosen())
+                self._write_plan(dialog.chosen())
         self._update_compared()
+
+    def _look_up_songs(self, tracks=None):
+        """Einzelne Titel: Auf welcher Platte sind sie erschienen?"""
+        tracks = tracks or self.selected_tracks()
+        have = {missing.norm(missing._YEAR.sub("", album.name)) for _n, _p, album in self.collection.index.albums}
+        if tracks:
+            with shown(SongsDialog(self, tracks, self.finder.token, lambda name: missing.norm(name) in have)) as dialog:
+                if dialog.exec():
+                    self._write_plan(dialog.chosen(), "Online nachschlagen")
 
     def _update_compared(self):
         if self._head:
-            self.library.album.set_compared(self.compared.get(self._head, self.model.tracks))
+            self.library.album.set_compared(self.compared.get(self._head, self.model.tracks), self._is_loose(self._head))
 
-    def _write_online(self, plan):
+    def _write_plan(self, plan, title="Online vergleichen"):
         failed = []
         QApplication.setOverrideCursor(Qt.WaitCursor)
         try:
@@ -1804,7 +1910,7 @@ class MainWindow(QMainWindow):
         self._check_timer.start()
         self._update_view()
         if failed:
-            QMessageBox.warning(self, "Online vergleichen", f"Bei {len(failed)} Dateien ging es nicht:\n" + "\n".join(failed[:10])
+            QMessageBox.warning(self, title, f"Bei {len(failed)} Dateien ging es nicht:\n" + "\n".join(failed[:10])
                                 + f"\n\n{taglib.last_error or ''}")
         else:
             self.message(f"Angaben in {len(plan)} Datei{'en' if len(plan) != 1 else ''} geschrieben")
@@ -2679,7 +2785,7 @@ class MainWindow(QMainWindow):
         if self._album or self._playlist or self._dj or self._loader and self._fresh:
             return
         path = self._check_target() if self.model.rowCount() else None
-        path = None if path and self._is_loose(path) else path
+        path = path if path and self._has_head(path) else None
         if path and not (self._head and same_path(self._head, path)):
             self.library.album.show_album(path)
         self._head = path
@@ -3209,6 +3315,8 @@ class MainWindow(QMainWindow):
         for text, slot in (("Abspielen", lambda: self.play_row(self.table.selected_rows()[0])),
                            (f"Eigenschaften …{n}", self._open_properties),
                            (f"Auto-Organize: umbenennen …{n}", self._open_organize),
+                           (f"Groß- und Kleinschreibung …{n}", self._fix_spelling),
+                           (f"Online nachschlagen …{n}", self._look_up_songs),
                            (f"Konvertieren …{n}", self._open_convert),
                            (f"Titel aus Dateiname übernehmen{n}", self._titles_from_filenames),
                            ("Im Dateimanager zeigen", lambda: reveal(tracks[0]["path"], select=True))):
@@ -3222,6 +3330,13 @@ class MainWindow(QMainWindow):
                 if COLUMN_IDS[clicked.column()] == col:
                     a.setShortcut(QKeySequence(Qt.Key_Delete))
                     a.setShortcutContext(Qt.WidgetShortcut)
+                actions.append(a)
+        for text, factor in (("BPM halbieren", 0.5), ("BPM verdoppeln", 2)):
+            plan = self._bpm_plan(tracks, factor)
+            if plan:
+                shown_bpm = f" ({bpm_text(bpm_of(plan[0][0]))} → {plan[0][1].replace('.', ',')})" if len(tracks) == 1 else n
+                a = QAction(text + shown_bpm, m)
+                a.triggered.connect(lambda _=False, plan=plan: self._write_bpm(plan))
                 actions.append(a)
         a = QAction("In den Mix-Plan" + n, m)
         a.triggered.connect(lambda: self._add_to_mix(tracks))
@@ -3247,6 +3362,19 @@ class MainWindow(QMainWindow):
         m.addActions(sorted(actions, key=lambda a: a.text().casefold()))  # alphabetisch (Nutzerwunsch)
         m.popup(self.table.viewport().mapToGlobal(pos))
 
+    @staticmethod
+    def _bpm_plan(tracks, factor):
+        """[(Titel, neues Tempo)]: Programme erkennen bei Jungle oft 80 statt 160."""
+        plan = [(t, parse_bpm(bpm_of(t) * factor)) for t in tracks if bpm_of(t) > 0]
+        return [(t, new) for t, new in plan if new]
+
+    def _write_bpm(self, plan):
+        if len(plan) > 1 and not self._ask_changes("BPM", f"BPM bei {len(plan)} Titeln ändern?", [
+                f"{t['title']}: {bpm_text(bpm_of(t))}  →  {new.replace('.', ',')}" for t, new in plan]):
+            return
+        done = sum(self.model.write_fields(t, {"bpm": new}) for t, new in plan)
+        self.message(f"BPM geändert: {done} Titel" if len(plan) > 1 else f"BPM: {plan[0][1].replace('.', ',')}" if done else "", 7000)
+
     def _open_properties(self, tracks=None):
         tracks = tracks or self.selected_tracks()
         if tracks:
@@ -3266,9 +3394,7 @@ class MainWindow(QMainWindow):
                 for track, old in before:
                     if track["path"] != old and track.get("rating"):
                         self.link.rate(track)  # für den Server ist es ein neuer Titel ohne Sterne
-                if self.plans.moved({old: t["path"] for t, old in before}):
-                    self.mix.refresh()
-                    self._read_mix()
+                self._files_moved({old: t["path"] for t, old in before if t["path"] != old})
                 if done:
                     self.message(dialog.result_text.replace("\n", " "))
 
@@ -3473,7 +3599,7 @@ class MainWindow(QMainWindow):
         path = track["path"] if track else None
         if path != self._cover_path:
             self._cover_path = path
-            self.cover.set_cover(taglib.read_cover(path) if path else None)
+            self.cover.set_cover((taglib.read_cover(path) or check.folder_picture(os.path.dirname(path))) if path else None)
 
     def _cover_changed(self):
         self._cover_path = None
@@ -3686,6 +3812,8 @@ class MainWindow(QMainWindow):
             for i in range(int(_number(s.get("column_count"), 16)), len(COLUMNS)):
                 self.table.setColumnHidden(i, True)  # Spalten, die es beim Speichern noch nicht gab
             self.table.take_widths()
+        if not s.get("bpm_shown"):  # Nutzerwunsch: einmal einblenden, danach gilt, was er einstellt
+            self.table.show_bpm()
         self.left.setVisible(not (fits and s.get("side_hidden")))
         self.top.theme_btn.set_icon("moon" if self.dark else "sun")
         favorites = s.get("favorites")
@@ -3724,7 +3852,7 @@ class MainWindow(QMainWindow):
         if self._mini_restore is None:  # im Mini-Player gilt weiter die Größe des großen Fensters
             self.state.update(geometry=_b64(self.saveGeometry()), split_side=_b64(self.main.saveState()),
                               tree_width=self.library.wanted, mix_width=self.library.plan_width, side_hidden=self.left.isHidden(), layout=LAYOUT)
-        self.state["column_count"] = len(COLUMNS)
+        self.state.update(column_count=len(COLUMNS), bpm_shown=True)
         header, compact = self.table.horizontalHeader(), self.table.compact
         self.table.set_compact(False)  # gemerkt werden die Spalten, wie der Nutzer sie eingestellt hat
         if self._folder_sort:  # Playlist offen: die Sortierung der Ordner merken
@@ -3755,6 +3883,8 @@ class MainWindow(QMainWindow):
         self.collection.stop()
         self.dj.stop()
         self.checks.stop()
+        if self.tidy:
+            self.tidy.halt()
         self.padder.close()
         for view in self._tile_views():
             view.stop()

@@ -43,7 +43,7 @@ from seplayer import state as statelib
 from seplayer import tags as taglib
 
 
-EDIT_WAIT = 1700  # länger als das Warten bis zum Bearbeiten
+EDIT_WAIT = 900  # länger als das Warten bis zum Bearbeiten
 
 
 def _wav(path, seconds=30):
@@ -458,7 +458,7 @@ class TestList(QtCase):
         self.focus_list()
         for row in (1, 0, 1, 0):
             self.click(self.cell(row))
-            self.settle(QApplication.doubleClickInterval() + 100)
+            self.settle(250)
             self.assertFalse(self.editing())
             self.assertEqual(self.table.selected_rows(), [row])
         self.assertIsNone(self.playing())
@@ -469,7 +469,7 @@ class TestList(QtCase):
         self.tree.setFocus()
         self.click(self.cell(1))
         QTest.mouseMove(self.table.viewport(), self.cell(1) + QPoint(4, 1))  # leichtes Zittern
-        self.settle(700)
+        self.settle(250)
         self.assertFalse(self.editing())
         self.wait(self.editing)
         self.assertEqual(self.table.selected_rows(), [1])
@@ -522,11 +522,28 @@ class TestList(QtCase):
         self.focus_list()
         self.table.select_only(1)
         self.click(self.cell(1, COLUMN_IDS.index("artist")))
-        self.settle(400)
         self.assertFalse(self.editing())
+        start = time.monotonic()
         self.wait(self.editing)
+        self.assertLess(time.monotonic() - start, 0.5)
         self.assertEqual(self.table.findChild(dialogs.QLineEdit, "cell").text(), "Band")
         self.assertIsNone(self.playing())
+
+    def test_slow_double_click_plays_although_the_field_is_open(self):
+        for again in (QTest.mouseDClick, QTest.mouseClick):
+            with self.subTest(again.__name__):
+                self.open("Aaron")
+                self.focus_list()
+                self.table.select_only(1)
+                with mock.patch.object(QApplication, "doubleClickInterval", return_value=5000):
+                    self.click(self.cell(1))
+                    self.wait(self.editing)
+                    editor = self.table.findChild(dialogs.QLineEdit, "cell")
+                    again(editor, Qt.LeftButton, pos=editor.mapFrom(self.table.viewport(), self.cell(1)))
+                    self.settle(50)
+                self.assertFalse(self.editing())
+                self.assertEqual(self.playing(), self.path("Aaron", self.win._track_at(1)["filename"]))
+                self.win.close()
 
     def test_moving_key_or_double_click_cancels_waiting_edit(self):
         self.open("Aaron")
@@ -669,6 +686,7 @@ class TestList(QtCase):
 
     def test_columns_fill_width(self):
         self.open("Aaron")
+        self.table.set_column_visible(COLUMN_IDS.index("bpm"), False)
 
         def total():
             return sum(self.table.columnWidth(i) for i in range(len(COLUMN_IDS)) if not self.table.isColumnHidden(i))
@@ -687,6 +705,7 @@ class TestList(QtCase):
 
     def test_dragging_a_border_takes_from_the_neighbour(self):
         self.open("Aaron")
+        self.table.set_column_visible(COLUMN_IDS.index("bpm"), False)
         self.win.resize(1500, 600)
         self.settle()
         self.table.set_column_visible(COLUMN_IDS.index("genre"), True)
@@ -965,7 +984,78 @@ class TestWindow(QtCase):
         self.assertEqual((cell("bpm"), cell("key"), cell("key", Qt.ToolTipRole)), ("174", "1d", "C-Dur"))
         track.update(bpm="86.52", key="4m")
         self.assertEqual((cell("bpm"), cell("key", Qt.ToolTipRole)), ("86,5", "fis-Moll"))
-        self.assertTrue(self.table.isColumnHidden(COLUMN_IDS.index("bpm")))
+        self.assertFalse(self.table.isColumnHidden(COLUMN_IDS.index("bpm")))
+
+    def test_bpm_is_edited_and_doubled(self):
+        self.open("Aaron")
+        track, model = self.win._track_at(0), self.win.model
+        index = self.win.proxy.index(0, COLUMN_IDS.index("bpm"))
+        self.assertTrue(self.win.proxy.setData(index, "80,5"))
+        self.assertFalse(self.win.proxy.setData(index, "schnell"))
+        self.assertFalse(self.win.proxy.setData(index, "80,5"))
+        self.assertEqual(taglib.read_metadata(track["path"])["bpm"], "80.5")
+        self.win._write_bpm(self.win._bpm_plan([track], 2))
+        self.assertEqual((taglib.read_metadata(track["path"])["bpm"], index.data()), ("161", "161"))
+        self.assertTrue(self.win.proxy.setData(index, ""))
+        self.assertEqual((taglib.read_metadata(track["path"])["bpm"], self.win._bpm_plan([track], 2)), ("", []))
+        self.assertIs(model.tracks[model.row_of_path(track["path"])], track)
+
+    def test_bpm_column_is_shown_once(self):
+        col = COLUMN_IDS.index("bpm")
+        self.open("Aaron")
+        self.table.setColumnHidden(col, True)
+        self.win.close()
+        state = window.load_state()
+        self.open("Aaron", **state)
+        self.assertTrue(self.table.isColumnHidden(col))
+        self.win.close()
+        del state["bpm_shown"]
+        self.open("Aaron", **state)
+        self.assertFalse(self.table.isColumnHidden(col))
+
+    def test_leftover_entries_are_shown_first_and_come_back(self):
+        from test_tidy import make_flac, make_mp3
+        os.makedirs(self.path("Lib", "Band", "Album"))
+        flacs = [self.path("Lib", "Band", "Album", f"{n}.flac") for n in range(3)]
+        for path in flacs:
+            make_flac(path)
+        old = self.path("Lib", "Alt", "x.mp3")
+        os.makedirs(os.path.dirname(old))
+        make_mp3(old)
+
+        def read(path):
+            with open(path, "rb") as fh:
+                return fh.read()
+        before = {p: read(p) for p in (*flacs, old)}
+        with mock.patch.object(window.gonic, "load_config", return_value={"music_dir": self.path("Lib")}), \
+                mock.patch.object(window.QMessageBox, "question", return_value=QMessageBox.Yes) as asked:
+            self.open()
+            self.win.check.junk.click()
+            box = self.win.tidy
+            self.wait(lambda: not box._job, msg="beim Suchen")
+            tops = [box.tree.topLevelItem(i) for i in range(box.tree.topLevelItemCount())]
+            self.assertEqual([(t.text(0), t.text(3)) for t in tops], [("Albumkünstler doppelt", "3"), ("Uraltes Traktor", "1")])
+            row = tops[0].child(0)
+            self.assertEqual([row.text(i) for i in range(4)], [os.path.join("Band", "Album"), "Band", "album artist, ensemble", "3"])
+            self.assertEqual({p: read(p) for p in before}, before)  # bis hierher nur gelesen
+            tops[1].setCheckState(0, Qt.Unchecked)
+            self.assertEqual(box.status.text(), "Angehakt: 3 Dateien.")
+            self.assertTrue(box.back.isHidden())
+            box.playing = lambda: flacs[2]
+            with mock.patch.object(window.QMessageBox, "warning") as warned:
+                box.go.click()
+                self.wait(lambda: not box._job and box.tree.topLevelItemCount(), msg="beim Aufräumen")
+            self.assertIn("2.flac", warned.call_args[0][2])
+            self.assertEqual([read(p) == before[p] for p in (*flacs, old)], [False, False, True, True])
+            self.assertFalse(box.back.isHidden())
+            box.back.click()
+            self.wait(lambda: not box._job and box.tree.topLevelItem(0).text(3) == "3", msg="beim Zurückholen")
+            self.assertTrue(box.back.isHidden())
+            self.assertEqual(asked.call_count, 2)
+            box.close()
+            self.assertIsNone(self.win.tidy)
+            self.app.sendPostedEvents(None, QEvent.DeferredDelete)
+            self.assertFalse(self.win.findChildren(type(box)))
 
     def test_seek_bar_is_easy_to_hit(self):
         self.open("Aaron")
@@ -3690,6 +3780,60 @@ class TestCheck(QtCase):
         self.wait(lambda: self.album in shown(), msg="beim Umstellen")
         self.win._loose_entry(self.album)[1]()
         self.wait(lambda: shown() == [music], msg="beim Zurückstellen")
+
+    def test_folder_of_single_tracks(self):
+        """Ein Künstler, von dem nur ein paar einzelne Titel da sind."""
+        from PySide6.QtGui import QColor, QImage
+        from seplayer import songs
+        gonic.save_config({"enabled": False, "music_dir": self.base})
+        folder = self.path("Solo")
+        os.makedirs(folder)
+        files = [os.path.join(folder, n + ".wav") for n in ("Solo - Eins", "Solo - Zwei", "Solo - Drei")]
+        for f, title in zip(files, ("Eins", "zwei", "Drei")):
+            shutil.copy(self.path("Aaron", "01 - Alpha.wav"), f)
+            taglib.write_metadata(f, {"artist": "Solo", "title": title, "album": "", "track": ""})
+        image = QImage(80, 80, QImage.Format_RGB32)
+        image.fill(QColor("teal"))
+        image.save(self.path("Cover_Default.jpg"))
+        self.open("Solo")
+        kinds, head = self.checked(), self.win.library.album
+        self.assertFalse({"cover", "nummer", "name", "dateien"} & set(kinds))
+        self.assertTrue(self.bar().result.single)
+        self.assertTrue(head.isVisible())
+        self.assertEqual(head.online.text(), "Online nachschlagen")
+        menu = self.hint("bild")
+        next(a for a in menu.actions() if a.text().startswith("Standardbild")).trigger()
+        menu.close()
+        self.settle(400)
+        self.assertNotIn("bild", self.checked())
+        self.assertTrue(os.path.exists(os.path.join(folder, "Cover_Default.jpg")))
+        self.wait(lambda: head.cover.info, msg="auf das Standardbild")
+        with mock.patch.object(window.SpellingDialog, "exec", lambda d: 1):
+            self.hint("klein")
+        self.assertEqual(taglib.read_metadata(files[1])["title"], "Zwei")
+        asked = []
+
+        def look_up(track, services):
+            asked.append(track["title"])
+            return ([songs.Hit("MusicBrainz", "Platte", "Solo", "https://example.org", "1999", "Album"),
+                     songs.Hit("MusicBrainz", "Album1", "Solo", "https://example.org", "2001", "Album")] if track["title"] == "Eins" else [], "")
+
+        def run(dialog):
+            self.wait(lambda: "Gefunden" in dialog.status.text(), msg="auf die Antwort")
+            top = next(t for t in dialog.tops if "Eins" in t.text(0))
+            self.assertEqual((top.child(0).text(4), top.child(1).text(4)), ("", "hast du"))
+            self.assertFalse(dialog.ok.isEnabled())
+            top.child(1).setCheckState(0, Qt.Checked)
+            top.child(0).setCheckState(0, Qt.Checked)     # nur eine Platte je Titel
+            self.assertEqual(top.child(1).checkState(0), Qt.Unchecked)
+            self.assertIn("1 von 3", dialog.status.text())
+            return 1
+        self.wait(lambda: self.win.collection.ready, msg="auf die Sammlung")
+        with mock.patch.object(songs, "look_up", look_up), mock.patch.object(window.SongsDialog, "exec", run):
+            head.online.click()
+        self.assertEqual(sorted(asked), ["Drei", "Eins", "Zwei"])
+        meta = taglib.read_metadata(files[0])
+        self.assertEqual((meta["album"], meta["year"], meta["track"]), ("Platte", "1999", ""))
 
     def test_short_numbers_of_the_whole_collection(self):
         gonic.save_config({"enabled": False, "music_dir": self.base})

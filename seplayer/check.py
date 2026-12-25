@@ -10,17 +10,19 @@ from collections import Counter
 from dataclasses import dataclass, field
 from datetime import date, timedelta
 
-from . import djtags
+from . import djtags, spelling
 from . import tags as taglib
 
 COVER_NAME = "Cover.jpg"
+DEFAULT_COVER = "cover_default"   # Standardbild des Nutzers, wo es kein Cover gibt; liegt im Musikordner
 COVER_SIDE = 500
 COVER_MAX_KB = 100
 
 KINDS = {"cover": "Cover", "nummer": "Nummern", "name": "Dateinamen", "tags": "Tags", "genre": "Genre", "kommentar": "Werbung",
-         "sterne": "Sterne", "alt": "Alte Sterne", "dateien": "Andere Dateien", "dj": "Ohne DJ-Tag"}
+         "sterne": "Sterne", "alt": "Alte Sterne", "dateien": "Andere Dateien", "dj": "Ohne DJ-Tag",
+         "bild": "Ohne Bild", "klein": "Klein geschrieben"}
 # nur Hinweise, keine Fehler: nicht jede Musik ist fürs Auflegen; wann alte Sterne vergeben wurden, weiß niemand mehr
-HINTS = {"dj", "alt", "datum"}  # alte Sterne kosten nichts: Der Nutzer will nur manche auffrischen
+HINTS = {"dj", "alt", "datum", "bild", "klein"}  # alte Sterne kosten nichts: Der Nutzer will nur manche auffrischen
 STALE_YEARS = 2
 # So viel zählt jeder Bereich, zusammen 100. Betrifft ein Fehler nur einen Teil der Titel, kostet er nur diesen Teil.
 POINTS = {"cover": 20, "sterne": 20, "tags": 20, "nummer": 10, "name": 10, "genre": 10, "kommentar": 5, "dateien": 5}
@@ -51,6 +53,37 @@ def is_loose(folder, above, chosen=None):
     if not chosen and any(norm(part) in _LOOSE_NAMES for part in folder.split(os.sep)):
         return True
     return above and not re.match(r"^\[\d{4}\]", os.path.basename(folder))
+
+
+def looks_loose(folder, files):
+    """Einzeltitel am Inhalt erkannt: kaum Nummern und kein gemeinsames Album, oder ein einziger Titel ohne Nummer.
+    `files` wie bei `findings`. Alben, in denen nur die Nummern fehlen, bleiben Alben."""
+    if not files or re.match(r"^\[\d{4}\]", os.path.basename(folder)):
+        return False
+    numbered = sum(str(f["track"]).split("/")[0].strip().isdecimal() or number_in_name(os.path.basename(p)) is not None
+                   for p, f in files.items())
+    albums = Counter(norm(f["album"]) for f in files.values() if f["album"].strip())
+    together = albums.most_common(1)[0][1] if albums else 0
+    return not numbered if len(files) == 1 else numbered * 2 < len(files) and together * 2 <= len(files)
+
+
+def default_cover(names):
+    """Das Standardbild des Nutzers („Cover_Default.jpg“) unter diesen Dateinamen; sonst None."""
+    return next((n for n in names if os.path.splitext(n)[0].casefold() == DEFAULT_COVER
+                 and os.path.splitext(n)[1].casefold() in (".jpg", ".jpeg", ".png")), None)
+
+
+def folder_picture(folder):
+    """Bild aus dem Ordner, wenn in den Dateien keines steckt: Cover.jpg, sonst das Standardbild. None: keines da."""
+    try:
+        names = os.listdir(folder)
+        name = next((n for n in names if n.casefold() == COVER_NAME.casefold()), None) or default_cover(names)
+        if name:
+            with open(os.path.join(folder, name), "rb") as fh:
+                return fh.read()
+    except OSError:
+        pass
+    return None
 
 
 def norm(text):
@@ -164,7 +197,7 @@ def _numbers(files):
             odd.append(path)
         else:
             groups.setdefault((os.path.dirname(path), str(f["disc"])), []).append((int(text), path))
-    if missing:
+    if missing and len(files) > 1:  # ein einzelner Titel braucht keine
         out.append(Finding("nummer", _several(len(missing), "1 Titel ohne Nummer", "{} Titel ohne Nummer"), missing))
     if odd:
         out.append(Finding("nummer", _several(len(odd), "1 Nummer ist keine Zahl", "{} Nummern sind keine Zahl"), odd))
@@ -186,11 +219,13 @@ def _numbers(files):
     return out
 
 
-def name_fits(path, f):
+def name_fits(path, f, alone=False):
     """„01 - Interpret - Titel“, und es steht dasselbe drin wie in den Tags. Zeichen, die in Dateinamen nicht
     gehen, zählen nicht."""
     name = os.path.splitext(os.path.basename(path))[0]
     m = re.match(r"^(\d{2,3}) - (.+)$", name)
+    if not m and not str(f["track"]).strip() and alone:  # ein einzelner Titel ohne Nummer: „Interpret - Titel“
+        return norm(f["artist"]) in norm(name) and norm(f["title"]) in norm(name) and " - " in name
     if not m:
         return False
     text = str(f["track"]).split("/")[0].strip()
@@ -262,21 +297,38 @@ def _album(folder, files, covers):
     if other and not problems:
         out.append(Finding("cover", _several(len(other), "1 Datei mit anderem Cover", "{} Dateien mit anderem Cover"), other))
     out += _numbers(files)
-    wrong = [p for p, f in files.items() if not name_fits(p, {**f, **lost_letters(p, f)})]
+    wrong = [p for p, f in files.items() if not name_fits(p, {**f, **lost_letters(p, f)}, len(files) == 1)]
     if wrong:
         out.append(Finding("name", _several(len(wrong), "1 Dateiname passt nicht", "{} Dateinamen passen nicht"), wrong))
     return out
 
 
-def findings(folder, files, others, covers, confirmed="", loose=False):
+def _small(files):
+    """Titel, die durchgehend klein geschrieben sind, während andere im selben Ordner es nicht sind."""
+    small = [p for p, f in files.items() if spelling.is_small(f["title"]) or spelling.is_small(f["artist"])]
+    return small if len(small) < len(files) else []
+
+
+def findings(folder, files, others, covers, confirmed="", loose=False, single=False):
     """`files`: {Pfad: read(Pfad)} des ganzen Albums, `others`: {Ordner: [Namen]}, `covers`: {Ordner: Cover.jpg};
     bei CD1/CD2 genügt eine Cover.jpg im Albumordner. `confirmed`: Tag, an dem der Nutzer das Album grün markiert hat.
-    `loose`: Einzeltitel, kein Album."""
+    `loose`: Einzeltitel, kein Album; `single`: das wurde am Inhalt erkannt (looks_loose)."""
     out = []
+    default = {d for d, names in others.items() if default_cover(names) and not covers.get(d) and not covers.get(folder)}
+    if any(f["cover"] for f in files.values()) and not loose:
+        default = set()  # in den Dateien steckt ein richtiges Cover, das Standardbild ist überholt
     if not files:
         return out
     if not loose:
-        out += _album(folder, files, covers)
+        found = _album(folder, files, covers)
+        out += [f for f in found if f.kind != "cover"] if default else found  # es gibt kein Cover, sagt der Nutzer
+    elif single and not default and not covers.get(folder):
+        bare = [p for p, f in files.items() if not f["cover"]]
+        if bare:
+            out.append(Finding("bild", _several(len(bare), "1 Titel ohne Bild", "{} Titel ohne Bild"), bare))
+    small = _small(files)
+    if small:
+        out.append(Finding("klein", _several(len(small), "1 Titel klein geschrieben", "{} Titel klein geschrieben"), small))
     broken = [p for p, f in files.items() if lost_letters(p, f)]
     if broken:
         out.append(Finding("tags", _several(len(broken), "1 Umlaut im Tag kaputt", "{} Umlaute in Tags kaputt"), broken, "letters"))
@@ -296,7 +348,7 @@ def findings(folder, files, others, covers, confirmed="", loose=False):
                            f"1 Bewertung älter als {STALE_YEARS} Jahre", stale))
     undated = [p for p, day in since.items() if not day]
     extra = sorted((os.path.join(d, n) for d in {folder, *map(os.path.dirname, files)} for n in others.get(d, ())
-                    if n.casefold() != COVER_NAME.casefold()), key=str.casefold)
+                    if n.casefold() != COVER_NAME.casefold() and not (d in default and n == default_cover([n]))), key=str.casefold)
     if extra and not loose:
         shown = ", ".join(os.path.basename(p) for p in extra[:3]) + (f" und {len(extra) - 3} weitere" if len(extra) > 3 else "")
         out.append(Finding("dateien", f"liegt noch herum: {shown}", extra))

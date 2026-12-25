@@ -76,6 +76,9 @@ Desktop-Musikplayer für **Windows, macOS und Linux** — geschrieben in Python 
 - **Umbenennen/Beschreiben während der Wiedergabe** (Windows-Sperre WinError 32): die spielende Datei
   wird für 20 ms durch eine stille WAV ersetzt (Handle wird freigegeben), dann umbenannt/beschrieben
   und ab letzter Position weiter abgespielt
+- **Einzelne Titel:** Rechtsklick → „Online nachschlagen …“ zeigt, auf welchen Platten sie erschienen sind (MusicBrainz, mit
+  eigenem Schlüssel auch Discogs); „Groß- und Kleinschreibung …“ gleicht die Schreibweise an. Beides mit Vorschau.
+- **Standardbild:** Liegt im Musikordner eine `Cover_Default.jpg`, legt SePlayer sie auf Klick in Ordner ohne jedes Bild.
 - **Auto-Organize (Umbenennen per Muster)** wie in MediaMonkey: Rechtsklick → „Auto-Organize: umbenennen …",
   Muster z. B. `## - artist - title` (`##` = Track-Nr. zweistellig, `#` = Track-Nr., `<feld>` oder
   Feldname als Wort = Tag-Wert, z. B. `<Artist> - <Title>`), mit Live-Vorschau und Kollisions-Schutz — funktioniert auch während der Wiedergabe, auch für den gerade

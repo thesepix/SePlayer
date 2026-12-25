@@ -129,6 +129,42 @@ class TestRules(unittest.TestCase):
             self.assertEqual(check.number_in_name(name), number, name)
 
 
+class TestLoose(unittest.TestCase):
+    def folder(self, *names, **over):
+        files = {}
+        for n, name in enumerate(names):
+            base = next(iter(album(1).values()))
+            files[os.path.join("X:" + os.sep, "Band", name + ".mp3")] = {**base, "track": "", "album": "", "cover": "", "title": name, **over}
+        return files
+
+    def test_seen_in_the_content(self):
+        path, look = os.path.join("X:" + os.sep, "Band"), check.looks_loose
+        self.assertTrue(look(path, self.folder("a", "b", "c")))
+        self.assertTrue(look(path, self.folder("a")))
+        self.assertFalse(look(path, self.folder("a", "b", "c", track="01")))
+        self.assertFalse(look(path, self.folder("01 - a", "02 - b", "03 - c")))
+        self.assertFalse(look(path, self.folder("a", "b", "c", album="Hello")))   # hier fehlen nur die Nummern
+        self.assertFalse(look(DIR, self.folder("a", "b", "c")))
+        self.assertFalse(look(path, {}))
+
+    def test_no_number_name_or_cover_errors(self):
+        path = os.path.join("X:" + os.sep, "Band")
+        kinds = lambda files, *others: [f.kind for f in check.findings(path, files, {path: list(others)}, {path: None}, loose=True, single=True)]
+        self.assertEqual(kinds(self.folder("A", "B")), ["bild"])
+        self.assertEqual(kinds(self.folder("A", "B"), "Cover_Default.jpg"), [])
+        self.assertEqual(kinds(self.folder("A", "b"), "cover_default.JPG"), ["klein"])
+        self.assertEqual(kinds(self.folder("a", "b"), "Cover_Default.jpg"), [])     # durchgehend klein ist Absicht
+
+    def test_default_picture_in_an_album(self):
+        kinds = lambda files, cover=None: [f.kind for f in check.findings(DIR, files, {DIR: ["Cover_Default.jpg"]}, {DIR: cover})]
+        self.assertEqual(kinds(album(cover="")), [])
+        self.assertEqual(kinds(album(), GOOD), ["dateien"])      # es gibt ein richtiges, das Standardbild ist überholt
+
+    def test_a_single_track_needs_no_number(self):
+        files = {os.path.join(DIR, "Band - Stück 1.mp3"): {**next(iter(album(1).values())), "track": ""}}
+        self.assertEqual([f.kind for f in check.findings(DIR, files, {DIR: []}, {DIR: GOOD})], [])
+
+
 class TestMarks(unittest.TestCase):
     def setUp(self):
         self.dir = os.path.realpath(tempfile.mkdtemp())

@@ -8,7 +8,7 @@ from PySide6.QtWidgets import (QApplication, QCheckBox, QDialog, QFileDialog, QH
                                QListWidgetItem, QMessageBox, QProgressDialog, QPushButton, QVBoxLayout)
 
 from seplayer import tags as taglib
-from seplayer.check import COVER_NAME, COVER_SIDE
+from seplayer.check import COVER_NAME, COVER_SIDE, default_cover
 
 from .widgets import CoverView
 
@@ -75,7 +75,7 @@ def sources(folder, files):
         if len(seen) >= 6:
             break
     side = lambda s: min(s[2].width(), s[2].height())
-    return sorted(out, key=lambda s: (s[0].casefold() != COVER_NAME.casefold() or side(s) < COVER_SIDE, -side(s)))
+    return sorted(out, key=lambda s: (default_cover([s[0]]) is not None, s[0].casefold() != COVER_NAME.casefold() or side(s) < COVER_SIDE, -side(s)))
 
 
 def save_cover(folder, data):

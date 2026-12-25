@@ -52,6 +52,11 @@ class RoundSync(QObject):
             self.changed.emit()
             self.kick()
 
+    def moved(self, paths):
+        if self.round.moved(paths):
+            self.changed.emit()
+            self.kick()
+
     def kick(self):
         if self._job:
             self._again = True

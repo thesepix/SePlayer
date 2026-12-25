@@ -16,8 +16,8 @@ ROW_H = 26
 PAD = 10
 DOUBLE_CLICK_SLACK = 16  # so weit darf die Maus zwischen zwei Klicks verrutschen (Qt erlaubt nur 4)
 CLEARABLE = {"comment": "Kommentar", "dj": "DJ-Tags", "genre": "Genre"}  # lässt sich mit Entf löschen
-EDIT_DELAY = 600         # ms Stillhalten nach einem Klick, dann wird das Feld bearbeitet: in der schon markierten Zeile …
-EDIT_DELAY_NEW = 900     # … und in einer, die der Klick erst markiert hat (Durchklicken soll nichts öffnen)
+EDIT_DELAY = 200         # ms Stillhalten nach einem Klick, dann wird das Feld bearbeitet: in der schon markierten Zeile …
+EDIT_DELAY_NEW = 500     # … und in einer, die der Klick erst markiert hat (Durchklicken soll nichts öffnen)
 EDIT_SLACK = 8           # so weit darf die Maus dabei zittern
 SCROLL_MS = 30           # Takt des Mitscrollens, wenn man beim Markieren über den Rand zieht
 FLEX_MIN = 70
@@ -96,6 +96,11 @@ class RowDelegate(QStyledItemDelegate):
         # Hat sich das Feld durch Stillhalten geöffnet, bleibt die Leertaste Wiedergabe/Pause, bis man tippt:
         # sonst würde sie den markierten Titel durch ein Leerzeichen ersetzen.
         view = self.parent()
+        if view.edit_by_waiting and event.type() in (QEvent.MouseButtonPress, QEvent.MouseButtonDblClick) \
+                and event.button() == Qt.LeftButton and not editor.isModified() \
+                and view.second_click_on_editor(QPointF(editor.mapToParent(event.position().toPoint()))):
+            self.closeEditor.emit(editor, QStyledItemDelegate.NoHint)
+            return True
         if view.edit_by_waiting and event.type() in (QEvent.KeyPress, QEvent.ShortcutOverride) \
                 and event.key() == Qt.Key_Space and not editor.isModified():
             event.accept()
@@ -210,7 +215,15 @@ class TrackTable(QTableView):
             self.setColumnWidth(i, width)
         self._fitting = False
         self._weights = {i: float(COLUMNS[i][2]) for i in FLEX_COLS}
+        self.show_bpm()
         self._tuck()
+
+    def show_bpm(self):
+        """Neben der Dauer, wo man es beim Durchsehen sucht."""
+        hh, bpm, duration = self.horizontalHeader(), COLUMN_IDS.index("bpm"), COLUMN_IDS.index("duration")
+        self.setColumnHidden(bpm, False)
+        hh.moveSection(hh.visualIndex(bpm), hh.visualIndex(duration) + 1)
+        self.fit_columns()
 
     def set_compact(self, on):
         """Neben dem Mix-Plan: was dort am wenigsten hilft, weicht, solange der Platz nicht reicht."""
@@ -223,7 +236,7 @@ class TrackTable(QTableView):
         for i in self._tucked:
             self.setColumnHidden(i, False)
         self._tucked.clear()
-        for cid in ("comment", "nr", "path", "filename", "bitrate", "size", "format", "catalog", "label", "genre", "disc", "year", "album"):
+        for cid in ("bpm", "comment", "nr", "path", "filename", "bitrate", "size", "format", "catalog", "label", "genre", "disc", "year", "album"):
             shown = [i for i in range(len(COLUMNS)) if not self.isColumnHidden(i)]
             need = sum(ROOMY if i in FLEX_COLS else self.columnWidth(i) for i in shown)
             if not self.compact or need <= self.viewport().width():
@@ -537,6 +550,16 @@ class TrackTable(QTableView):
                 and (pos - self._click_pos).manhattanLength() <= DOUBLE_CLICK_SLACK
                 and (time.monotonic() - self._click_at) * 1000 <= QApplication.doubleClickInterval())
 
+    def second_click_on_editor(self, pos):
+        """Das Feld geht schneller auf, als ein langsamer Doppelklick dauert: Der zweite Klick trifft dann schon das Feld
+        und heißt trotzdem Abspielen."""
+        row = self.rowAt(round(pos.y()))
+        if not self._is_second_click(row, pos):
+            return False
+        self._click_row = -1
+        self.play_row.emit(row)
+        return True
+
     def mousePressEvent(self, event):
         self._cancel_edit()
         plus = self._plus_at(event.position()) if event.button() == Qt.LeftButton else -1
@@ -605,7 +628,7 @@ class TrackTable(QTableView):
             super().mouseReleaseEvent(event)
             if self._arm_edit:
                 delay, self._arm_edit = self._arm_edit, 0
-                self._edit_timer.start(max(delay, QApplication.doubleClickInterval() + 100))
+                self._edit_timer.start(delay)
             return
         row, stars = self._stars_at(event.position())
         if row != pressed:

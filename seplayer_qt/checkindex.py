@@ -32,6 +32,8 @@ class Result:
     files: dict            # {Pfad: Angaben}
     fine: list = field(default_factory=list)  # Fehler, zu denen der Nutzer „Passt so“ gesagt hat
     loose: bool = False    # Einzeltitel, kein Album
+    default: bool = False  # hier liegt das Standardbild des Nutzers statt eines Covers
+    single: bool = False   # das sieht man nur am Inhalt: Der Ordner bekommt trotzdem seinen Kopf mit Bild und Knöpfen
 
     @cached_property
     def score(self):
@@ -41,11 +43,14 @@ class Result:
         return [f for f in self.findings if f.kind not in check.HINTS]
 
 
-def _result(folder, files, others, verdict=("", ()), loose=False):
+def _result(folder, files, others, verdict=("", ()), loose=lambda above: above, above=False):
+    single = not loose(above) and loose(above or check.looks_loose(folder, files))
+    loose = bool(files) and (single or loose(above))
     covers = {d: check.read_cover_file(d) for d in {folder, *(os.path.dirname(p) for p in files)}}
-    found = check.findings(folder, files, others, covers, verdict[0], loose)
+    found = check.findings(folder, files, others, covers, verdict[0], loose, single)
+    default = not any(covers.values()) and not any(f["cover"] for f in files.values()) and any(map(check.default_cover, others.values()))
     return Result(folder, [f for f in found if f.kind not in verdict[1]], check.sign(files), len(files), files,
-                  [f for f in found if f.kind in verdict[1]], loose)
+                  [f for f in found if f.kind in verdict[1]], loose, default, single)
 
 
 def _albums_below(folder):
@@ -75,7 +80,7 @@ def check_album(folder, known, verdict=("", ()), loose=lambda _folder, above: ab
             if not old or old[0] != audio[path]:
                 old = known[path] = (audio[path], check.read(path))
             files[path] = old[1]
-    return _result(folder, files, others, verdict, bool(files) and loose(folder, _albums_below(folder)))
+    return _result(folder, files, others, verdict, lambda above: loose(folder, above), _albums_below(folder))
 
 
 def _connect():
@@ -193,7 +198,7 @@ class _Scan(QRunnable):
                 files = {p: self.known[p][1] for d in sorted(parts, key=str.casefold)
                          for p in sorted(folders[d][0], key=str.casefold)}
                 out[folder] = _result(folder, files, {d: folders[d][1] for d in {folder, *parts} if d in folders},
-                                      self.verdict(folder), self.loose(folder, folder in above))
+                                      self.verdict(folder), lambda above, folder=folder: self.loose(folder, above), folder in above)
             return out
         finally:
             if db:

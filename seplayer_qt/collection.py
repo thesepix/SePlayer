@@ -180,14 +180,15 @@ class Job(QRunnable):
 
     def run(self):
         try:
-            result = self.work(lambda: self.cancelled)
+            answer, result = self.signals.done, (self.work(lambda: self.cancelled),)
         except Exception:
             errorlog.write(traceback.format_exc())
-            if not self.cancelled:
-                self.signals.failed.emit()
-            return
+            answer, result = self.signals.failed, ()
         if not self.cancelled:
-            self.signals.done.emit(result)
+            try:
+                answer.emit(*result)
+            except RuntimeError:
+                pass  # Programm inzwischen beendet
 
 
 class Collection(QObject):

@@ -18,7 +18,7 @@ import time
 
 from mutagen import File as MutagenFile
 from mutagen import MutagenError
-from mutagen.id3 import (APIC, COMM, ID3, POPM, TALB, TCOM, TCON, TDRC, TIT2,
+from mutagen.id3 import (APIC, COMM, ID3, POPM, TALB, TBPM, TCOM, TCON, TDRC, TIT2,
                          TPE1, TPE2, TPOS, TPUB, TRCK, TXXX, UFID, ID3NoHeaderError)
 
 AUDIO_EXTENSIONS = {
@@ -50,7 +50,7 @@ TEXT_FIELDS = {
     "comment": (["COMM"], "comment"),
 }
 
-# Weitere Angaben: Feld -> (ID3, Vorbis). Namen wie bei Picard und Traktor; geschrieben werden nur die aus ONLINE_FIELDS.
+# Weitere Angaben: Feld -> (ID3, Vorbis). Namen wie bei Picard und Traktor; geschrieben werden das Tempo und die aus ONLINE_FIELDS.
 EXTRA_FIELDS = {
     "bpm": ("TBPM", ("BPM",)),
     "key": ("TKEY", ("INITIALKEY", "KEY")),
@@ -367,7 +367,7 @@ def _read_extra(tags, field):
 
 
 def _write_extra(tags, fields):
-    for field in ONLINE_FIELDS:
+    for field in ("bpm", *ONLINE_FIELDS):
         if field not in fields:
             continue
         spec, names = EXTRA_FIELDS[field]
@@ -378,7 +378,8 @@ def _write_extra(tags, fields):
             kind, _colon, desc = spec.partition(":")
             if value:
                 tags.add(TXXX(encoding=3, desc=desc, text=[value]) if kind == "TXXX" else
-                         UFID(owner=desc, data=value.encode("ascii")) if kind == "UFID" else TPUB(encoding=3, text=[value]))
+                         UFID(owner=desc, data=value.encode("ascii")) if kind == "UFID" else
+                         {"TBPM": TBPM, "TPUB": TPUB}[kind](encoding=3, text=[value]))
         else:
             for name in names:
                 if name in tags:

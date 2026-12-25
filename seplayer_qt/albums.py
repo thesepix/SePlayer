@@ -7,6 +7,7 @@ from PySide6.QtCore import QObject, QRect, QRectF, QRunnable, QSize, Qt, QThread
 from PySide6.QtGui import QColor, QFont, QImage, QPainter, QPainterPath
 from PySide6.QtWidgets import QAbstractItemView, QListWidget, QListWidgetItem, QStyledItemDelegate
 
+from seplayer import check
 from seplayer import tags as taglib
 
 from . import theme
@@ -64,6 +65,10 @@ class _Covers(QRunnable):
                 if data and image.loadFromData(data):
                     image = image.scaled(self.size, self.size, Qt.KeepAspectRatio, Qt.SmoothTransformation)
                     break
+            if image.isNull():
+                data = check.folder_picture(path)
+                if data and image.loadFromData(data):
+                    image = image.scaled(self.size, self.size, Qt.KeepAspectRatio, Qt.SmoothTransformation)
             self.signals.loaded.emit(path, image)
 
 

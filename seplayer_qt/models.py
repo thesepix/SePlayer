@@ -30,7 +30,7 @@ COLUMNS = [
     ("filename", "Datei", 220),
     ("path", "Pfad", 320),
     ("dj", "DJ", 155),
-    ("bpm", "Tempo", 64),
+    ("bpm", "BPM", 64),
     ("key", "Tonart", 64),
     ("label", "Label", 130),
     ("catalog", "Katalognummer", 120),
@@ -40,11 +40,11 @@ RATING_COL = COLUMN_IDS.index("rating")
 OLD_STARS = Qt.UserRole + 40  # Sterne vor der Runde „Neu bewerten“
 TITLE_COL = COLUMN_IDS.index("title")
 DJ_COL, GENRE_COL = COLUMN_IDS.index("dj"), COLUMN_IDS.index("genre")
-DEFAULT_VISIBLE = ("nr", "title", "artist", "album", "rating", "duration", "comment", "dj")
+DEFAULT_VISIBLE = ("nr", "title", "artist", "album", "rating", "duration", "bpm", "comment", "dj")
 RIGHT_ALIGNED = {"bpm", "nr", "duration", "year", "disc", "bitrate", "size"}
 # direkt in der Liste änderbar: Spalte -> Tag-Feld
 EDITABLE = {"nr": "track", "disc": "disc", "title": "title", "artist": "artist",
-            "album": "album", "genre": "genre", "year": "year", "comment": "comment"}
+            "album": "album", "genre": "genre", "year": "year", "comment": "comment", "bpm": "bpm"}
 
 
 def format_time(seconds):
@@ -67,17 +67,33 @@ def key_name(text):
     return _DUR[int(m[1]) - 1] + "-Dur" if m[2].lower() == "d" else _MOLL[int(m[1]) - 1] + "-Moll"
 
 
-def _bpm(track):
+def bpm_of(track):
     try:
         return float(str(track.get("bpm") or 0).replace(",", "."))
     except ValueError:
         return 0.0
 
 
+def bpm_text(value):
+    """Wie es in der Liste steht: „174“ oder „86,5“."""
+    return f"{round(value, 1):g}".replace(".", ",") if value > 0 else ""
+
+
+def parse_bpm(text):
+    """Eingetipptes Tempo so, wie es in die Datei kommt („86,52“ -> „86.52“); leer löscht es, None: keine brauchbare Zahl."""
+    text = str(text or "").strip().replace(",", ".")
+    if not text:
+        return ""
+    try:
+        value = round(float(text), 2)
+    except ValueError:
+        return None
+    return f"{value:g}" if 20 <= value <= 500 else None
+
+
 def _display(track, col):
     if col == "bpm":
-        value = round(_bpm(track), 1)
-        return f"{value:g}".replace(".", ",") if value > 0 else ""
+        return bpm_text(bpm_of(track))
     if col == "duration":
         return format_time(track.get("duration"))
     if col == "format":
@@ -97,7 +113,7 @@ def _display(track, col):
 
 def _sort_key(track, col):
     if col == "bpm":
-        return _bpm(track)
+        return bpm_of(track)
     if col == "key":
         m = _OPEN_KEY.match(str(track.get("key") or ""))
         return f"{int(m[1]):02d}{m[2].lower()}" if m else f"99{track.get('key') or ''}".casefold()
@@ -162,6 +178,8 @@ class TrackModel(QAbstractTableModel):
         if role == Qt.DisplayRole:
             return _display(track, col)
         if role == Qt.EditRole:
+            if col == "bpm":
+                return bpm_text(bpm_of(track))
             return self.shown_rating(track) if col == "rating" else str(track.get(EDITABLE.get(col, col)) or "")
         if role == OLD_STARS and col == "rating":
             entry = self.round_of(track["path"])
@@ -194,6 +212,10 @@ class TrackModel(QAbstractTableModel):
         if col == "rating":
             return self.write_rating(track, max(0, min(5, int(value))))
         value = str(value).strip()
+        if col == "bpm":
+            value = None if value == bpm_text(bpm_of(track)) else parse_bpm(value)
+            if value is None:
+                return False
         if col not in EDITABLE or value == str(track.get(EDITABLE[col]) or ""):
             return False
         return self.write_fields(track, {EDITABLE[col]: value})

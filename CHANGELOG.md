@@ -6,6 +6,16 @@ Tags nie löschen/re-pushen). Nie unfertiges auf `main` — WIP auf Branch `wip/
 
 ## Unveröffentlicht (Branch `wip/umbau`)
 - Die alte tkinter-Oberfläche samt pygame, Pillow und pystray ist entfernt; letzter Stand mit ihr: v1.4.0.
+- Umbenannte Titel und Ordner behalten Playlists, Herzen, Runde und Verlauf (`seplayer/follow.py`); nach dem Einlesen auf dem
+  Server werden Playlists und Herzen repariert.
+- ListenBrainz: Die Übertragung konnte beim Start abstürzen und lief dann bis zum nächsten Start nicht mehr. Behoben, Wartendes
+  geht nach.
+- Spalte BPM, änderbar; „BPM halbieren“ und „BPM verdoppeln“ im Kontextmenü. Klicken zum Bearbeiten reagiert schneller.
+- Prüfen → „Überflüssige Einträge“: Kontrollliste für doppelte Albumkünstler und uralte Traktor-Felder, mit Rückweg (`tidy.py`).
+- Ordner mit lauter Einzeltiteln werden am Inhalt erkannt: Nummern, Dateinamen und Cover sind dort keine Fehler. Ohne
+  Titelnummer lässt „Auto-Organize“ die Nummer weg, statt durchzuzählen.
+- `Cover_Default.jpg` im Musikordner ist das Standardbild: überall gezeigt, wo es liegt, auf Klick in Ordner ohne Bild gelegt.
+- „Online nachschlagen“ für einzelne Titel (`songs.py`) und „Groß- und Kleinschreibung“ (`spelling.py`), beide mit Häkchen.
 
 ## v1.4.0 — Neue Oberfläche mit Qt, Anbindung an den Musikserver gonic
 - **Die veröffentlichte Version ist jetzt die Qt-Oberfläche** (`se_player_qt.py`, `se_player_qt.spec`); der Release-Bau
