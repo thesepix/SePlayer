@@ -11,7 +11,7 @@ jobs:
   test:
     name: ${{ matrix.os }}
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 40
+    timeout-minutes: 100  # Mac: 15 Runden zu je rund 4 Minuten
     env:
       SEPLAYER_REQUIRE_QT: "1"
     strategy:
@@ -43,7 +43,7 @@ jobs:
             python -m unittest tests.test_qt > lauf.txt 2>&1 &
             pid=$!
             # hängt der Lauf, unter macOS die vollständigen Aufrufstapel aller Threads festhalten
-            for t in $(seq 1 120); do sleep 1; kill -0 $pid 2>/dev/null || break; done
+            for t in $(seq 1 400); do sleep 1; kill -0 $pid 2>/dev/null || break; done
             if kill -0 $pid 2>/dev/null && [ "$RUNNER_OS" = macOS ]; then
               sudo sample $pid 1 -file stapel.txt || true
               head -c 60000 stapel.txt

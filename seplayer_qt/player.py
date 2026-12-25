@@ -5,8 +5,8 @@ Ordner (wie bisher), Loop aus/alle/einer, Track-Ende -> nächster Titel.
 """
 import contextlib
 import os
-import time
 import threading
+import time
 
 from PySide6.QtCore import QCoreApplication, QEventLoop, QObject, QTimer, QUrl, Signal
 from PySide6.QtMultimedia import QAudioOutput, QMediaDevices, QMediaPlayer
