@@ -4,14 +4,17 @@ import os
 import re
 import sqlite3
 import time
+import traceback
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 
 from PySide6.QtCore import QObject, QRunnable, QThreadPool, Signal
 
-from seplayer import djtags
+from seplayer import djtags, errorlog
 from seplayer import state as statelib
 from seplayer import tags as taglib
+
+from .jobs import send
 
 DB_FILE = "dj_index.sqlite"
 STALE_AFTER = 600
@@ -57,9 +60,13 @@ class _Scan(QRunnable):
         self.signals = _Signals()
 
     def run(self):
-        entries = self._read()
+        try:
+            entries = self._read()
+        except Exception:  # sonst wartete die DJ-Seite für immer
+            errorlog.write(traceback.format_exc())
+            entries = {}
         if not self.cancelled:
-            self.signals.done.emit(entries)
+            send(self.signals, "done", entries)
 
     def _read(self):
         try:
@@ -94,7 +101,7 @@ class _Scan(QRunnable):
                     known.update((r[0], r[1:]) for r in rows)
                     if db:
                         self._store(db, "INSERT OR REPLACE INTO files VALUES (?,?,?,?,?)", rows)
-                    self.signals.progress.emit(min(at + CHUNK, len(todo)), len(todo))
+                    send(self.signals, "progress", min(at + CHUNK, len(todo)), len(todo))
             return known
         finally:
             if db:

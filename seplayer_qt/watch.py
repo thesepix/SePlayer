@@ -10,6 +10,7 @@ from PySide6.QtCore import QObject, QRunnable, QThreadPool, QTimer, Signal
 
 from seplayer import tags as taglib
 
+from .jobs import send
 from .library import list_subfolders
 from .models import scan_folder
 
@@ -56,7 +57,7 @@ class _Look(QRunnable):
                 self._files()
         finally:
             self.took = time.monotonic() - start
-            self.signals.done.emit(self)
+            send(self.signals, "done", self)
 
     def _tree(self):
         now = {}

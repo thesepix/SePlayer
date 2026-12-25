@@ -13,7 +13,7 @@ from datetime import date, timedelta
 
 from . import state as statelib
 from .discogs import _NUMBER, Discogs
-from .missing import AGENT, Offline
+from .missing import AGENT, NET, Offline
 
 DB_FILE = "artist_info.sqlite"
 KEEP_DAYS = 60            # danach wird ein Künstler wieder nachgesehen
@@ -113,7 +113,7 @@ def load(url):
         if exc.code in (403, 404, 410):
             return None
         raise Offline("Cover sind gerade nicht zu bekommen") from exc
-    except OSError as exc:
+    except NET as exc:
         raise Offline("Cover sind gerade nicht zu bekommen") from exc
     return data if len(data) <= MOST else None
 

@@ -1,6 +1,5 @@
 """Was wann gehört wurde: eigener Verlauf dieses Rechners, dazu auf Wunsch der von ListenBrainz (alle Geräte). Daraus
 kommen die Statistik und „lange nicht gehört“. Ohne Oberfläche."""
-import http.client
 import json
 import os
 import re
@@ -15,7 +14,7 @@ from datetime import date
 
 from . import state as statelib
 from .check import norm
-from .missing import AGENT, Busy, Offline
+from .missing import AGENT, NET, Busy, Offline
 
 API = "https://api.listenbrainz.org/1/user/"
 RECENT = "https://listenbrainz.org/recent/"
@@ -168,7 +167,7 @@ def delay(tries=3, pause=2.0):
             request = urllib.request.Request(RECENT, data=b"", headers={"User-Agent": AGENT})
             with urllib.request.urlopen(request, timeout=15) as answer:
                 found = [int(x) for x in re.findall(rb'"listened_at":\s*(\d{9,11})\b', answer.read())]
-        except (OSError, http.client.HTTPException):
+        except NET:
             continue
         newest = max([newest, *(at for at in found if at <= time.time())])
         if time.time() - newest < FRESH:
@@ -214,7 +213,7 @@ class ListenBrainz:
                     raise Unknown(f"Bei ListenBrainz gibt es niemanden mit dem Namen „{self.user}“") from exc
                 if wait is None or self.stopped():
                     raise Busy("ListenBrainz ist gerade überlastet") from exc
-            except (OSError, ValueError) as exc:
+            except (*NET, ValueError) as exc:
                 raise Offline("ListenBrainz ist nicht erreichbar") from exc
             time.sleep(wait)
 

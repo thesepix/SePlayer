@@ -16,6 +16,8 @@ from seplayer import errorlog
 from seplayer import tags as taglib
 from seplayer.gonic import Album
 
+from .jobs import send
+
 FIND_MAX = 30000        # höchstens so viele Ordner sammeln
 DEPTH = 5               # … und so tief unter dem Musikordner
 STALE_AFTER = 600       # Sekunden, danach wird beim nächsten Anlass neu gelesen
@@ -186,15 +188,12 @@ class Job(QRunnable):
 
     def run(self):
         try:
-            answer, result = self.signals.done, (self.work(lambda: self.cancelled),)
+            answer = "done", self.work(lambda: self.cancelled)
         except Exception:
             errorlog.write(traceback.format_exc())
-            answer, result = self.signals.failed, ()
+            answer = ("failed",)
         if not self.cancelled:
-            try:
-                answer.emit(*result)
-            except RuntimeError:
-                pass  # Programm inzwischen beendet
+            send(self.signals, *answer)
 
 
 class Collection(QObject):

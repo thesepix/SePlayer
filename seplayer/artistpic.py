@@ -11,7 +11,7 @@ from datetime import date, timedelta
 from . import state as statelib
 from .check import norm
 from .discogs import _NUMBER, CANDIDATES, Discogs
-from .missing import AGENT, AGAIN_AFTER, Busy, Offline, Owned
+from .missing import AGENT, AGAIN_AFTER, NET, Busy, Offline, Owned
 from .online import spellings
 
 FOLDER = "artist_pics"
@@ -97,7 +97,7 @@ def load(url):
     try:
         with urllib.request.urlopen(urllib.request.Request(url, headers={"User-Agent": AGENT}), timeout=30) as answer:
             data = answer.read(MOST + 1)
-    except OSError as exc:
+    except NET as exc:
         raise Offline("Discogs ist nicht erreichbar") from exc
     if len(data) > MOST:
         raise Busy("Das Bild ist zu groß")

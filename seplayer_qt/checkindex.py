@@ -15,6 +15,7 @@ from seplayer import check, errorlog
 from seplayer import state as statelib
 
 from .collection import album_folder, is_cd
+from .jobs import send
 from .library import subfolders
 
 DB_FILE = "check_index.sqlite"
@@ -111,7 +112,7 @@ class _Album(QRunnable):
         except Exception:  # sonst wartete die Prüfung für immer auf dieses Album
             errorlog.write(traceback.format_exc())
             result = Result(self.folder, [], "", 0, {})
-        self.signals.done.emit(result)
+        send(self.signals, "done", result)
 
 
 class _Scan(QRunnable):
@@ -131,7 +132,7 @@ class _Scan(QRunnable):
             errorlog.write(traceback.format_exc())
             results = {}
         if results is not None and not self.cancelled:
-            self.signals.done.emit(results)
+            send(self.signals, "done", results)
 
     def _folders(self):
         todo, out = [self.root], {}
@@ -180,7 +181,7 @@ class _Scan(QRunnable):
                     read = list(zip(part, pool.map(check.read, part)))
                     self.known.update((p, (stats[p], facts)) for p, facts in read)
                     self._save(db, part)
-                    self.signals.progress.emit(min(at + CHUNK, len(todo)), len(todo))
+                    send(self.signals, "progress", min(at + CHUNK, len(todo)), len(todo))
             albums = {}
             for d, (audio, _others) in folders.items():
                 if audio:

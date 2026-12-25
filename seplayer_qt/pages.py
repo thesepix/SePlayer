@@ -624,6 +624,14 @@ class SavedPage(QWidget):
         self.views[self.tab].take_focus()
 
 
+class _Titles(QListWidget):
+    def keyPressEvent(self, event):
+        if event.key() in (Qt.Key_Return, Qt.Key_Enter) and self.currentItem():   # selbst behandelt: macOS will sonst umbenennen
+            self.itemActivated.emit(self.currentItem())
+        else:
+            super().keyPressEvent(event)
+
+
 class SearchPage(QScrollArea):
     """Treffer beim Tippen, getrennt nach Künstlern, Alben und Titeln."""
 
@@ -648,7 +656,7 @@ class SearchPage(QScrollArea):
         self.titles_head = QLabel("Titel")
         self.titles_head.setObjectName("homehead")
         self.titles_head.setContentsMargins(18, 0, 0, 0)
-        self.titles = QListWidget()
+        self.titles = _Titles()
         self.titles.setObjectName("titles")
         self.titles.setAccessibleName("Gefundene Titel")
         self.titles.setVerticalScrollBarPolicy(Qt.ScrollBarAlwaysOff)

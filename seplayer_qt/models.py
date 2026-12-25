@@ -12,6 +12,8 @@ from seplayer import djtags
 from seplayer import tags as taglib
 from seplayer.util import format_size
 
+from .jobs import send
+
 # (id, Überschrift, Standardbreite)
 COLUMNS = [
     ("nr", "Nr.", 48),
@@ -513,7 +515,7 @@ class FolderLoader(QRunnable):
                 if self.cancelled:
                     return
                 tracks.append(taglib.read_metadata(f))
-            self.signals.batch.emit(self, tracks, len(files))
+            send(self.signals, "batch", self, tracks, len(files))
         else:
             with ThreadPoolExecutor(self.THREADS) as pool:
                 start, size = 0, self.FIRST
@@ -521,10 +523,10 @@ class FolderLoader(QRunnable):
                     tracks = list(pool.map(self._read, files[start:start + size]))
                     if self.cancelled:
                         return
-                    self.signals.batch.emit(self, tracks, len(files))
+                    send(self.signals, "batch", self, tracks, len(files))
                     start, size = start + size, self.NEXT
         if not self.cancelled:
-            self.signals.finished.emit(self)
+            send(self.signals, "finished", self)
 
     def _read(self, path):
         return None if self.cancelled else taglib.read_metadata(path)

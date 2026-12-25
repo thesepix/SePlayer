@@ -1,4 +1,5 @@
 """Fehlende Alben: Künstler der Sammlung, Titelvergleich, MusicBrainz (nachgebaut)."""
+import http.client
 import os
 import shutil
 import sys
@@ -10,7 +11,7 @@ from unittest import mock
 sys.path.insert(0, os.path.dirname(__file__))
 from fake_musicbrainz import FakeMusicBrainz  # noqa: E402
 
-from seplayer import missing  # noqa: E402
+from seplayer import artistinfo, artistpic, missing, plays  # noqa: E402
 from seplayer.missing import Artist, Found, MusicBrainz, Owned, Release, Store  # noqa: E402
 
 
@@ -21,6 +22,20 @@ def song(artist, album, rating=0):
 def albums(*items):
     """(Ordner, Künstler, Album, Sterne) mit je drei Titeln"""
     return {os.path.join("M", *folder.split("/")): {f"{folder}/{n}": song(a, t, s) for n in range(3)} for folder, a, t, s in items}
+
+
+class TestBrokenAnswer(unittest.TestCase):
+    def test_torn_connection_counts_as_offline(self):
+        """Riss die Verbindung mitten in der Antwort, brach früher die ganze Suche bis zum nächsten Start ab."""
+        torn = mock.patch("urllib.request.urlopen", side_effect=http.client.IncompleteRead(b"x"))
+        with torn, self.assertRaises(missing.Offline):
+            missing.MusicBrainz(sleep=lambda s: None).releases("1")
+        with torn, self.assertRaises(missing.Offline):
+            artistinfo.load("https://coverartarchive.org/x")
+        with torn, self.assertRaises(missing.Offline):
+            artistpic.load("https://i.discogs.com/x")
+        with torn, self.assertRaises(missing.Offline):
+            plays.ListenBrainz("jemand").check()
 
 
 class TestCollection(unittest.TestCase):

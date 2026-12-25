@@ -12,6 +12,7 @@ from seplayer import tags as taglib
 
 from . import theme
 from .collection import ArtistTile, LostTile
+from .jobs import send
 from .library import same_path, subfolders
 from .models import scan_folder
 
@@ -72,7 +73,7 @@ class _Covers(QRunnable):
                 data = check.folder_picture(path)
                 if data and image.loadFromData(data):
                     image = image.scaled(self.size, self.size, Qt.KeepAspectRatio, Qt.SmoothTransformation)
-            self.signals.loaded.emit(path, image)
+            send(self.signals, "loaded", path, image)
 
 
 def button_rect(rect):

@@ -1,5 +1,6 @@
 """Was fehlt in der Sammlung? Offizielle Alben und EPs der eigenen Künstler laut MusicBrainz und (discogs.py) Discogs, abzüglich dessen, was da ist
 oder was der Nutzer absichtlich nicht hat. Ohne Oberfläche; hinaus gehen nur Künstlernamen."""
+import http.client
 import json
 import os
 import re
@@ -233,6 +234,8 @@ def sure_of(artist, releases):
 
 # ---------- Abfragen ----------
 
+NET = (OSError, http.client.HTTPException)   # das zweite: Die Verbindung riss mitten in der Antwort ab
+
 class Service:
     """Geduldige Abfrage einer Datenbank."""
     NAME, headers, waits = "", {}, None   # waits: eigene Pausen statt WAITS, wenn jemand vor dem Fenster wartet
@@ -256,7 +259,7 @@ class Service:
                     error = Busy(f"{self.NAME} antwortet mit Fehler {exc.code}")
                     error.code = exc.code
                     raise error from exc
-            except (OSError, ValueError) as exc:
+            except (*NET, ValueError) as exc:
                 raise Offline(f"{self.NAME} ist nicht erreichbar") from exc
             finally:
                 self._last = time.monotonic()

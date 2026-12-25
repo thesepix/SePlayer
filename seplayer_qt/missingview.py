@@ -219,7 +219,7 @@ class Finder(QObject):
                 self._editions = editions
                 by_artist, facts, jobs, sure = {}, {}, deque(), {}
                 if same:
-                    by_artist, facts, sure = worked[4][0], dict(worked[4][1]), {i: list(v) for i, v in worked[4][2].items()}
+                    by_artist, facts, sure = worked[4][0], dict(worked[4][1]), {i: list(v) for i, v in dict(worked[4][2]).items()}
                     jobs.extend(i for i in sure if i not in editions)
                 for folder, files in albums.items() if not same else ():
                     which = None if self.loose(folder) else compare.album_of(folder, files)

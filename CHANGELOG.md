@@ -21,6 +21,8 @@ Tags nie löschen/re-pushen). Nie unfertiges auf `main` — WIP auf Branch `wip/
 - Kopf über einzelnen Titeln: Der Künstlername steht nur noch einmal da, groß und als Link zur Künstlerseite.
 - Deutlich schneller nach dem Start: „Was fehlt“ ist bei großen Sammlungen nach Sekunden statt über einer Minute ausgerechnet und
   bremst die Oberfläche nicht mehr. Auf der Künstlerseite entfällt „Was fehlt mir?“, wenn die Suche eingeschaltet ist.
+- Reißt die Verbindung mitten in einer Antwort ab, laufen die Suche nach fehlenden Alben, Cover und Verlauf später weiter, statt bis
+  zum nächsten Start stehenzubleiben. Keine Fehlermeldungen mehr im Protokoll beim Beenden.
 - „Online nachschlagen“: gefundene Titel stehen oben, der Rest zugeklappt darunter. Platten, auf denen nur das Original eines anderen
   ist und nicht der eigene Remix, stehen getrennt; vor dem Übernehmen steht da, was in die Datei käme. Ohne Antwort: noch einmal fragen.
 - Statistik: sagt, wie weit ListenBrainz gerade hinterherhinkt und wie viele Lieder von hier dort noch fehlen.

@@ -16,6 +16,7 @@ from seplayer import check, discogs, djtags, fileops, genres, gonic, missing, tr
 from seplayer import tags as taglib
 from seplayer.util import format_size, stars_text
 
+from .jobs import send
 from .models import format_time
 from . import theme
 from .widgets import CoverView
@@ -333,7 +334,7 @@ class _Job(QRunnable):
         self.signals = _Signals()
 
     def run(self):
-        self.signals.done.emit(self._work(self))
+        send(self.signals, "done", self._work(self))
 
 
 # ---------- Konvertieren ----------
@@ -343,7 +344,7 @@ def convert_tracks(tracks, fmt, ffmpeg, job):
     for i, track in enumerate(tracks, 1):
         if job.cancelled:
             break
-        job.signals.step.emit((i, track["filename"]))
+        send(job.signals, "step", (i, track["filename"]))
         dst = fileops.convert_target(track, fmt)
         if os.path.exists(dst):
             skipped.append(os.path.basename(dst))
