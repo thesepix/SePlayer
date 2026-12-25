@@ -78,6 +78,10 @@ class Artist:
     good: int = 0
     albums: set = field(default_factory=set)  # Namen aus Tags und Ordnern
     songs: set = field(default_factory=set)   # seine Titel, mit `_song` vereinfacht
+    folders: set = field(default_factory=set)
+    genres: Counter = field(default_factory=Counter)
+    tracks: int = 0
+    stars: list = field(default_factory=list)
 
 
 @dataclass
@@ -110,6 +114,11 @@ def artists(albums):
             a.good += (facts["rating"] or 0) >= GOOD
             a.albums.add(facts["album"].strip())
             a.songs.add(_song(facts.get("title")))
+            a.folders.add(folder)
+            a.tracks += 1
+            a.genres.update(g.strip() for g in re.split(r"[,;/]", str(facts.get("genre") or "")) if g.strip())
+            if facts["rating"]:
+                a.stars.append(facts["rating"])
             a.albums.add(os.path.basename(folder))
             shared.setdefault(facts["artist"], set()).update((facts["album"].strip(), os.path.basename(folder)))
         if home in out:  # sein eigener Ordner: auch wenn in den Tags „A & B“ steht

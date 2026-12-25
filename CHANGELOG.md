@@ -16,6 +16,10 @@ Tags nie löschen/re-pushen). Nie unfertiges auf `main` — WIP auf Branch `wip/
   Titelnummer lässt „Auto-Organize“ die Nummer weg, statt durchzuzählen.
 - DJ-Seite: Traktors eigene Listen zeigen und bearbeiten (hinzufügen, entfernen, umordnen, neu anlegen). Geschrieben wird erst,
   wenn Traktor zu ist, mit Sicherung; Änderungen auf beiden Seiten werden zusammengeführt (`traktorlists.py`, `traktorpane.py`).
+- Künstlerseite neu: Bild, Genres, Kurztext und Links von Discogs, Cover auch zu fehlenden Platten, dazu Alben anderer, auf denen er
+  dabei ist. Für die 300 liebsten Künstler holt SePlayer das langsam im Hintergrund und merkt es sich (`artistinfo.py`).
+- „Fehlende Alben“ sagt, wo gerade gesucht wird; eine geöffnete Künstlerseite kommt sofort dran, Discogs vor MusicBrainz.
+- Der Künstler über einem Ordner mit einzelnen Titeln („Läuft gerade“) führt zu seiner Seite.
 - Künstlerseite: zeigt unter den Alben, was von ihm fehlt, auch Singles, deren Titel nicht schon da sind. Der
   Künstlername über der Titelliste führt dorthin. „Fehlende Alben“ hat dafür
   den Schalter „Auch Singles“. Künstler, von denen nur Einzeltitel da sind, werden an ihren Singles erkannt.

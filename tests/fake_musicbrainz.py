@@ -23,6 +23,8 @@ class FakeMusicBrainz:
         self.styled = []     # Treffer der Albumsuche: {"title": "Künstler - Album", "style": [...]}
         self.pressings = {}   # {Gruppe: [Ausgaben wie in der Antwort]}
         self.discogs_calls = []
+        self.archive, self.fronts = [], {}   # gefragte Kennungen, {Kennung: Bild}
+        self.about, self.found = {}, []      # {Künstler: weitere Angaben}, Treffer der Suche nach seinen Platten
 
     def start(self, case):
         for patcher in (mock.patch.object(missing.urllib.request, "urlopen", self._open),
@@ -34,6 +36,11 @@ class FakeMusicBrainz:
     def _open(self, request, timeout=None):
         url = urlsplit(request.full_url)
         params = {k: v[0] for k, v in parse_qs(url.query).items()}
+        if url.netloc == "coverartarchive.org":
+            self.archive.append(url.path.split("/")[2])
+            if self.archive[-1] not in self.fronts:
+                raise urllib.error.HTTPError(request.full_url, 404, "", {}, None)
+            return io.BytesIO(self.fronts[self.archive[-1]])
         if url.netloc == "i.discogs.com":
             return io.BytesIO(self.images[request.full_url])
         if url.netloc == "api.discogs.com":
@@ -73,6 +80,8 @@ class FakeMusicBrainz:
             raise fail(401)
         if path == "/oauth/identity":
             data = {"id": 1, "username": "hoerer"}
+        elif path == "/database/search" and "type" not in params:
+            data = {"pagination": {"pages": 1}, "results": self.found}
         elif path == "/database/search" and "track" in params:
             data = {"results": [{"id": i} for i, d in self.details.items()
                                 if params["track"] in [t["title"] for t in d.get("tracklist", ())]]}
@@ -84,7 +93,7 @@ class FakeMusicBrainz:
             data = {"results": [{"id": i, "title": n, "type": "artist"} for i, n, _r in self.discogs]}
         elif re.fullmatch(r"/artists/\d+", path):
             urls = self.photos.get(int(path.split("/")[2]), [])
-            data = {"images": [{"type": "secondary" if n else "primary", "uri": u} for n, u in enumerate(urls)][::-1]}
+            data = {**self.about.get(int(path.split("/")[2]), {}), "images": [{"type": "secondary" if n else "primary", "uri": u} for n, u in enumerate(urls)][::-1]}
         elif path.startswith("/artists/"):
             rows = next(r for i, _n, r in self.discogs if str(i) == path.split("/")[2])
             page, size = int(params["page"]), int(params["per_page"])

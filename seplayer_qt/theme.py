@@ -155,7 +155,8 @@ QPushButton#tab {{ background: transparent; border: 0; border-radius: 12px; padd
     color: {c['dim']}; }}
 QPushButton#tab:hover {{ background: {c['hover']}; color: {c['fg']}; }}
 QPushButton#tab:checked {{ background: {c['sel_idle']}; color: {c['fg']}; }}
-#lostpanel {{ border-top: 1px solid {c['line']}; }}
+QLabel#genres {{ font-size: 14px; font-weight: 600; }}
+QLabel#bio {{ color: {c['fg']}; }}
 #traktorpane {{ background: {c['side']}; border-right: 1px solid {c['line']}; }}
 #traktorlists {{ background: {c['side']}; border: 0; }}
 #traktorlists::item {{ padding: 3px 4px; }}

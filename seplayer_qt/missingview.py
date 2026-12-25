@@ -31,11 +31,13 @@ class Entry:
     have: list
     lost: list
     twin: dict      # ID bei MusicBrainz -> ID derselben bei Discogs
+    discogs: str = ""   # seine Nummer dort
 
 
 def _entry(artist, found, more=None):
     releases, twin = discogs.merge(found.releases if found else (), more.releases if more else ())
-    return Entry(artist, bool((found and found.id) or (more and more.id)), *missing.split(artist, releases), twin)
+    return Entry(artist, bool((found and found.id) or (more and more.id)), *missing.split(artist, releases), twin,
+                 more.id if more else "")
 
 
 def _release(album, entry):
@@ -64,6 +66,7 @@ class Finder(QObject):
         self.online = False                       # darf nachgesehen werden?
         self.facts, self.compared = {}, (0, 0)    # {Ordner: compare.Fact}, (verglichene Alben, zuzuordnende)
         self._editions = {}
+        self.now = None                           # (Quelle, Künstler), der gerade nachgesehen wird
         self._artists, self._run, self._first = {}, None, deque()
         self._full, self._asked = set(), set()    # {(Quelle, Künstler)} mit Singles, schon außer der Reihe gefragt
         self._wake = threading.Event()
@@ -116,6 +119,23 @@ class Finder(QObject):
         if self.online and key in self._artists and key not in self._asked and any((s, key) not in self._full for s in sources):
             self._asked.add(key)
             self.ask(key)
+
+    def asking(self, key):
+        """Quellen, bei denen für die offene Künstlerseite noch gesucht wird, als Text."""
+        if not self._run or key not in self._asked:
+            return ""
+        return " und ".join(s for s in ((DISCOGS, MB) if self.token else (MB,)) if (s, key) not in self._full)
+
+    def artist(self, key):
+        return self._artists.get(key)
+
+    def favourites(self, loved=()):
+        """[(Entry, was fehlt)] zum Vorsorgen: erst die mit Herz, dann die mit den meisten guten Titeln."""
+        out = []
+        for key, e in self.entries.items():
+            if e.sure and self.choices.get("artist:" + key) != missing.NO:
+                out.append((key not in loved, -e.artist.good, key))
+        return [(key, *self.lost_of(key)[:2]) for _l, _g, key in sorted(out)]
 
     def look(self, folder, files):
         """Ein Album wurde gerade frisch gelesen: stimmt es jetzt?"""
@@ -217,10 +237,15 @@ class Finder(QObject):
                     assign(key)
                 told()
                 mine = missing.favourites(everyone)
-                wait = lambda s: wake.wait(s)
-                services = {MB: missing.MusicBrainz(stopped, wait)} if online else {}
+                halted = lambda: stopped() or bool(first)   # eine Künstlerseite ging auf: die wartet nicht auf andere
+
+                def wait(seconds):
+                    end = time.monotonic() + seconds
+                    while (left := end - time.monotonic()) > 0 and not halted():
+                        wake.wait(min(left, 0.5))
+                services = {MB: missing.MusicBrainz(halted, wait)} if online else {}
                 if online and token:
-                    services[DISCOGS] = discogs.Discogs(token, stopped, wait)
+                    services[DISCOGS] = discogs.Discogs(token, halted, wait)
                 ask = lambda s, key: missing.due(known[s].get(key)) or not known[s][key].id and (s, key) not in full
                 todo = {s: deque(a.key for a in mine if ask(s, a.key)) for s in services}
                 failed = dict.fromkeys(services, 0)
@@ -237,7 +262,7 @@ class Finder(QObject):
                     ready = [s for s in services if (todo[s] or s == MB and jobs) and rest.get(s, 0) <= now]
                     if not ready:
                         break
-                    for s in ready:
+                    for s in sorted(ready):  # Discogs zuerst, MusicBrainz ist oft überlastet
                         if not todo[s]:  # alle Künstler nachgesehen: jetzt Jahre und Titelnummern
                             album = jobs.popleft()
                             try:
@@ -261,12 +286,16 @@ class Finder(QObject):
                             state()
                             continue
                         key = todo[s].popleft()
+                        tell("now", (s, everyone[key].name))
                         try:
                             found = services[s].look_up(everyone[key], known[s].get(key),
                                                         known[MB][key].releases if key in known[MB] else ())
                         except (missing.Offline, missing.Busy) as exc:
                             if stopped():
                                 return
+                            if first and not isinstance(exc, missing.Refused):  # unterbrochen
+                                todo[s].appendleft(key)
+                                break
                             todo[s].append(key)
                             failed[s] += 1
                             if isinstance(exc, missing.Refused):
@@ -305,10 +334,12 @@ class Finder(QObject):
             self.entries[value[0]] = value[1]
         elif what == "facts":
             self.facts, self.compared = value
+        elif what == "now":
+            self.now = value
         elif what == "state":
             *self.state, self.problem = value
         else:
-            self._run = None
+            self._run = self.now = None
             self.problem, again = value
             if again and self.online:
                 self._later.start()
@@ -610,8 +641,8 @@ class MissingPage(QWidget):
         state = f"{', '.join(each)} von {number(total)} Künstlern nachgesehen" if total and each else ""
         if f.problem:
             state = f.problem
-        elif busy:
-            state += " …"
+        if busy and f.running:
+            state += f"  ·  gerade bei {f.now[0]}: {f.now[1]} …" if f.now else " …"
         self.status.setText(state)
         asked = f.entries.get(missing.norm(self.filter.text()))
         if not self.root:
@@ -621,7 +652,7 @@ class MissingPage(QWidget):
         elif not f.online and not f.entries:
             text = ("Hier siehst du, welche offiziellen Alben und EPs dir von deinen Künstlern fehlen und was neu erschienen ist.\n\n"
                     "Dafür fragt SePlayer die freie Musikdatenbank MusicBrainz"
-                    + (" und Discogs" if f.token else "") + ". Dorthin gehen nur die Künstlernamen.\n"
+                    + (" und Discogs" if f.token else "") + ". Dorthin gehen nur die Künstlernamen, für die Cover auch die Nummern der Platten.\n"
                     "Nachgesehen wird bei allen, von denen du mindestens drei Titel mit 4 oder 5 Sternen hast.\n"
                     "Das läuft im Hintergrund und kann beim ersten Mal ein paar Stunden dauern.")
         elif asked and not asked.sure:
@@ -642,63 +673,3 @@ class MissingPage(QWidget):
 
     def take_focus(self):
         self.list.setFocus()
-
-
-class LostPanel(QFrame):
-    """Auf der Künstlerseite unter den Alben: was von ihm fehlt."""
-    more = Signal()     # auch Live, Remixe und Sammlungen, auf der eigenen Seite
-
-    def __init__(self):
-        super().__init__()
-        self.setObjectName("lostpanel")
-        title = QLabel("Fehlt dir")
-        title.setObjectName("homehead")
-        self.status = QLabel()
-        self.status.setObjectName("hint")
-        self.link = QPushButton()
-        self.link.setObjectName("homelink")
-        self.link.setCursor(Qt.PointingHandCursor)
-        self.link.clicked.connect(self.more)
-        self.list = _List()
-        self.head = QWidget()
-        top = QHBoxLayout(self.head)
-        top.setContentsMargins(18, 8, 18, 6)
-        top.addWidget(title)
-        top.addSpacing(6)
-        top.addWidget(self.status, 1)
-        top.addWidget(self.link)
-        lay = QVBoxLayout(self)
-        lay.setContentsMargins(0, 0, 0, 0)
-        lay.setSpacing(0)
-        lay.addWidget(self.head)
-        lay.addWidget(self.list, 1)
-        self.hide()
-
-    def fill(self, finder, key):
-        """Zeigt sich nur, wenn die Suche läuft und der Künstler in der Sammlung vorkommt."""
-        self.setVisible(bool(finder.online and finder.key_of(key)))
-        e, lost, others = finder.lost_of(key)
-        rows = [Row(key, r.title, kind_text(r), r.year or "ohne Jahr", r) for r in lost]
-        if rows != self.list.model().rows:
-            at, scroll = self.list.currentIndex().row(), self.list.verticalScrollBar().value()
-            self.list.model().show(rows)
-            if 0 <= at < len(rows):
-                self.list.setCurrentIndex(self.list.model().index(at, 0))
-            self.list.verticalScrollBar().setValue(scroll)
-        self.list.setVisible(bool(rows))
-        singles = sum(r.kind == missing.SINGLE for r in lost)
-        albums = len(lost) - singles
-        parts = [f"{albums} {'Album oder EP' if albums == 1 else 'Alben und EPs'}"] if albums else []
-        parts += [f"{singles} Single{'s' if singles > 1 else ''}"] if singles else []
-        self.status.setText("Dieser Künstler ist ausgeblendet" if finder.choices.get("artist:" + key) == missing.NO else
-                            ", ".join(parts) if parts else
-                            "Nichts, soweit bekannt" if e and e.sure else
-                            "Online nicht zu finden oder nicht sicher derselbe" if e else
-                            "Wird nachgesehen …" if finder.running else "Noch nicht nachgesehen")
-        self.link.setText(f"{others} weitere: Live, Remixe, Sammlungen …")
-        self.link.setVisible(bool(others))
-
-    def wish(self):
-        """So hoch wäre es ohne Rollen."""
-        rows = len(self.list.model().rows)
-        return self.head.sizeHint().height() + (rows * ROW_H + 8 if rows else 0)

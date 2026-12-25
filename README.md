@@ -78,6 +78,8 @@ Desktop-Musikplayer für **Windows, macOS und Linux** — geschrieben in Python 
   und ab letzter Position weiter abgespielt
 - **Einzelne Titel:** Rechtsklick → „Online nachschlagen …“ zeigt, auf welchen Platten sie erschienen sind (MusicBrainz, mit
   eigenem Schlüssel auch Discogs); „Groß- und Kleinschreibung …“ gleicht die Schreibweise an. Beides mit Vorschau.
+- **Künstlerseite:** Bild, Genres, Kurztext und Links, darunter Cover: was hier liegt, was fehlt und wo er sonst dabei ist. Kurztext und
+  viele Cover kommen von Discogs (eigener Schlüssel nötig), weitere vom Cover Art Archive; hinaus gehen nur Namen und Kennungen.
 - **Traktor-Listen (DJ-Seite):** Mit eingeschaltetem Traktor-Abgleich stehen Traktors Playlists links neben den Titeln. Titel auf
   eine Liste ziehen fügt hinzu, Ziehen in der Liste ordnet um, Entf nimmt heraus. Die Änderungen kommen nach Traktor, sobald es zu ist.
 - **Standardbild:** Liegt im Musikordner eine `Cover_Default.jpg`, legt SePlayer sie auf Klick in Ordner ohne jedes Bild.

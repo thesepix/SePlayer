@@ -11,13 +11,14 @@ from seplayer import check
 from seplayer import tags as taglib
 
 from . import theme
-from .collection import ArtistTile
+from .collection import ArtistTile, LostTile
 from .library import same_path, subfolders
 from .models import scan_folder
 
 COVER, PAD, TEXT_H = 152, 12, 42
 BUTTON = 40
 HEART = 32
+EDGE = 10     # Rand der Ansicht, siehe #albums in theme.py
 ALBUM = Qt.UserRole + 1
 
 
@@ -25,10 +26,10 @@ class _Signals(QObject):
     loaded = Signal(str, QImage)
 
 
-def cover_files(path):
+def cover_files(path, deep=True):
     """Dateien, in denen das Cover stecken kann; bei CD1/CD2 und Künstlern in den Ordnern darunter."""
     level = [path]
-    for _ in range(3):
+    for _ in range(3 if deep else 1):
         for folder in level[:6]:
             files = scan_folder(folder)[:3]
             if files:
@@ -47,8 +48,10 @@ def trim(covers, shown, most=400):
 class _Covers(QRunnable):
     """Liest die Cover nacheinander im Hintergrund (aus der ersten Datei, die eines hat)."""
 
-    def __init__(self, paths, size):
+    def __init__(self, paths, size, flat=()):
+        """`flat`: hier zählen nur die Titel im Ordner selbst."""
         super().__init__()
+        self.flat = flat
         self.setAutoDelete(False)
         self.paths, self.size, self.cancelled = paths, size, False
         self.signals = _Signals()
@@ -56,7 +59,7 @@ class _Covers(QRunnable):
     def run(self):
         for path in self.paths:
             image = QImage()
-            for n, file in enumerate(cover_files(path)):
+            for n, file in enumerate(cover_files(path, path not in self.flat)):
                 if self.cancelled:
                     return
                 if n >= 12:
@@ -97,8 +100,9 @@ class _Delegate(QStyledItemDelegate):
             p.setPen(Qt.NoPen)
             p.setBrush(theme.color(("sel" if view.hasFocus() else "sel_idle") if selected else "hover"))
             p.drawRoundedRect(QRectF(r).adjusted(3, 3, -3, -3), 7, 7)
-        image = view.covers.get(album.path)
-        if not album.path:
+        lost = isinstance(album, LostTile)
+        image = view.pictures.get(album.path) or view.covers.get(album.id if lost else album.path)
+        if not album.path and not lost:
             p.setOpacity(0.45)
         artist = isinstance(album, ArtistTile)
         if image is None or image.isNull():
@@ -127,7 +131,7 @@ class _Delegate(QStyledItemDelegate):
             p.setBrush(QColor(0, 0, 0, 200 if on else 150))
             p.drawEllipse(heart)
             s = 20 if on else 18
-            theme.draw_icon(p, "heart_on" if loved else "heart",
+            theme.draw_icon(p, "win_close" if lost else "heart_on" if loved else "heart",
                             QRectF(heart.center().x() - s / 2, heart.center().y() - s / 2 + 0.5, s, s),
                             "#ff5c7a" if loved else "#ffffff")
         if album.path and not artist:
@@ -159,6 +163,7 @@ class AlbumView(QListWidget):
     def __init__(self, parent=None):
         super().__init__(parent)
         self.covers, self.hover, self._job, self._words, self._hint = {}, -1, None, [], ""
+        self.pictures, self.flat = {}, ()              # {Ordner: Bild statt des Covers}, Ordner ohne ihre Unterordner
         self.playing_path, self.playing = None, False  # Ordner des laufenden Titels
         self.on_button, self._pressed = -1, -1         # Zeile, deren Knopf unter der Maus/gedrückt ist
         self.on_heart, self._heart_pressed = -1, -1    # dasselbe für das Herz
@@ -176,11 +181,6 @@ class AlbumView(QListWidget):
         self.setAccessibleName("Lieblingsalben")
         self.setContextMenuPolicy(Qt.CustomContextMenu)
         self.customContextMenuRequested.connect(self._ask_menu)
-
-    def content_height(self):
-        """So hoch sind alle Kacheln zusammen."""
-        self.executeDelayedItemsLayout()
-        return self.contentsSize().height()
 
     def _ask_menu(self, pos):
         album = self.album_at(pos)
@@ -207,7 +207,8 @@ class AlbumView(QListWidget):
             item.setData(ALBUM, album)
             item.setData(Qt.AccessibleTextRole, f"{album.name}, {album.artist}")
             tip = " – ".join(x for x in (album.artist, album.name) if x) + (f" ({album.year})" if album.year else "")
-            item.setToolTip(tip if album.path else tip + "\nLiegt nicht auf diesem Rechner")
+            item.setToolTip(f"{album.name}\nKlick: ansehen, bei Bandcamp suchen, ausblenden" if isinstance(album, LostTile) else
+                            tip if album.path else tip + "\nLiegt nicht auf diesem Rechner")
             self.addItem(item)
             if current and album.id == current.id:
                 self.setCurrentItem(item)
@@ -224,7 +225,7 @@ class AlbumView(QListWidget):
         missing = [p for p in paths if p and p not in self.covers]
         self.stop()
         if missing:
-            self._job = _Covers(missing, round(COVER * self.devicePixelRatioF()))
+            self._job = _Covers(missing, round(COVER * self.devicePixelRatioF()), self.flat)
             self._job.signals.loaded.connect(self._on_cover)
             QThreadPool.globalInstance().start(self._job)
 
@@ -369,3 +370,38 @@ class AlbumView(QListWidget):
             p.setPen(theme.color("dim"))
             p.drawText(QRectF(self.viewport().rect()).adjusted(40, 0, -40, 0), Qt.AlignCenter | Qt.TextWordWrap,
                        self._hint)
+
+
+class Grid(AlbumView):
+    """Kacheln in voller Höhe auf einer Seite, die selbst rollt."""
+
+    def __init__(self, name):
+        super().__init__()
+        self.setVerticalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        self.setAccessibleName(name)
+        self.fit()
+
+    def fit(self):
+        columns = max(1, (self.viewport().width() - 2 * EDGE) // (COVER + 2 * PAD))
+        self.setFixedHeight(-(-self.count() // columns) * (COVER + TEXT_H + 2 * PAD) + 2 * EDGE)
+
+    def set_albums(self, albums):
+        super().set_albums(albums)
+        self.fit()
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        self.fit()
+
+    def wheelEvent(self, event):
+        event.ignore()
+
+
+class LostGrid(Grid):
+    """Platten, die hier fehlen. Ihre Cover kommen von außen, das Kreuz oben rechts heißt „Will ich nicht“."""
+
+    def load_covers(self):
+        pass
+
+    def is_loved(self, album):
+        return False

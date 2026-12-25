@@ -17,7 +17,6 @@ from .djview import DjHead
 from .headside import ArtistPicture, MoreAlbums
 from .home import Section
 from .library import LetterBar
-from .missingview import LostPanel
 from .traktorpane import TraktorPane
 from .widgets import CoverView, IconButton
 
@@ -537,68 +536,6 @@ class SavedPage(QWidget):
 
     def take_focus(self):
         self.views[self.tab].take_focus()
-
-
-class ArtistPage(QWidget):
-    def __init__(self):
-        super().__init__()
-        self.path = None
-        lay = QVBoxLayout(self)
-        lay.setContentsMargins(0, 0, 0, 0)
-        lay.setSpacing(0)
-        head = QFrame()
-        head.setObjectName("pagehead")
-        hl = QHBoxLayout(head)
-        hl.setContentsMargins(18, 14, 18, 6)
-        self.name, self.count = QLabel(), QLabel()
-        self.name.setObjectName("pagetitle")
-        self.name.setTextFormat(Qt.PlainText)
-        self.count.setObjectName("hint")
-        self.heart = HeartButton((40, 36), 25)
-        self.folder = QPushButton("In der Bibliothek zeigen")
-        self.folder.setObjectName("homelink")
-        self.folder.setCursor(Qt.PointingHandCursor)
-        self.missing = QPushButton("Was fehlt mir?")
-        self.missing.setObjectName("homelink")
-        self.missing.setCursor(Qt.PointingHandCursor)
-        self.missing.setToolTip("Offizielle Alben und EPs, die hier nicht liegen")
-        for w in (self.name, self.heart, self.count):
-            hl.addWidget(w)
-        hl.addStretch(1)
-        hl.addWidget(self.missing)
-        hl.addSpacing(8)
-        hl.addWidget(self.folder)
-        self.view = AlbumView()
-        self.view.setAccessibleName("Alben des Künstlers")
-        self.lost, self._head = LostPanel(), head
-        lay.addWidget(head)
-        lay.addWidget(self.view, 1)
-        lay.addWidget(self.lost)
-
-    def show_lost(self, finder, key):
-        self.lost.fill(finder, key)
-        self.missing.setVisible(self.lost.isHidden())
-        self._share()
-
-    def _share(self):
-        """Das Fehlende bekommt, was die Alben übrig lassen, aber immer zwei Fünftel der Höhe, wenn es so viel braucht."""
-        room = self.height() - self._head.sizeHint().height()
-        self.lost.setFixedHeight(max(0, min(self.lost.wish(), max(room - self.view.content_height(), room * 2 // 5))))
-
-    def resizeEvent(self, event):
-        super().resizeEvent(event)
-        self._share()
-
-    def show_artist(self, path, albums, ready):
-        self.path = path
-        self.name.setText(os.path.basename(path))
-        self.count.setText(f"{len(albums)} Alben" if len(albums) != 1 else "1 Album")
-        self.count.setVisible(bool(albums))
-        self.view.set_albums(albums)
-        self.view.set_hint("Hier liegen keine Alben." if ready else "Die Sammlung wird noch eingelesen …")
-
-    def take_focus(self):
-        self.view.take_focus()
 
 
 class SearchPage(QScrollArea):

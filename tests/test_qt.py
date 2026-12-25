@@ -23,7 +23,7 @@ try:
     from PySide6.QtGui import QColor, QDragEnterEvent, QDropEvent, QImage
     from PySide6.QtTest import QTest
     from PySide6.QtWidgets import QApplication, QMessageBox
-    from seplayer_qt import albums, covermaker, dialogs, djsync, djview, missingview, mixpanel, models, smartview, watch, window
+    from seplayer_qt import albums, artistinfo, covermaker, dialogs, djsync, djview, missingview, mixpanel, models, smartview, watch, window
     from seplayer_qt.library import PATH
     from seplayer_qt.models import COLUMN_IDS, RATING_COL, TITLE_COL
     from seplayer_qt.stars import STAR_GAP, STAR_SIZE, stars_rect
@@ -2052,23 +2052,26 @@ class TestMissing(QtCase):
         self.assertEqual(self.titles(), ["Band", "Lost"])
         win, page = self.win, self.win.artist
         win.show_artist(os.path.join(self.base, "Band"))
-        rows = lambda: [r.title for r in page.lost.list.model().rows]
+        names = lambda grid: [grid.item(i).data(albums.ALBUM).name for i in range(grid.count())]
+        rows = lambda: names(page.records) + names(page.singles)
         self.wait(lambda: rows() == ["Fresh", "Rare", "Lost", "Solo"] and not win.finder.running, msg="auf die Singles")
-        self.assertEqual((page.lost.isHidden(), page.missing.isHidden()), (False, True))
-        self.assertEqual(page.lost.status.text(), "3 Alben und EPs, 1 Single")
-        self.assertIn("1 weitere", page.lost.link.text())
+        self.assertEqual((page.lost.isHidden(), page.lost_singles.isHidden(), page.missing.isHidden()), (False, False, True))
+        self.assertIn("1 weitere", page.link.text())
+        self.assertEqual(page.status.text(), "")
+        self.assertEqual(page.count.text(), "2 Alben  ·  8 Titel  ·  Ø 5,0 Sterne")
         calls = len(self.fake.calls)
         win.show_artist(page.path)
         self.settle()
         self.assertEqual(len(self.fake.calls), calls)            # nur einmal gefragt
-        view = page.lost.list
-        view.scrollToBottom()
-        QTest.mouseClick(view.viewport(), Qt.LeftButton, pos=view.visualRect(view.model().index(3, 0)).center())
+        grid = page.singles
+        tile = grid.visualRect(grid.model().index(0, 0))
+        QTest.mouseClick(grid.viewport(), Qt.LeftButton, pos=tile.center())
         menu = self.app.activePopupWidget()
-        next(a for a in menu.actions() if a.text() == "Will ich nicht").trigger()
+        self.assertIn("Bei Bandcamp suchen", [a.text() for a in menu.actions()])
         menu.close()
+        QTest.mouseClick(grid.viewport(), Qt.LeftButton, pos=albums.heart_rect(tile).center().toPoint())   # das Kreuz
         self.assertEqual(rows(), ["Fresh", "Rare", "Lost"])
-        page.lost.link.click()
+        page.link.click()
         self.assertIn("Stage", self.titles())
         self.assertNotIn("Solo", self.titles())
         win.lost.show_tab("hidden")
@@ -2079,6 +2082,62 @@ class TestMissing(QtCase):
         win._toggle_missing()                                    # Suche aus: nur der alte Verweis
         win.show_artist(page.path)
         self.assertEqual((page.lost.isHidden(), page.missing.isHidden()), (True, False))
+
+    def test_artist_page_tells_about_him(self):
+        """Bild, Kurztext, Links, Stile und Cover; beim zweiten Mal alles ohne Netz."""
+        self.use_discogs()
+        raw = QBuffer()
+        raw.open(QIODevice.WriteOnly)
+        picture = QImage(600, 600, QImage.Format_RGB32)
+        picture.fill(Qt.red)
+        picture.save(raw, "PNG")
+        data = bytes(raw.data())
+        web = "https://i.discogs.com/"
+        self.fake.images = {web + n: data for n in ("band.jpg", "rare.jpg")}
+        self.fake.photos = {7: [web + "band.jpg"]}
+        self.fake.about = {7: {"name": "Band (3)", "realname": "B. Erfunden", "groups": [{"name": "Trio (2)"}],
+                               "profile": "Kommt von [l=Klein (2)]. " + "Viel Text. " * 60, "urls": ["https://band.bandcamp.com/", "javascript:x"]}}
+        self.fake.found = [{"type": "master", "id": 3, "style": ["Jungle"], "cover_image": web + "rare.jpg"},
+                           {"type": "master", "id": 99, "style": ["Schlager"], "cover_image": web + "fremd.jpg"}]
+        self.fake.fronts = {"r3": data}
+        os.rename(os.path.join(self.base, "Music"), os.path.join(self.base, "Band"))
+        label = os.path.join(self.base, "#Label", "Sampler")
+        os.makedirs(label)
+        shutil.copy(self.path("Band", "Album1", "01 - Alpha.wav"), os.path.join(label, "05 - Gast.wav"))
+        self.start(missing_on=True)
+        win, page = self.win, self.win.artist
+        win.show_artist(os.path.join(self.base, "Band"))
+        self.wait(lambda: {"r3", "d:master/3"} <= page.records.covers.keys() and not page.portrait.image.isNull(), msg="auf die Cover")
+        self.assertEqual(page.records.covers["r3"].width(), artistinfo.SIDE)
+        self.assertEqual(page.styles.text(), "Laut Discogs: Jungle")
+        self.assertEqual(page.people.text(), "Bürgerlich B. Erfunden  ·  Auch bei Trio")
+        self.assertTrue(page.text.text().startswith("Kommt von Klein. Viel"))
+        self.assertIn(">Mehr</a>", page.text.text())
+        page.text.linkActivated.emit("#")
+        self.assertIn(">Weniger</a>", page.text.text())
+        self.assertIn("https://band.bandcamp.com/", page.links.text())
+        self.assertNotIn("javascript", page.links.text())
+        self.assertIn("discogs.com/artist/7", page.links.text())
+        self.assertEqual(page.others.item(0).data(albums.ALBUM).name, "Sampler")
+        for grid in page.grids():                                # nichts abgeschnitten
+            if grid.count():
+                self.assertLessEqual(grid.visualRect(grid.model().index(grid.count() - 1, 0)).bottom(), grid.viewport().height())
+        win.close()
+        self.fake.images, self.fake.fronts, asked = {}, {}, len(self.fake.discogs_calls)
+        self.start(missing_on=True)
+        page = self.win.artist
+        self.win.show_artist(os.path.join(self.base, "Band"))
+        self.wait(lambda: {"r3", "d:master/3"} <= page.records.covers.keys() and page.styles.text(), msg="auf das Gemerkte")
+        self.assertEqual(len(self.fake.discogs_calls), asked)
+
+    def test_favourites_are_prepared(self):
+        self.use_discogs()
+        self.fake.about = {7: {"name": "Band"}}
+        with mock.patch.object(artistinfo, "START", 0), mock.patch.object(artistinfo, "BETWEEN", 0), mock.patch.object(artistinfo, "IMAGE", 0):
+            self.start(missing_on=True)
+            self.win._prepare_infos()
+            self.wait(lambda: "r3" in self.fake.archive, msg="auf den Vorrat")
+        self.assertNotIn("r1", self.fake.archive)               # das Album liegt hier
 
     def test_name_above_the_list_opens_the_artist_page(self):
         os.rename(os.path.join(self.base, "Music"), os.path.join(self.base, "Band"))
@@ -2092,6 +2151,14 @@ class TestMissing(QtCase):
             win.goto_folder(os.path.join(self.base, name))
             self.settle()
             self.assertEqual((title.text(), title.linked), (name, linked))
+            if name == "Solo":
+                win.show_album(win._folder)                      # wie „Läuft gerade“
+                self.settle()
+                self.assertTrue(win.library.album.artist.isEnabled())
+                win.library.album.artist.click()
+                self.assertEqual((win.pages.currentWidget() is win.artist, win.artist.name.text()), (True, "Solo"))
+                win.goto_folder(os.path.join(self.base, name))
+                self.settle()
             QTest.mouseClick(title, Qt.LeftButton, pos=title.rect().center())
             self.assertEqual(win.pages.currentWidget() is win.artist, linked, name)
         win.go_back()

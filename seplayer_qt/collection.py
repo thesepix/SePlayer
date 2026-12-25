@@ -28,6 +28,12 @@ class ArtistTile(Album):
     """Künstler als Kachel; `path` ist sein Ordner."""
 
 
+@dataclass
+class LostTile(Album):
+    """Platte, die hier fehlt; `id` ist ihre Kennung in der Musikdatenbank."""
+    release: object = None
+
+
 def is_cd(path):
     return bool(_CD.match(os.path.basename(path)))
 
