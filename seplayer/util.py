@@ -14,20 +14,15 @@ def apply_filename_pattern(pattern, meta, fallback_index=1):
     Ungültige Dateizeichen (\\/:*?"<>|) werden durch "-" ersetzt.
     """
     track = str(meta.get("track") or fallback_index)
-    result = pattern.replace("##", track.zfill(2))
-    result = result.replace("#", track)
 
-    def angle(match):
-        key = match.group(1).strip().lower()
-        value = meta.get(key, "")
-        return str(value) if value else match.group(0)
+    def fill(match):
+        if match[0].startswith("#"):
+            return track.zfill(len(match[0]))
+        value = meta.get((match[1] or match[0]).strip().lower())
+        return str(value) if value else match[0]
 
-    result = re.sub(r"<([^<>]+)>", angle, result)
-    for key in PATTERN_FIELDS:
-        value = meta.get(key, "")
-        if value:
-            result = re.sub(r"\b" + re.escape(key) + r"\b", str(value), result,
-                            flags=re.IGNORECASE)
+    # alles in einem Durchgang: „Year“ in einem Titel ist kein Platzhalter
+    result = re.sub(r"##?|<([^<>]+)>|\b(?:" + "|".join(PATTERN_FIELDS) + r")\b", fill, pattern, flags=re.IGNORECASE)
     result = re.sub(r'[\\/:*?"<>|]', "-", result)
     result = re.sub(r"\s+", " ", result).strip(" .")
     return result

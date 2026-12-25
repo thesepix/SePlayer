@@ -27,6 +27,11 @@ class TestApplyFilenamePattern(unittest.TestCase):
         meta = {"track": "2", "artist": "krugah", "title": "upful light"}
         self.assertEqual(apply_filename_pattern("## - artist - title", meta), "02 - krugah - upful light")
 
+    def test_field_names_inside_tags_stay(self):
+        meta = {"track": "2", "artist": "Track #1", "title": "Last Year of the Artist <album>", "album": "X", "year": "2003"}
+        self.assertEqual(apply_filename_pattern("## - artist - title", meta), "02 - Track #1 - Last Year of the Artist -album-")
+        self.assertEqual(apply_filename_pattern("#. <Title> (year) genre", {**meta, "title": "a"}), "2. a (2003) genre")
+
     def test_sanitize(self):
         meta = {"track": "1", "artist": 'a/b', "title": "t"}
         out = apply_filename_pattern("## - artist - title", meta)
