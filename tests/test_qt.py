@@ -2223,6 +2223,25 @@ class TestMissing(QtCase):
         self.assertIsNone(win.library.shown_artist)
         self.assertEqual(win.model.rowCount(), 4)
 
+    def test_what_is_missing_is_worked_out_only_once(self):
+        os.rename(os.path.join(self.base, "Music"), os.path.join(self.base, "Band"))
+        self.start(missing_on=True)
+        win, page = self.win, self.win.artist
+        win.goto_folder(os.path.join(self.base, "Band"))
+        self.wait(lambda: page.records.count(), msg="auf das, was fehlt")
+        self.wait(lambda: not win.finder._run, msg="auf das Ende")
+        self.assertTrue(page.missing.isHidden())   # „Was fehlt mir?“ ist überflüssig, es steht schon da
+        entries = win.finder.entries
+        again = AssertionError("noch einmal gerechnet")
+        with mock.patch("seplayer_qt.missingview._entry", side_effect=again), mock.patch("seplayer_qt.missingview._fact", side_effect=again):
+            win.finder._start()
+            self.wait(lambda: not win.finder._run, msg="auf den zweiten Lauf")
+        self.assertEqual({k: [r.id for r in e.lost] for k, e in win.finder.entries.items()},
+                         {k: [r.id for r in e.lost] for k, e in entries.items()})
+        win.finder._artists = {}                   # gleich nach dem Start
+        page.show_lost(win.finder)
+        self.assertEqual((page.status.text(), page.missing.isHidden()), ("Sieht nach, was dir fehlt …", True))
+
     def test_discogs_alone_and_hidden_once_is_hidden_everywhere(self):
         self.use_discogs()
         self.fake.busy = 999

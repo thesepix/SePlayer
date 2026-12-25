@@ -7,7 +7,7 @@ from datetime import date
 
 from . import state as statelib
 from .check import norm
-from .missing import PAGE, SINGLE, Artist, Busy, Found, Owned, Release, Service, split, sure_of
+from .missing import PAGE, SINGLE, Artist, Busy, Found, Owned, Release, Service, spellings, split, sure_of
 
 API = "https://api.discogs.com/"
 KEY_PAGE = "https://www.discogs.com/settings/developers"
@@ -149,7 +149,8 @@ def merge(first, second):
     out, twin, seen = list(first), {}, {}
     known = [(r, Owned(Artist("", "", 0, {r.title}))) for r in first]
     for r in sorted(second, key=lambda r: r.kind == SINGLE):  # heißt eine Single wie das Album, zählt das Album
-        same = next((k for k, owned in known if owned.has(r.title)), None)
+        mine = spellings(r.title)
+        same = next((k for k, owned in known if owned.like(mine)), None)
         key = norm(re.sub(r"\s+(e\.?p\.?|l\.?p\.?)\s*$", "", r.title, flags=re.I))
         if same:
             twin.setdefault(same.id, r.id)

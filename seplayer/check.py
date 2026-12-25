@@ -86,8 +86,14 @@ def folder_picture(folder):
     return None
 
 
+_NOT_PLAIN = re.compile("[^a-z0-9]+")
+
+
 def norm(text):
-    text = unicodedata.normalize("NFKD", str(text or "")).casefold()
+    text = str(text or "")
+    if text.isascii():  # der häufige Fall, ein Vielfaches schneller
+        return _NOT_PLAIN.sub("", text.lower())
+    text = unicodedata.normalize("NFKD", text).casefold()
     return "".join(c for c in text if c.isalnum())
 
 

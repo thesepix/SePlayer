@@ -273,7 +273,9 @@ class ArtistPage(QWidget):
         self.lost.show_albums(records, "laut MusicBrainz und Discogs" if finder.token else "laut MusicBrainz")
         self.lost_singles.show_albums(singles)
         busy = finder.asking(key)
-        self._put(self.status, "" if not shown else
+        self._put(self.status, "" if not finder.online else
+                  "Sieht nach, was dir fehlt …" if not finder.ready else
+                  "" if not shown else
                   "Dieser Künstler ist bei „Fehlende Alben“ ausgeblendet" if finder.choices.get("artist:" + key) == missing.NO else
                   f"Sucht gerade online nach weiteren Platten ({busy}) …" if busy else
                   "" if lost else
@@ -281,7 +283,7 @@ class ArtistPage(QWidget):
                   "Online nicht zu finden oder nicht sicher derselbe Künstler" if entry else "")
         self.link.setText(f"{more} weitere: Live, Remixe, Sammlungen …")
         self.link.setVisible(bool(more))
-        self.missing.setVisible(not shown)
+        self.missing.setVisible(not finder.online)   # führt zum Einschalten; sonst steht alles schon hier
         return [*records, *singles]
 
     def set_cover(self, which, image):

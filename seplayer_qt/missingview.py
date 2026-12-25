@@ -1,5 +1,6 @@
 """„Fehlende Alben“ (seplayer.missing): sucht im Hintergrund, was von den Künstlern der Sammlung nicht da ist, und zeigt es."""
 import sqlite3
+import sys
 import threading
 import time
 from collections import deque, namedtuple
@@ -90,6 +91,7 @@ class Finder(QObject):
         self._start()
 
     _albums = None
+    _worked = None    # (Alben, Künstler, Antworten, Einträge, Vergleiche): beim nächsten Nachsehen nicht noch einmal ausrechnen
     loose = staticmethod(lambda _folder: False)  # Einzeltitel sind kein Album zum Vergleichen; setzt das Fenster
 
     def set_online(self, on):
@@ -125,6 +127,11 @@ class Finder(QObject):
         if not self._run or key not in self._asked:
             return ""
         return " und ".join(s for s in ((DISCOGS, MB) if self.token else (MB,)) if (s, key) not in self._full)
+
+    @property
+    def ready(self):
+        """Ist schon ausgerechnet, was von früheren Suchen bekannt ist?"""
+        return bool(self._artists)
 
     def artist(self, key):
         return self._artists.get(key)
@@ -181,7 +188,7 @@ class Finder(QObject):
         self.stop()
         run = self._run = object()
         self._wake = wake = threading.Event()
-        albums, online, first, token = self._albums, self.online, self._first, self.token
+        albums, online, first, token, worked = self._albums, self.online, self._first, self.token, self._worked
 
         def stopped():
             return self._run is not run
@@ -196,20 +203,25 @@ class Finder(QObject):
             rest, problems, store = {}, {}, None
             try:
                 store = missing.Store()
-                known = {MB: store.found(MB), DISCOGS: store.found(DISCOGS)}
-                everyone, entries = missing.artists(albums), {}
+                same = worked and worked[0] is albums
+                known = {s: dict(worked[2][s]) if same else store.found(s) for s in (MB, DISCOGS)}
+                sys.setswitchinterval(0.0005)   # viel Rechnen am Stück: die Oberfläche kommt trotzdem sofort dran
+                everyone, entries = (worked[1], dict(worked[3])) if same else (missing.artists(albums), {})
                 full = store.with_singles()
                 entry = lambda key: _entry(everyone[key], known[MB].get(key), known[DISCOGS].get(key))
                 for key in known[MB].keys() | known[DISCOGS].keys():
                     if stopped():
                         return
-                    if key in everyone:
+                    if key in everyone and not same:
                         entries[key] = entry(key)
                 tell("all", (everyone, entries, full))
                 editions = {i: [compare.Edition(*e) for e in found] for i, found in store.editions().items()}
                 self._editions = editions
                 by_artist, facts, jobs, sure = {}, {}, deque(), {}
-                for folder, files in albums.items():
+                if same:
+                    by_artist, facts, sure = worked[4][0], dict(worked[4][1]), {i: list(v) for i, v in worked[4][2].items()}
+                    jobs.extend(i for i in sure if i not in editions)
+                for folder, files in albums.items() if not same else ():
                     which = None if self.loose(folder) else compare.album_of(folder, files)
                     if which:
                         by_artist.setdefault(which[0], []).append((folder, which[1]))
@@ -231,11 +243,13 @@ class Finder(QObject):
 
                 def told():
                     tell("facts", (dict(facts), (len(sure.keys() & editions.keys()), len(sure))))
-                for key in list(entries):
+                for key in list(entries) if not same else ():
                     if stopped():
                         return
                     assign(key)
+                self._worked = albums, everyone, known, entries, (by_artist, facts, sure)
                 told()
+                sys.setswitchinterval(0.005)
                 mine = missing.favourites(everyone)
                 halted = lambda: stopped() or bool(first)   # eine Künstlerseite ging auf: die wartet nicht auf andere
 
@@ -320,6 +334,7 @@ class Finder(QObject):
             except sqlite3.Error as exc:
                 problems["store"] = f"Die Ergebnisse lassen sich nicht speichern: {exc}"
             finally:
+                sys.setswitchinterval(0.005)
                 if store:
                     store.close()
                 tell("done", (", ".join(problems.values()), any(r != float("inf") for r in rest.values()) or "store" in problems))

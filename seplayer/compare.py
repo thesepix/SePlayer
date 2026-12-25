@@ -4,9 +4,10 @@ import os
 import re
 from collections import Counter
 from dataclasses import dataclass, field
+from functools import lru_cache
 
-from .check import norm
-from .missing import _BRACKETS, _KIND, _OTHER, _TOGETHER, _YEAR, Owned
+from .check import norm as check_norm
+from .missing import _BRACKETS, _KIND, _OTHER, _TOGETHER, _YEAR, alike
 
 SAME_ARTIST = 0.6    # so viele Titel müssen vom selben Künstler sein, sonst ist es ein Sampler
 COMPLETE = 0.6       # so viel einer Ausgabe muss da sein, sonst ist sie nicht gemeint
@@ -40,10 +41,15 @@ def editions(answer):
     return list(out.values())
 
 
+norm = lru_cache(20000)(check_norm)   # dieselben Titel kommen beim Vergleichen immer wieder vor
+
+
+@lru_cache(20000)
 def _words(title):
     return {w.casefold() for w in _OTHER.findall(title)}
 
 
+@lru_cache(20000)
 def _plain(title, artist=""):
     """Ohne Jahr davor, Künstler davor, Klammern und „EP“."""
     title = _YEAR.sub("", str(title).strip())
@@ -87,7 +93,7 @@ def _find(title, tracks):
     wanted = norm(title)
     for same in (lambda t: norm(t) == wanted,
                  lambda t: _plain(t) == _plain(title) and _words(t) == _words(title),
-                 lambda t: len(wanted) >= TITLE_CLOSE and len(norm(t)) >= TITLE_CLOSE and Owned._close(title, t)):
+                 lambda t: len(wanted) >= TITLE_CLOSE and len(norm(t)) >= TITLE_CLOSE and alike(title, t)):
         out = [n for n, t in enumerate(tracks) if norm(t) and same(t)]
         if out:
             return out

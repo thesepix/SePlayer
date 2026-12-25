@@ -19,6 +19,8 @@ Tags nie löschen/re-pushen). Nie unfertiges auf `main` — WIP auf Branch `wip/
 - Bibliothek: Ein Klick auf einen Künstlerordner zeigt neben dem Baum seine Seite statt einer leeren Liste; Künstler mit einzelnen Titeln
   bekommen den großen Kopf. Albumkopf und Künstlerseite haben gleich große Bilder an derselben Stelle. Der Albumkopf ist immer gleich hoch, Bild und Knöpfe springen beim Durchklicken nicht mehr.
 - Kopf über einzelnen Titeln: Der Künstlername steht nur noch einmal da, groß und als Link zur Künstlerseite.
+- Deutlich schneller nach dem Start: „Was fehlt“ ist bei großen Sammlungen nach Sekunden statt über einer Minute ausgerechnet und
+  bremst die Oberfläche nicht mehr. Auf der Künstlerseite entfällt „Was fehlt mir?“, wenn die Suche eingeschaltet ist.
 - „Online nachschlagen“: gefundene Titel stehen oben, der Rest zugeklappt darunter. Platten, auf denen nur das Original eines anderen
   ist und nicht der eigene Remix, stehen getrennt; vor dem Übernehmen steht da, was in die Datei käme. Ohne Antwort: noch einmal fragen.
 - Statistik: sagt, wie weit ListenBrainz gerade hinterherhinkt und wie viele Lieder von hier dort noch fehlen.

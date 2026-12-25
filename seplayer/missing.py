@@ -142,6 +142,8 @@ def favourites(all_artists):
 
 # ---------- Vergleichen ----------
 
+ALIKE = 0.86        # so ähnlich gelten zwei Namen als derselbe
+
 def _forms(title, artist=""):
     """Schreibweisen eines Titels: mit und ohne Jahr, Künstler, Klammern und „EP“."""
     title = _YEAR.sub("", title.replace("×", "x").strip())
@@ -152,20 +154,41 @@ def _forms(title, artist=""):
     return {t for t in out if norm(t)}
 
 
+class _Spelling:
+    """Eine Schreibweise mit allem, was der Vergleich braucht: bei großen Sammlungen sind es Millionen Paare."""
+    __slots__ = ("text", "key", "other", "count", "letters")
+
+    def __init__(self, title):
+        self.text, self.key, self.letters = title.casefold(), norm(title), None
+        self.other = {m.lower() for m in _OTHER.findall(title)}
+        self.count = [m.lower() for m in _COUNT.findall(title)]
+
+
+def spellings(title, artist=""):
+    return [_Spelling(t) for t in _forms(title, artist)]
+
+
+def alike(a, b):
+    """Zwei Titel bis auf Tippfehler gleich?"""
+    return Owned._close(_Spelling(a), _Spelling(b))
+
+
 class Owned:
     """Die Alben eines Künstlers, vorbereitet zum Vergleichen."""
 
     def __init__(self, artist):
         self.artist = artist
-        self.forms = {f for a in artist.albums for f in _forms(a, artist.name)}
-        self.keys = {norm(f) for f in self.forms}
+        self.spelled = [_Spelling(f) for f in {f for a in artist.albums for f in _forms(a, artist.name)}]
+        self.keys = {s.key for s in self.spelled}
 
     def has(self, title):
-        mine = _forms(title, self.artist.name)
-        keys = {norm(t) for t in mine}
-        if keys & self.keys:
+        return self.like(spellings(title, self.artist.name))
+
+    def like(self, mine):
+        """`mine`: `spellings` eines Titels, damit er für viele Vergleiche nur einmal zerlegt wird."""
+        if any(s.key in self.keys for s in mine):
             return True
-        return any(self._close(t, o) for t in mine if len(norm(t)) >= 6 for o in self.forms)
+        return any(self._close(t, o) for t in mine if len(t.key) >= 6 for o in self.spelled)
 
     def has_songs(self, title):
         """Single: Sind alle Titel da, die sie im Namen trägt („A / B“)?"""
@@ -176,16 +199,20 @@ class Owned:
     @staticmethod
     def _close(title, owned):
         """Tippfehler oder ein Zusatz wie die Katalognummer. „Vol. 2“ ist nicht „Vol. 3“ und Remixe sind ein anderes Album."""
-        a, b = norm(title), norm(owned)
-        if {m.lower() for m in _OTHER.findall(title)} != {m.lower() for m in _OTHER.findall(owned)}:
+        a, b = title.key, owned.key
+        inside, both = a in b, len(a) + len(b)
+        if not inside and 2 * min(len(a), len(b)) <= ALIKE * both or title.other != owned.other:
             return False
-        if a in b and re.search(r"(^|[\W_])" + re.escape(title.casefold()) + r"($|[\W_])", owned.casefold()):
-            rest = owned.casefold().replace(title.casefold(), " ", 1)
+        if inside and re.search(r"(^|[\W_])" + re.escape(title.text) + r"($|[\W_])", owned.text):
+            rest = owned.text.replace(title.text, " ", 1)
             return not re.search(r"\b(vol|volume|part|pt|no|chapter|teil)\b", rest)
-        if [m.lower() for m in _COUNT.findall(title)] != [m.lower() for m in _COUNT.findall(owned)]:
+        if title.count != owned.count or 2 * min(len(a), len(b)) <= ALIKE * both:
             return False
-        match = SequenceMatcher(None, a, b)
-        return match.real_quick_ratio() > 0.86 and match.quick_ratio() > 0.86 and match.ratio() > 0.86
+        for s in (title, owned):
+            s.letters = s.letters or Counter(s.key)
+        if 2 * (title.letters & owned.letters).total() <= ALIKE * both:  # so ähnlich können sie höchstens sein
+            return False
+        return SequenceMatcher(None, a, b).ratio() > ALIKE
 
 
 def split(artist, releases):

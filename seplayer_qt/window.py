@@ -284,6 +284,7 @@ class MainWindow(QMainWindow):
         self.marks, self.checks, self.check = marks.Marks(), CheckIndex(self), CheckPage()
         self.again, self.round = RoundPage(), RoundSync(self)
         self.finder = Finder(self)
+        self.finder.online = bool(self.state.get("missing_on"))
         self.lost = MissingPage(self.finder)
         self.history = History(self.state.get("listenbrainz_user") or "", self)
         self.facts = FactsPage(self.finder)
