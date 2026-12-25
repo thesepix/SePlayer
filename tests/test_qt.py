@@ -37,6 +37,7 @@ from fake_gonic import PASSWORD, USER, FakeGonic
 from fake_musicbrainz import FakeMusicBrainz, details, master, pressing
 from test_loudness import tone
 from test_traktor import make_nml
+from test_traktorlists import add_lists
 
 from seplayer import check, discogs, djlists, djtags, fileops, gonic, marks, missing, plays, smart, traktor
 from seplayer import state as statelib
@@ -2325,6 +2326,75 @@ class TestTraktor(QtCase):
         self.sync._tick()
         self.sync._tick()
         self.done()
+
+    def test_lists_on_the_dj_page(self):
+        from PySide6.QtCore import QMimeData
+        from PySide6.QtGui import QDropEvent
+        from seplayer import traktorlists
+        self.opened = True
+        a, b = self.files
+        gone = self.path("Aaron", "gibt es nicht.wav")
+        make_nml(self.nml, [(a, 51), (b, 51), (gone, 51)])
+        add_lists(self.nml, [("Archiv", "Alt", "u1", [a]), ("", "Neu", "u2", [a, gone, b])])
+        stored = lambda: {p.id: p.paths for p in traktorlists.read(self.nml)}
+        self.open("Aaron", **statelib.DEFAULT_STATE, traktor={"on": True, "nml": self.nml})
+        win, sync, pane = self.win, self.win.traktor, self.win.library.traktor
+        self.sync = sync
+        win.show_dj("Breakcore")
+        self.wait(lambda: not win.library.dj.traktor.isHidden(), msg="auf die Listen")
+        self.assertTrue(pane.isHidden())                   # schmales Fenster, der Mix-Plan ist offen
+        win.library.dj.traktor.click()
+        self.assertEqual((pane.isHidden(), win.mix.isHidden()), (False, True))
+        self.assertEqual([i.text(0) for i in pane._items()], ["Neu", "Archiv", "Alt"])
+        item = next(i for i in pane._items() if i.text(0) == "Neu")
+        QTest.mouseClick(pane.tree.viewport(), Qt.LeftButton, pos=pane.tree.visualItemRect(item).center())
+        titles = lambda: [t["title"] for t in win._visible_tracks()]
+        self.wait(lambda: win._loader is None and titles() == ["Alpha", "Beta"], msg="auf die Titel")
+        self.assertEqual(win.library.title.text(), "Traktor: Neu")
+        self.assertIn("1 weitere nicht auf diesem Rechner", win.foot.text())
+        win.table.arrange([1], 0)                          # Beta nach oben
+        self.assertEqual((titles(), win._traktor_paths), (["Beta", "Alpha"], [b, a, gone]))
+        win.table.select_only(1)
+        QTest.keyClick(win.table, Qt.Key_Delete)           # Alpha heraus
+        self.assertEqual((titles(), win._traktor_paths), (["Beta"], [b, gone]))
+        self.assertTrue(os.path.exists(a))
+        mime = mixpanel.pack([a, b])
+        old = next(i for i in pane._items() if i.text(0) == "Alt")
+        old.parent().setExpanded(True)
+        self.assertIsInstance(mime, QMimeData)
+        pane.tree.dropEvent(QDropEvent(QPointF(pane.tree.visualItemRect(old).center()), Qt.CopyAction, mime, Qt.LeftButton, Qt.NoModifier))
+        self.assertEqual(sync.lists.get("u1").paths, [a, b])
+        self.assertIn("2 geänderte Listen", pane.status.text())
+        self.assertEqual(stored(), {"u1": [a], "u2": [a, gone, b]})   # Traktor ist offen
+        self.opened = False
+        sync.start()                                       # erster Sterne-Abgleich
+        self.done()
+        self.assertEqual(stored(), {"u1": [a, b], "u2": [b, gone]})
+        self.assertIn("Alles gleich", pane.status.text())
+        with mock.patch.object(window.QInputDialog, "getText", return_value=(" Frisch ", True)):
+            win._new_traktor([a])
+        sync._due = 0
+        self.look()
+        self.assertEqual(sorted(p.name for p in traktorlists.read(self.nml)), ["Alt", "Frisch", "Neu"])
+        win.go_back()
+        self.wait(lambda: win._loader is None)
+        win.show_dj(window.TRAKTOR + "u1")
+        self.wait(lambda: win._loader is None and titles() == ["Alpha", "Beta"], msg="auf die andere Liste")
+        make_nml(self.nml, [(a, 51), (b, 51)])             # in Traktor geändert
+        add_lists(self.nml, [("", "Alt", "u1", [b])])
+        os.utime(self.nml, ns=(time.time_ns() + 10**9,) * 2)
+        sync._tick()
+        self.wait(lambda: titles() == ["Beta"], msg="auf die Änderung aus Traktor")
+        make_nml(self.nml, [(a, 51), (b, 51)])             # in Traktor gelöscht: zurück zu den DJ-Tags
+        add_lists(self.nml, [("", "Neu", "u2", [b])])
+        os.utime(self.nml, ns=(time.time_ns() + 3 * 10**9,) * 2)
+        sync._tick()
+        self.wait(lambda: win._dj == "Breakcore", msg="auf die DJ-Tags")
+        menu = win.library.dj.traktor
+        menu.click()
+        self.assertTrue(pane.isHidden())
+        menu.click()
+        self.assertFalse(pane.isHidden())
 
     def test_off_by_default_and_first_run_from_the_settings(self):
         taglib.write_rating(self.files[0], 4)

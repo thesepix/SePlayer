@@ -139,6 +139,7 @@ class TrackTable(QTableView):
     dj_clicked = Signal(object)      # Bildschirmposition unter der Zelle; gilt für die markierten Titel
     genre_clicked = Signal(object)   # genauso für die Spalte „Genre“
     clear_asked = Signal(str)        # Entf in der Spalte Kommentar, DJ oder Genre; gilt für die markierten Titel
+    take_out = Signal()        # Entf in einer Traktor-Liste
     collect_clicked = Signal(int)    # Plus/Häkchen einer Zeile
     focus_tree = Signal()
     toggle_play = Signal()
@@ -147,6 +148,9 @@ class TrackTable(QTableView):
         super().__init__(parent)
         self.hover_row, self.hover_stars = -1, 0
         self.collected = None  # beim Sammeln: Zeile -> schon in der Playlist?
+        self.arrange = None    # gesetzt: gezogene Zeilen lassen sich in der Liste fallen lassen: (Zeilen, vor welche Zeile)
+        self._line = None      # dort landen sie
+        self.setAcceptDrops(True)
         self.carry = None      # gesetzt: Ziehen an einem Titel trägt die markierten fort, statt zu markieren
         self._late_select = -1  # in mehrere markierte geklickt: erst beim Loslassen nur diese Zeile markieren
         self.compact, self._tucked = False, set()  # wenig Platz: diese Spalten sind vorübergehend weg
@@ -376,6 +380,9 @@ class TrackTable(QTableView):
         if self.state() != QAbstractItemView.EditingState and mods == Qt.NoModifier:
             if key == Qt.Key_F2:  # selbst behandelt: unter macOS kennt Qt F2 nicht als Bearbeiten-Taste
                 self.edit_cell(self.currentIndex())
+                return
+            if key == Qt.Key_Delete and self.arrange:
+                self.take_out.emit()
                 return
             if key == Qt.Key_Delete:
                 column = self.currentIndex().column()
@@ -669,6 +676,42 @@ class TrackTable(QTableView):
         self.viewport().update()
 
     # ---------- Hinweis bei leerer Liste ----------
+    # ---------- Umordnen (Traktor-Liste) ----------
+    def _may_drop(self, event):
+        return bool(self.arrange and event.source() is self and self.selected_rows())
+
+    def dragEnterEvent(self, event):
+        event.setDropAction(Qt.CopyAction)
+        event.setAccepted(self._may_drop(event))
+
+    def dragMoveEvent(self, event):
+        if self._may_drop(event):
+            pos, bar, edge = event.position().toPoint(), self.verticalScrollBar(), 28
+            if pos.y() < edge or pos.y() > self.viewport().height() - edge:  # am Rand weiterrollen
+                bar.setValue(bar.value() + (-ROW_H if pos.y() < edge else ROW_H) // 2)
+            self._line = self._drop_row(pos)
+            self.viewport().update()
+            event.setDropAction(Qt.CopyAction)
+            event.accept()
+        else:
+            event.ignore()
+
+    def _drop_row(self, pos):
+        row = self.rowAt(pos.y())
+        return self.model().rowCount() if row < 0 else row + (pos.y() > self.rowViewportPosition(row) + ROW_H // 2)
+
+    def dragLeaveEvent(self, _event):
+        self._line = None
+        self.viewport().update()
+
+    def dropEvent(self, event):
+        self._line = None
+        self.viewport().update()
+        if self._may_drop(event):
+            event.setDropAction(Qt.CopyAction)
+            event.accept()
+            self.arrange(self.selected_rows(), self._drop_row(event.position().toPoint()))
+
     def set_hint(self, text):
         self._hint = text
         self.viewport().update()
@@ -679,3 +722,7 @@ class TrackTable(QTableView):
             p = QPainter(self.viewport())
             p.setPen(theme.color("dim"))
             p.drawText(QRectF(self.viewport().rect()), Qt.AlignCenter | Qt.TextWordWrap, self._hint)
+        elif self._line is not None:
+            last = self._line >= self.model().rowCount()
+            y = self.rowViewportPosition(self._line - last) + (ROW_H if last else 0)
+            QPainter(self.viewport()).fillRect(QRect(0, max(0, y - 1), self.viewport().width(), 2), theme.color("acc"))

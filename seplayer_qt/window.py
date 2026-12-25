@@ -22,7 +22,7 @@ from PySide6.QtWidgets import (QApplication, QFileDialog, QHBoxLayout, QInputDia
                                QSystemTrayIcon, QVBoxLayout, QWidget, QWidgetAction)
 
 from seplayer import artistpic, check, compared, discogs, djlists, djtags, genres, gonic, inbox, marks, missing, mixplan, plays, rounds, smart, spelling
-from seplayer import traktor
+from seplayer import traktor, traktorlists
 from seplayer import state as statelib
 from seplayer.fileops import rename_folder
 from seplayer import tags as taglib
@@ -133,6 +133,9 @@ def hit_code(x, y, width, height, edge, vertical=True):
     return ((13, 12, 14), (10, HTCLIENT, 11), (16, 15, 17))[row][col]
 
 
+TRAKTOR = "traktor:"   # DJ-Seite: statt eines Tags eine Liste aus Traktor
+
+
 class MainWindow(QMainWindow):
     def __init__(self, app):
         self._frameless = False
@@ -165,6 +168,7 @@ class MainWindow(QMainWindow):
         self._length = 0          # Gesamtdauer der angezeigten Titel
         self._cover_path = None
         self._mini_restore = None
+        self._traktor_paths = []  # offene Traktor-Liste, auch was hier fehlt
         self._dj = None      # gezeigter DJ-Tag, z. B. „Breakcore/New“
         self._album = False  # zeigt die Liste gerade die Albumseite?
         self._head = None  # Album im großen Kopf, auf der Albumseite oder neben dem Baum
@@ -570,6 +574,12 @@ class MainWindow(QMainWindow):
         bar.other.connect(self._overrule)
         bar.undo.connect(lambda kind: self._set_fine(kind, False))
         self.library.dj.chosen.connect(self.show_dj)
+        self.library.dj.traktor.clicked.connect(lambda: self._toggle_traktor())
+        self.library.traktor.chosen.connect(lambda key: self.show_dj(TRAKTOR + key))
+        self.library.traktor.new.clicked.connect(lambda: self._new_traktor())
+        self.library.traktor.menu.connect(self._traktor_menu)
+        self.library.traktor.tree.dropped.connect(self._add_to_traktor)
+        self.table.take_out.connect(self._take_from_traktor)
         self.library.dj.comments.clicked.connect(self._show_old_comments)
         self.library.dj.plan.clicked.connect(self._show_mix)
         self.mix.closed.connect(lambda: self._show_mix(False))
@@ -659,6 +669,7 @@ class MainWindow(QMainWindow):
         self.traktor = TraktorSync(self)
         self.traktor.write, self.traktor.ask, self.traktor.settle = self._from_traktor, self._ask_traktor, self._settle_traktor
         self.traktor.choose = self._choose_newer
+        self.traktor.listed.connect(self._fill_traktor)
         self.traktor.note.connect(lambda text, running: self.message(text, 60000 if running else 15000))
         self.link.stars_missing.connect(self._stars_from_server)
         self.link.refreshed.connect(self._look_at_phone)
@@ -1033,6 +1044,7 @@ class MainWindow(QMainWindow):
         if not paths:
             return
         self.link.moved(paths)
+        self.traktor.lists.moved(paths)
         self.round.moved(paths)
         self.history.moved(paths)
         if self.plans.moved(paths):
@@ -1566,8 +1578,12 @@ class MainWindow(QMainWindow):
 
     # ---------- DJ-Tags ----------
     def show_dj(self, want=None):
-        """DJ-Seite: alle Titel der Sammlung mit diesem Tag."""
-        want = djtags.tidy(want or self.state.get("dj_want") or djtags.GROUPS[1])
+        """DJ-Seite: alle Titel der Sammlung mit diesem Tag oder, mit `TRAKTOR` davor, eine Liste aus Traktor."""
+        want, playlist = want or self.state.get("dj_want") or djtags.GROUPS[1], None
+        if want.startswith(TRAKTOR):
+            playlist = self.traktor.lists.get(want[len(TRAKTOR):]) if self.traktor.on else None
+        if not playlist:
+            want = djtags.GROUPS[1] if want.startswith(TRAKTOR) else djtags.tidy(want)
         self.state["dj_want"] = want
         if self._folder:
             self.state["last_folder"] = self._folder
@@ -1576,8 +1592,167 @@ class MainWindow(QMainWindow):
         self.dj.refresh(gonic.load_config().get("music_dir"))
         self._folder, self._recursive = None, False
         self.model.set_tracks([])
-        self._load(self.dj.paths(want), False, None, dj=want)
+        self._traktor_paths = playlist.paths if playlist else []
+        paths = [p for p in playlist.paths if os.path.isfile(p)] if playlist else self.dj.paths(want)
+        self._load(paths, False, None, dj=want)
+        self.library.traktor.show_current(self._shown_traktor())
+        self._traktor_hint()
         self._update_dj_head()
+
+    # ---------- Traktors eigene Listen ----------
+    def _dj_name(self):
+        playlist = self.traktor.lists.get(self._shown_traktor()) if self._shown_traktor() else None
+        return f"Traktor: {playlist.name}" if playlist else self._dj.replace("/", " ")
+
+    def _shown_traktor(self):
+        """Kennung der offenen Traktor-Liste, sonst leer."""
+        return self._dj[len(TRAKTOR):] if self._dj and self._dj.startswith(TRAKTOR) else ""
+
+    def _toggle_traktor(self):
+        pane = self.library.traktor
+        self.state["traktor_lists"] = on = pane.isHidden()
+        self._fill_traktor()
+        if on and pane.isHidden():  # kein Platz für beides
+            self._show_mix(False)
+
+    def _fill_traktor(self):
+        """Leiste, Knopf und, falls Traktor die offene Liste geändert hat, die Titel."""
+        sync, head, pane = self.traktor, self.library.dj, self.library.traktor
+        lists = sync.lists.all() if sync.on else []
+        on = bool(lists) and self.state.get("traktor_lists", True)
+        head.traktor.setVisible(bool(lists))
+        head.traktor.setChecked(on)
+        self.library.show_traktor(on)
+        if not lists:
+            return
+        pane.fill(lists, sync.lists.waiting)
+        self._traktor_hint()
+        key = self._shown_traktor()
+        now = sync.lists.get(key) if key else None
+        if key and (now is None or now.paths != self._traktor_paths) and self._may_update():
+            self.show_dj(self._dj)
+
+    def _traktor_hint(self):
+        sync, key = self.traktor, self._shown_traktor()
+        strange, n = len(sync.lists.strangers(key)) if key else 0, sync.lists.waiting()
+        if strange:
+            text = (f"{'Einen Titel' if strange == 1 else f'{strange} Titel'} dieser Liste kennt Traktor noch nicht. Zieh "
+                    f"{'ihn' if strange == 1 else 'sie'} einmal in seine Sammlung, dann {'kommt er' if strange == 1 else 'kommen sie'} dazu.")
+        elif n:
+            text = f"{'1 geänderte Liste kommt' if n == 1 else f'{n} geänderte Listen kommen'} nach Traktor, sobald es zu ist."
+            if sync.fresh:
+                text += " Dafür fehlt noch der erste Sterne-Abgleich (Einstellungen, Traktor)."
+        else:
+            text = "Alles gleich wie in Traktor. Titel zum Hinzufügen auf eine Liste ziehen."
+        self.library.traktor.status.setText(text)
+
+    def _change_traktor(self, key, paths, text):
+        try:
+            self.traktor.lists.change(key, paths)
+        except (OSError, traktor.TraktorError) as exc:
+            QMessageBox.warning(self, "Traktor-Listen", str(exc))
+            return
+        if self._shown_traktor() == key:  # ohne die Dateien neu zu lesen
+            tracks, scroll = {t["path"]: t for t in self.model.tracks}, self.table.verticalScrollBar().value()
+            self._traktor_paths = list(paths)
+            self.model.set_tracks([tracks[p] for p in paths if p in tracks])
+            self.table.verticalScrollBar().setValue(scroll)
+            self._update_view()
+        self.traktor.edited()
+        self.message(text, 7000)
+
+    def _add_to_traktor(self, key, paths):
+        playlist = self.traktor.lists.get(key)
+        if not playlist:
+            return
+        have = set(map(traktorlists.norm, playlist.paths))
+        new = [p for p in dict.fromkeys(paths) if traktorlists.norm(p) not in have]
+        if not new:
+            self.message(f"Schon alle in „{playlist.name}“")
+            return
+        twice = len(set(paths)) - len(new)
+        shown = self._shown_traktor() == key
+        self._change_traktor(key, playlist.paths + new, f"{len(new)} Titel in die Traktor-Liste „{playlist.name}“"
+                             + (f", {twice} waren schon drin" if twice else ""))
+        if shown:
+            self.show_dj(self._dj)
+
+    def _new_traktor(self, paths=()):
+        text, ok = QInputDialog.getText(self, "Neue Traktor-Liste", "Name der Liste:")
+        name = " ".join(text.split())
+        if not ok or not name:
+            return
+        if any(p.name.casefold() == name.casefold() for p in self.traktor.lists.all()):
+            self.message(f"Eine Liste „{name}“ gibt es in Traktor schon")
+            return
+        key = self.traktor.lists.create(name, paths)
+        self.traktor.edited()
+        if not paths:
+            self.show_dj(TRAKTOR + key)
+        self.message(f"Traktor-Liste „{name}“ angelegt" + (f", {len(paths)} Titel darin" if paths else ""), 7000)
+
+    def _own_order(self):
+        return self.table.horizontalHeader().sortIndicatorSection() < 0 and self.proxy.rowCount() == self.model.rowCount()
+
+    def _traktor_rows(self, rows):
+        """Stellen in der Liste zu diesen Zeilen: Titel, die hier fehlen, stehen dort trotzdem."""
+        here = {t["path"] for t in self.model.tracks}
+        spots = [n for n, p in enumerate(self._traktor_paths) if p in here]
+        return [spots[self.proxy.source_row(r)] for r in rows]
+
+    def _arrange_traktor(self, rows, before):
+        key = self._shown_traktor()
+        if self._loader or not key:
+            return
+        if not self._own_order():
+            self.message("Umordnen geht nur in der Reihenfolge der Liste, ohne Sortierung und Filter. Öffne sie einmal neu.", 7000)
+            return
+        paths, chosen = self._traktor_paths, self._traktor_rows(rows)
+        at = self._traktor_rows([before])[0] if before < self.proxy.rowCount() else len(paths)
+        taken = set(chosen)
+        left = [p for n, p in enumerate(paths[:at]) if n not in taken]
+        new = left + [paths[n] for n in chosen] + [p for n, p in enumerate(paths) if n >= at and n not in taken]
+        if new != paths:
+            self._change_traktor(key, new, f"{len(rows)} Titel verschoben")
+            self.table.select_paths([paths[n] for n in chosen], paths[chosen[0]], 0)
+
+    def _take_from_traktor(self):
+        key, rows = self._shown_traktor(), self.table.selected_rows()
+        if not key or not rows or self._loader:
+            return
+        gone = set(self._traktor_rows(rows))
+        name = self.traktor.lists.get(key).name
+        self._change_traktor(key, [p for n, p in enumerate(self._traktor_paths) if n not in gone],
+                             f"{len(rows)} Titel aus der Traktor-Liste „{name}“ entfernt. Die Dateien bleiben.")
+
+    def _traktor_menu(self, key, pos):
+        m, playlist = QMenu(self), self.traktor.lists.get(key)
+        if not playlist:
+            return
+        m.setAttribute(Qt.WA_DeleteOnClose)
+        m.addAction("Öffnen", lambda: self.show_dj(TRAKTOR + key))
+        if self.traktor.lists.waiting(key):
+            m.addAction("Neue Liste wieder verwerfen" if self.traktor.lists.fresh(key) else "Meine Änderungen verwerfen",
+                        lambda: self._discard_traktor(key))
+        m.popup(pos)
+
+    def _discard_traktor(self, key):
+        self.traktor.lists.discard(key)
+        self.traktor.edited()
+
+    def _add_traktor_menu(self, menu, paths):
+        sub, folders = menu.addMenu("Zu Traktor-Liste hinzufügen"), {}
+        sub.addAction("Neue Liste …", lambda: self._new_traktor(paths))
+        sub.addSeparator()
+        for p in self.traktor.lists.all():
+            at = sub
+            for n, name in enumerate(p.folder):
+                place = p.folder[:n + 1]
+                if place not in folders:
+                    folders[place] = at.addMenu(name.replace("&", "&&"))
+                at = folders[place]
+            at.addAction(p.name.replace("&", "&&"), lambda key=p.id: self._add_to_traktor(key, paths))
+        return sub
 
     # ---------- Mix-Plan ----------
     def _show_mix(self, on):
@@ -1595,6 +1770,7 @@ class MainWindow(QMainWindow):
         self.library.dj.plan.setChecked(on)
         if on == self.mix.isHidden():
             self.library.show_plan(on)
+        self.table.arrange = self._arrange_traktor if self._shown_traktor() else None
         self.table.carry = (lambda: start_drag(self.table, self.selected_tracks())) if self._dj else None
         if on:
             self.collect.hide()
@@ -1720,7 +1896,8 @@ class MainWindow(QMainWindow):
         if not self._dj:
             return
         head = self.library.dj
-        head.show_tags(self._dj, self.dj.known(), self.dj.mixes(self._dj.split("/")[0]))
+        want = "" if self._shown_traktor() else self._dj
+        head.show_tags(want, self.dj.known(), self.dj.mixes(want.split("/")[0]))
         done, total = self.dj.state
         head.status.setText("" if not self.dj.scanning else
                             f"Lese Tags der Sammlung … {done} von {total}" if total else "Lese Tags der Sammlung …")
@@ -1729,7 +1906,7 @@ class MainWindow(QMainWindow):
 
     def _on_dj_index(self, scanned):
         self._update_dj_head()
-        if scanned and self._dj and self.pages.currentWidget() is self.library and not self.table.selected_rows() \
+        if scanned and self._dj and not self._shown_traktor() and self.pages.currentWidget() is self.library and not self.table.selected_rows() \
                 and {t["path"] for t in self.model.tracks} != set(self.dj.paths(self._dj)):
             self.show_dj(self._dj)
 
@@ -3355,6 +3532,16 @@ class MainWindow(QMainWindow):
             sub = self._add_playlist_menu(m, lambda: paths)
             sub.setTitle(sub.title() + n)
             actions.append(sub.menuAction())
+        if self.traktor.on and self.traktor.lists.all():
+            sub = self._add_traktor_menu(m, [t["path"] for t in tracks])
+            sub.setTitle(sub.title() + n)
+            actions.append(sub.menuAction())
+        if self._shown_traktor():
+            a = QAction("Aus Traktor-Liste entfernen" + n, m)
+            a.triggered.connect(self._take_from_traktor)
+            a.setShortcut(QKeySequence(Qt.Key_Delete))
+            a.setShortcutContext(Qt.WidgetShortcut)
+            actions.append(a)
         if self._playlist and self._playlist.own:
             a = QAction("Aus Playlist entfernen" + n, m)
             a.triggered.connect(self._remove_from_playlist)
@@ -3475,6 +3662,8 @@ class MainWindow(QMainWindow):
             hint = "Dazu passt gerade kein Titel in deiner Sammlung" if self._playlist.id.startswith(SMART) else \
                 "Kein Titel dieser Playlist liegt auf diesem Rechner" if self._playlist.entries \
                 else "Diese Playlist ist leer"
+        elif self._shown_traktor():
+            hint = "Kein Titel dieser Liste liegt auf diesem Rechner" if self._traktor_paths else "Diese Liste ist leer"
         elif self._dj:
             hint = "Noch kein Titel mit diesem DJ-Tag. Setze ihn mit dem DJ-Knopf unten oder in der Spalte „DJ“."
         else:
@@ -3482,7 +3671,7 @@ class MainWindow(QMainWindow):
         self.table.set_hint(hint)
         self.top.collect_btn.setVisible(self.link.sync is not None and self._mini_restore is None)
         self._update_nav()
-        self.library.title.setText(self._playlist.name if self._playlist else self._dj.replace("/", " ") if self._dj else
+        self.library.title.setText(self._playlist.name if self._playlist else self._dj_name() if self._dj else
                                    display_name(self._folder) if self._folder else "")
         self._show_head()
         self._note_place()
@@ -3577,6 +3766,8 @@ class MainWindow(QMainWindow):
         if shown:
             text += f"  ·  {format_time(self._length)}"
         missing = len(self._playlist.entries) - len(self._entries) + self._playlist.hidden if self._playlist else 0
+        if self._shown_traktor() and not self._loader:
+            missing = len(self._traktor_paths) - total
         if missing:
             text += f"  ·  {missing} weitere nicht auf diesem Rechner"
         selected = self.selected_tracks()
@@ -3584,6 +3775,8 @@ class MainWindow(QMainWindow):
             text += f"  ·  {len(selected)} ausgewählt"
             if len(selected) > 1:
                 text += f" ({format_time(sum(t.get('duration') or 0 for t in selected))})"
+        elif self._shown_traktor():
+            text += "  ·  Ziehen ordnet um, Entf nimmt aus der Liste"
         elif self._dj:
             text += "  ·  Strg+A markiert alle, dann mit der Maus nach Traktor ziehen"
         self.foot.setText(text)

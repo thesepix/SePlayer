@@ -4,11 +4,12 @@ import time
 
 from PySide6.QtCore import QObject, QTimer, Signal
 
-from seplayer import traktor
+from seplayer import traktor, traktorlists
 
 LOOK_EVERY = 5     # Sekunden: so oft wird nachgesehen, ob Traktor offen ist und seine Sammlung geändert wurde
 AFTER_START = 10
 AFTER_RATING = 120  # so lange nach der letzten Bewertung: mehrere kommen zusammen dran
+AFTER_EDIT = 15     # nach der letzten Änderung an einer Traktor-Liste
 AFTER_ERROR = 300
 AT_ONCE = 5        # so viele Dateien werden geschrieben, bevor die Oberfläche wieder dran ist
 
@@ -18,8 +19,10 @@ class TraktorSync(QObject):
 
     Der erste Lauf beginnt nur auf Klick und schreibt erst nach der Rückfrage. Solange Traktor offen ist, passiert nichts."""
     note = Signal(str, bool)  # für die Statuszeile: Text, läuft noch
+    listed = Signal()         # Traktors Listen sind neu gelesen
     changed = Signal()        # `status` oder `busy` ist neu
     _progress = Signal(object, int, int)
+    _read = Signal(bool)
     _back = Signal(object, object, object)  # Lauf, Ergebnis, Fehler
 
     def __init__(self, parent=None):
@@ -29,6 +32,8 @@ class TraktorSync(QObject):
         self.settle = lambda plan: None                   # was bei verschiedenen Änderungen gilt
         self.choose = lambda newer: None                  # [(Datei, Sterne jetzt, in Traktor, sicher?)] -> Dateien oder None
         self.is_running = traktor.is_running
+        self.lists, self._reading, self._listed = traktorlists.Lists(), False, 0
+        self._read.connect(self._on_read)
         self.on, self.nml, self.status = False, "", ""
         self._last = ""          # wann zuletzt abgeglichen, leer: noch nie
         self._run = self._plan = None
@@ -59,6 +64,8 @@ class TraktorSync(QObject):
         self._last, self._hold = traktor.last_run(nml) if self.on else "", 0.0
         self._set("" if not self.on else f"Zuletzt abgeglichen: {self._last}" if self._last else
                   "Noch nie abgeglichen. Der erste Abgleich zeigt dir zuerst, was er ändern würde.")
+        self.lists.open(self.nml if self.on else "")
+        self.look_at_lists()
         if self.on:
             self._due = time.monotonic() + AFTER_START
             self._look.start()
@@ -70,6 +77,36 @@ class TraktorSync(QObject):
         self._run = self._plan = self._due = None
         self._look.stop()
         self._next.stop()
+
+    # --- Traktors Listen ---
+    def look_at_lists(self):
+        """Liest sie im Hintergrund, wenn sich die Sammlung geändert hat; das geht auch, während Traktor offen ist."""
+        if self._reading or not self.on:
+            self.listed.emit()
+            return
+        self._reading, lists = True, self.lists
+
+        def work():
+            try:
+                new = lists.look()
+            except (OSError, traktor.TraktorError):
+                new = False  # etwa gerade beim Schreiben erwischt: der nächste Blick kommt gleich
+            try:
+                self._read.emit(new)
+            except RuntimeError:
+                pass  # Programm inzwischen beendet
+        threading.Thread(target=work, name="traktorlisten", daemon=True).start()
+
+    def _on_read(self, new):
+        self._reading = False
+        if new:
+            self.listed.emit()
+
+    def edited(self):
+        """Eine Liste wurde in SePlayer geändert."""
+        if self.on:
+            self._due = time.monotonic() + AFTER_EDIT
+        self.listed.emit()
 
     def rated(self):
         if self.on and not self._writing:
@@ -96,6 +133,8 @@ class TraktorSync(QObject):
 
     # --- wann ---
     def _tick(self):
+        if self.on and not self._reading:
+            self.look_at_lists()
         if self.busy or not self._last:
             return
         if self.is_running():
@@ -210,7 +249,12 @@ class TraktorSync(QObject):
         self._next.stop()
         written, running = self._written, self.is_running
         self._set("Sterne nach Traktor schreiben …" if plan.to_nml or plan.scale else self.status)
-        self._work(lambda _run: traktor.finish(plan, written, running))
+
+        def work(_run):
+            traktor.finish(plan, written, running)
+            self._listed = 0
+            self._listed = self.lists.write(running)
+        self._work(work)
 
     def _finished(self):
         plan, self._plan = self._plan, None
@@ -224,7 +268,10 @@ class TraktorSync(QObject):
             self._seen = None
         parts = [f"{traktor.number(n)} {text}" for n, text in ((len(plan.to_nml), "nach Traktor"),
                                                                (len(self._written), "in die Dateien")) if n]
-        text = "Sterne mit Traktor abgeglichen" + (": " + ", ".join(parts) if parts else ", alles gleich")
+        if self._listed:
+            parts.append("1 geänderte Liste nach Traktor" if self._listed == 1 else f"{self._listed} geänderte Listen nach Traktor")
+        self.listed.emit()
+        text = "Mit Traktor abgeglichen" + (": " + ", ".join(parts) if parts else ", alles gleich")
         if self._stuck:
             text += f". {self._stuck} Dateien ließen sich nicht ändern, neuer Versuch beim nächsten Mal"
         new = [c for c in plan.conflicts if c not in self._told]

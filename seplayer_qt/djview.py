@@ -48,6 +48,10 @@ class DjHead(QFrame):
         self.comments.setCursor(Qt.PointingHandCursor)
         top.addWidget(self.comments)
         top.addSpacing(8)
+        self.traktor = _chip("Traktor-Listen")
+        self.traktor.setToolTip("Traktors eigene Playlists zeigen und bearbeiten")
+        self.traktor.hide()
+        top.addWidget(self.traktor)
         self.plan = _chip("Mix-Plan")
         self.plan.setToolTip("Titel für einen Mix zusammenschieben")
         top.addWidget(self.plan)
@@ -87,7 +91,7 @@ class DjHead(QFrame):
             chip.setChecked(g == group)
         others = sorted({t.split("/")[0] for t in known} - set(self.group_chips), key=str.casefold)
         self._fill(self.more, "Weitere", others, group if group not in self.group_chips else "", "")
-        plain = group not in djtags.ASIDE
+        plain = bool(group) and group not in djtags.ASIDE   # leer: eine Traktor-Liste ist offen
         for s, chip in self.sub_chips.items():
             chip.setChecked(s == sub.split("/")[0])
             chip.setVisible(plain)

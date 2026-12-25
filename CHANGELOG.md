@@ -14,6 +14,8 @@ Tags nie löschen/re-pushen). Nie unfertiges auf `main` — WIP auf Branch `wip/
 - Prüfen → „Überflüssige Einträge“: Kontrollliste für doppelte Albumkünstler und uralte Traktor-Felder, mit Rückweg (`tidy.py`).
 - Ordner mit lauter Einzeltiteln werden am Inhalt erkannt: Nummern, Dateinamen und Cover sind dort keine Fehler. Ohne
   Titelnummer lässt „Auto-Organize“ die Nummer weg, statt durchzuzählen.
+- DJ-Seite: Traktors eigene Listen zeigen und bearbeiten (hinzufügen, entfernen, umordnen, neu anlegen). Geschrieben wird erst,
+  wenn Traktor zu ist, mit Sicherung; Änderungen auf beiden Seiten werden zusammengeführt (`traktorlists.py`, `traktorpane.py`).
 - `Cover_Default.jpg` im Musikordner ist das Standardbild: überall gezeigt, wo es liegt, auf Klick in Ordner ohne Bild gelegt.
 - „Online nachschlagen“ für einzelne Titel (`songs.py`) und „Groß- und Kleinschreibung“ (`spelling.py`), beide mit Häkchen.
 

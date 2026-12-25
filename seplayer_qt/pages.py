@@ -17,6 +17,7 @@ from .djview import DjHead
 from .headside import ArtistPicture, MoreAlbums
 from .home import Section
 from .library import LetterBar
+from .traktorpane import TraktorPane
 from .widgets import CoverView, IconButton
 
 
@@ -336,7 +337,14 @@ class LibraryPage(QWidget):
         below.addWidget(self.check, 1)
         below.addWidget(self.beside)
         rl.addLayout(below)
-        rl.addWidget(table, 1)
+        self.traktor = TraktorPane()   # nur auf der DJ-Seite
+        self.traktor.hide()
+        self._traktor_on = False
+        middle = QHBoxLayout()
+        middle.setSpacing(0)
+        middle.addWidget(self.traktor)
+        middle.addWidget(table, 1)
+        rl.addLayout(middle, 1)
 
         self.split = QSplitter(Qt.Horizontal)
         self.split.setHandleWidth(1)
@@ -365,14 +373,25 @@ class LibraryPage(QWidget):
     def show_plan(self, on):
         self.plan.setVisible(on)
         self.table.set_compact(on)
+        self._fit_traktor()
         self._share()
 
     def set_mode(self, album, tree, dj=False):
         """Neben dem Baum bleibt der Kopf erst einmal, wie er ist: `set_head` folgt, sobald die Titel da sind."""
         self.dj.setVisible(dj)
+        self._fit_traktor()
         self.folders.setVisible(tree)
         self.set_head(album or tree and self._wants_head)
         self._share()
+
+    def show_traktor(self, on):
+        self._traktor_on = on
+        self._fit_traktor()
+
+    def _fit_traktor(self):
+        """In schmalen Fenstern bleibt der Platz für die Titel."""
+        room = self.width() - (0 if self.plan.isHidden() else self.plan_width)
+        self.traktor.setVisible(self._traktor_on and not self.dj.isHidden() and room >= 520)
 
     def set_head(self, album):
         """Großer Albumkopf statt der schmalen Zeile; neben dem Baum wandert das Filterfeld mit hinein."""
@@ -423,6 +442,7 @@ class LibraryPage(QWidget):
     def resizeEvent(self, event):
         super().resizeEvent(event)
         self._share()
+        self._fit_traktor()
 
     def take_focus(self):
         self.table.take_focus()

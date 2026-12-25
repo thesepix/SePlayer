@@ -154,6 +154,9 @@ QPushButton#tab {{ background: transparent; border: 0; border-radius: 12px; padd
     color: {c['dim']}; }}
 QPushButton#tab:hover {{ background: {c['hover']}; color: {c['fg']}; }}
 QPushButton#tab:checked {{ background: {c['sel_idle']}; color: {c['fg']}; }}
+#traktorpane {{ background: {c['side']}; border-right: 1px solid {c['line']}; }}
+#traktorlists {{ background: {c['side']}; border: 0; }}
+#traktorlists::item {{ padding: 3px 4px; }}
 #mixpanel QPushButton {{ padding-left: 8px; padding-right: 8px; }}
 #mixpanel {{ background: {c['side']}; border-left: 1px solid {c['line']}; }}
 QListWidget#plan {{ background: {c['side']}; border: 0; border-top: 1px solid {c['line']}; border-radius: 0; padding: 0; }}
