@@ -215,6 +215,11 @@ class FolderModel(QStandardItemModel):
         return self.index(row, 0, parent)
 
 
+MOVES = {Qt.Key_Up: QAbstractItemView.MoveUp, Qt.Key_Down: QAbstractItemView.MoveDown,
+         Qt.Key_PageUp: QAbstractItemView.MovePageUp, Qt.Key_PageDown: QAbstractItemView.MovePageDown,
+         Qt.Key_Home: QAbstractItemView.MoveHome, Qt.Key_End: QAbstractItemView.MoveEnd}
+
+
 class _Delegate(QStyledItemDelegate):
     def sizeHint(self, option, index):
         return QSize(60, 27 if index.data(KIND) == "head" else ROW_H)
@@ -476,6 +481,9 @@ class FolderTree(QTreeView):
                 if cur.isValid() and not below.isValid():
                     self.leave.emit(1 if key == Qt.Key_Down else -1)
                     return
+            if key in MOVES:  # selbst bewegen: ist die Zeile weiter eingerückt als der Baum breit, verliert Qt die Auswahl
+                self._move_to(self.moveCursor(MOVES[key], Qt.NoModifier))
+                return
         self._by_key = True
         super().keyPressEvent(event)
         self._by_key = False

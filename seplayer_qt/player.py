@@ -5,9 +5,10 @@ Ordner (wie bisher), Loop aus/alle/einer, Track-Ende -> nächster Titel.
 """
 import contextlib
 import os
+import time
 import threading
 
-from PySide6.QtCore import QObject, QTimer, QUrl, Signal
+from PySide6.QtCore import QCoreApplication, QEventLoop, QObject, QTimer, QUrl, Signal
 from PySide6.QtMultimedia import QAudioOutput, QMediaDevices, QMediaPlayer
 
 from seplayer import loudness
@@ -284,6 +285,10 @@ class Player(QObject):
         pos, was_playing = self.resume_position(), self.is_playing()
         if self.mp.mediaStatus() == QMediaPlayer.LoadingMedia:  # zweites Schreiben kurz nach dem ersten
             was_playing = not self._pending_pause
+            self._finish_loading()
+            if self.current is not cur:  # ließ sich nicht abspielen, inzwischen läuft der nächste
+                yield
+                return
         self.mp.setSource(QUrl())  # Handle freigeben
         try:
             yield
@@ -294,6 +299,12 @@ class Player(QObject):
                 self._load(self.index, start=pos, paused=not was_playing)
 
     # --- intern ---
+    def _finish_loading(self, patience=3.0):
+        """Mitten im Laden gibt Qt die Datei erst frei, wenn seine Ereignisse drankommen; bloßes Warten hilft da nicht."""
+        end = time.monotonic() + patience
+        while self.mp.mediaStatus() == QMediaPlayer.LoadingMedia and time.monotonic() < end:
+            QCoreApplication.processEvents(QEventLoop.ExcludeUserInputEvents, 20)
+
     def _on_position(self, ms):
         self.position_changed.emit(ms / 1000.0, self.duration())
 

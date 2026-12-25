@@ -229,6 +229,20 @@ class TestTree(QtCase):
         self.assertEqual(self.win.model.rowCount(), 4)
         self.assertIsNotNone(self.playing())
 
+    def test_arrows_work_deeper_than_the_tree_is_wide(self):
+        """So weit eingerückt, dass für die Zeile keine Breite bleibt: Qt verlor dort die Auswahl."""
+        deep = [f"e{n}" for n in range(12)]
+        for name in ("A", "B"):
+            os.makedirs(self.path(*deep, name))
+        self.open(*deep, "B")
+        self.assertLess(self.tree.visualRect(self.tree.currentIndex()).width(), 0)
+        for key, name in ((Qt.Key_Up, "A"), (Qt.Key_Up, "Alle"), (Qt.Key_Down, "A"), (Qt.Key_Down, "B")):
+            self.key(key)
+            self.assertEqual(self.current(), name)
+        for key in (Qt.Key_Home, Qt.Key_End, Qt.Key_PageUp, Qt.Key_PageDown):
+            self.key(key)
+            self.assertTrue(self.tree.currentIndex().isValid())
+
     def test_backspace_goes_up_and_folds(self):
         self.open("Music", "Album1")
         music = self.tree.currentIndex().parent()
@@ -2157,7 +2171,7 @@ class TestMissing(QtCase):
             self.settle()
             self.assertEqual((title.text(), title.linked), (name, linked))
             if name == "Band":                                   # keine eigenen Titel: die Seite steht neben dem Baum
-                self.assertIs(win.library.shown_artist, win.artist)
+                self.wait(lambda: win.library.shown_artist is win.artist, msg="Künstlerseite")
                 self.assertIs(win.pages.currentWidget(), win.library)
                 win.show_artist(win._folder)
                 self.assertIs(win.pages.currentWidget(), win.artist)
@@ -3156,6 +3170,17 @@ class TestDialogs(QtCase):
         self.loaded()
         self.assertEqual(sorted(os.listdir(self.path("Aaron"))), ["01 Alpha.wav", "02 - Beta.wav"])
         self.assertEqual(self.playing(), self.path("Aaron", "01 Alpha.wav"))
+
+    def test_rename_while_the_title_is_still_loading(self):
+        self.open("Aaron")
+        self.win.play_row(0)  # ohne Pause danach: Qt lädt noch und hält die Datei offen
+        d = dialogs.OrganizeDialog(self.win, [self.win._track_at(0)], self.win.player.release_file, self.win._reload)
+        d.pattern.setText("# title")
+        d.rename()
+        self.loaded()
+        self.assertEqual(self.warnings, [])
+        self.assertEqual(self.playing(), self.path("Aaron", "01 Alpha.wav"))
+        self.wait(self.win.player.is_playing, msg="spielt weiter")
 
     def test_titles_from_filenames_asks_first(self):
         self.open("Aaron")
