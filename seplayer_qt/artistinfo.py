@@ -24,6 +24,7 @@ class InfoJob:
     key: str
     id: str                                        # Nummer bei Discogs oder leer
     covers: list = field(default_factory=list)     # [(Kennung, dieselbe Platte bei Discogs oder leer)]
+    urls: dict = field(default_factory=dict)       # {Kennung: Adresse des Covers}, soweit schon bekannt
 
 
 def shrink(data):
@@ -117,12 +118,12 @@ class ArtistInfos(QObject):
                 changed = True
                 cache.save_info(job.key, info)
                 self.info.emit(job.key, info)
-            for which, twin in job.covers[:COVERS]:
+            for which, twin in job.covers if job.urls or shown else job.covers[:COVERS]:
                 if halted():
                     return None
                 data = cache.cover(which)
                 if data is None and self.online:
-                    known = info.covers if info else {}
+                    known = {**job.urls, **(info.covers if info else {})}
                     url = known.get(which) or known.get(twin) or ("" if which.startswith("d:") else artistinfo.ARCHIVE.format(which))
                     if not url:
                         continue

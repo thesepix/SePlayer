@@ -23,7 +23,7 @@ try:
     from PySide6.QtGui import QColor, QDragEnterEvent, QDropEvent, QImage
     from PySide6.QtTest import QTest
     from PySide6.QtWidgets import QApplication, QMessageBox
-    from seplayer_qt import albums, artistinfo, covermaker, dialogs, djsync, djview, missingview, mixpanel, models, smartview, watch, window
+    from seplayer_qt import albums, artistinfo, covermaker, dialogs, djsync, djview, labelpage, missingview, mixpanel, models, smartview, watch, window
     from seplayer_qt.library import PATH
     from seplayer_qt.models import COLUMN_IDS, RATING_COL, TITLE_COL
     from seplayer_qt.stars import STAR_GAP, STAR_SIZE, stars_rect
@@ -34,7 +34,7 @@ except ImportError:
     HAVE_QT = False
 
 from fake_gonic import PASSWORD, USER, FakeGonic
-from fake_musicbrainz import FakeMusicBrainz, details, master, pressing
+from fake_musicbrainz import FakeMusicBrainz, details, issue, master, pressing
 from test_loudness import tone
 from test_traktor import make_nml
 from test_traktorlists import add_lists
@@ -2236,6 +2236,61 @@ class TestMissing(QtCase):
         self.settle(300)
         self.assertIsNone(win.library.shown_artist)
         self.assertEqual(win.model.rowCount(), 4)
+
+    def test_label_page(self):
+        folder, source = os.path.join(self.base, "#Label", "Klein"), self.path("Music", "Album1", "01 - Alpha.wav")
+        for album in ("(LAB001) Anna - Eins", os.path.join("Alben", "(LAB002) Bert - Zwei")):
+            os.makedirs(os.path.join(folder, album))
+            shutil.copy(source, os.path.join(folder, album))
+        self.fake.labels = [("l1", "Klein", [
+            issue("1", "g1", "Eins", "Anna", "LAB001"), issue("2", "g2", "Zwei", "Bert", "LAB002"), issue("4", "g4", "Vier", "Cleo", "LAB004"),
+            issue("3", "g3", "Drei", "Anna", "LAB003"), issue("5", "g5", "Album1", "Band", "LAB005"), issue("6", "g6", "Hemd", "Dora", "SHIRT1")])]
+        raw = QByteArray()
+        buffer = QBuffer(raw)
+        buffer.open(QIODevice.WriteOnly)
+        image = QImage(300, 300, QImage.Format_RGB32)
+        image.fill(QColor("red"))
+        image.save(buffer, "PNG")
+        self.fake.fronts = {"g3": bytes(raw)}
+        self.start(missing_on=True)
+        patch = mock.patch.object(labelpage, "AGAIN", 0.2)       # erst überlastet, dann von selbst noch einmal
+        patch.start()
+        self.addCleanup(patch.stop)
+        self.fake.busy = 4
+        win, page = self.win, self.win.label
+        win.goto_folder(folder)
+        self.wait(lambda: page.result and page.result.known, msg="auf das Label")
+        self.assertIs(win.library.shown_artist, page)
+        self.assertEqual([b.text() for b in page.tabs.values()], ["Bei dir (2)", "Fehlt dir (2)", "Weitere vom Label (1)"])
+        self.assertIn("1 hast du an anderer Stelle", page.count.text())
+        QTest.mouseClick(page.tabs["lost"], Qt.LeftButton)
+        names = lambda: [page.lost.item(i).data(albums.ALBUM).name for i in range(page.lost.count())]
+        self.assertEqual((names(), page.lost.isVisible(), page.view.isVisible()), (["Drei", "Vier"], True, False))
+        self.assertEqual(page.lost.item(0).data(albums.ALBUM).artist, "LAB003  ·  Anna  ·  2005")
+        self.wait(lambda: "g3" in page.lost.covers, msg="auf das Cover")
+        page.menu.emit(page.covers_wanted()[1], QPoint(50, 50))
+        menu = self.app.activePopupWidget()
+        self.assertIn("Bei Discogs suchen", [a.text() for a in menu.actions()])
+        next(a for a in menu.actions() if a.text() == "Will ich nicht").trigger()
+        menu.close()
+        self.assertEqual(names(), ["Drei"])
+        asked = len(self.fake.calls)
+        page.tabs["mine"].click()
+        page.view.opened.emit(page.view.item(0).data(albums.ALBUM))
+        self.settle(300)
+        self.assertEqual((win.library.shown_artist, win.library.table.isVisible(), win.library.album.artist.text()), (None, True, "Klein"))
+        win.library.album.artist.click()                       # zurück zum Label
+        self.settle(400)
+        self.assertIs(win.library.shown_artist, page)
+        win.show_label(folder)                                 # für sich
+        self.assertEqual((win.pages.currentWidget() is page, page.folder.isHidden(), win._place()), (True, False, ("label", folder)))
+        page.folder.click()
+        self.settle(400)
+        self.assertIs(win.library.shown_artist, page)
+        self.assertFalse([c for c in self.fake.calls[asked:] if "label" in c[0] or "label" in c[1]])   # gemerkt
+        win.goto_folder(os.path.join(self.base, "Music"))
+        self.settle(400)
+        self.assertIsNot(win.library.shown_artist, page)
 
     def test_what_is_missing_is_worked_out_only_once(self):
         os.rename(os.path.join(self.base, "Music"), os.path.join(self.base, "Band"))

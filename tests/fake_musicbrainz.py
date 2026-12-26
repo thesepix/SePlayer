@@ -24,6 +24,7 @@ class FakeMusicBrainz:
         self.pressings = {}   # {Gruppe: [Ausgaben wie in der Antwort]}
         self.discogs_calls = []
         self.archive, self.fronts = [], {}   # gefragte Kennungen, {Kennung: Bild}
+        self.labels, self.label_pages = [], {}   # [(ID, Name, [Ausgaben])], {Nummer bei Discogs: (Name, [Einträge])}
         self.about, self.found = {}, []      # {Künstler: weitere Angaben}, Treffer der Suche nach seinen Platten
 
     def start(self, case):
@@ -51,7 +52,13 @@ class FakeMusicBrainz:
         if self.busy:
             self.busy -= 1
             raise urllib.error.HTTPError(request.full_url, 503, "busy", {}, None)
-        if url.path.endswith("/release") and "query" in params:
+        if url.path.endswith("/label"):
+            names = [n.casefold() for n in params["query"].split('"')[1::2]]
+            data = {"labels": [{"id": i, "name": n} for i, n, _r in self.labels if any(x in n.casefold() for x in names)]}
+        elif url.path.endswith("/release") and "label" in params:
+            rows, at = next(r for i, _n, r in self.labels if i == params["label"]), int(params["offset"])
+            data = {"release-count": len(rows), "releases": rows[at:at + int(params["limit"])]}
+        elif url.path.endswith("/release") and "query" in params:
             names = params["query"].split(" AND ")[0].casefold().split('"')[1::2]
             data = {"releases": [{**r, "score": 100} for rs in self.pressings.values() for r in rs if r["title"].casefold() in names]}
         elif url.path.endswith("/recording"):
@@ -80,6 +87,10 @@ class FakeMusicBrainz:
             raise fail(401)
         if path == "/oauth/identity":
             data = {"id": 1, "username": "hoerer"}
+        elif path == "/database/search" and params.get("type") == "label":
+            data = {"results": [{"id": i, "title": n, "type": "label"} for i, (n, _r) in self.label_pages.items()]}
+        elif path.startswith("/labels/"):
+            data = {"pagination": {"pages": 1}, "releases": self.label_pages[int(path.split("/")[2])][1]}
         elif path == "/database/search" and "type" not in params:
             data = {"pagination": {"pages": 1}, "results": self.found}
         elif path == "/database/search" and "track" in params:
@@ -113,6 +124,13 @@ def pressing(i, group, title, artist, tracks, day="", label="", catalog="", coun
             "label-info": [{"catalog-number": catalog, "label": {"name": label}}] if label else [],
             "media": [{"format": "CD", "tracks": [{"position": n, "title": t, "length": s * 1000, "artist-credit": credit,
                                                    "recording": {"id": f"rec-{t}"}} for n, (t, s) in enumerate(tracks, 1)]}]}
+
+
+def issue(i, group, title, artist, catalog, label="l1", kind="Album", day="2005", status="Official"):
+    """Ausgabe in der Liste eines Labels bei MusicBrainz."""
+    return {"id": i, "title": title, "date": day, "status": status, "artist-credit": [{"name": artist}],
+            "release-group": {"id": group, "title": title, "primary-type": kind, "secondary-types": []},
+            "label-info": [{"catalog-number": catalog, "label": {"id": label}}]}
 
 
 def single(i, title, form, year=2005, role="Main"):

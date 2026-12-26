@@ -21,7 +21,7 @@ from PySide6.QtWidgets import (QApplication, QFileDialog, QHBoxLayout, QInputDia
                                QMainWindow, QMenu, QMessageBox, QPushButton, QSplitter, QStackedWidget,
                                QSystemTrayIcon, QVBoxLayout, QWidget, QWidgetAction)
 
-from seplayer import artistpic, check, compared, discogs, djlists, djtags, genres, gonic, inbox, marks, missing, mixplan, plays, rounds, smart, spelling
+from seplayer import artistpic, check, compared, discogs, djlists, djtags, genres, gonic, inbox, labels, marks, missing, mixplan, plays, rounds, smart, spelling
 from seplayer import traktor, traktorlists
 from seplayer import state as statelib
 from seplayer.fileops import rename_folder
@@ -42,7 +42,8 @@ from .djsync import DjSync, PhoneDialog
 from .phoneinbox import PhoneInbox
 from .roundview import ROW, RoundPage, RoundSync
 from .gonic_link import GonicLink
-from .missingview import Finder, MissingPage
+from .labelpage import LabelFinder, LabelPage
+from .missingview import Finder, MissingPage, Row
 from .numbers import Padder, short_numbers
 from .onlineview import OnlineDialog
 from .songview import SongsDialog, SpellingDialog
@@ -304,8 +305,9 @@ class MainWindow(QMainWindow):
         self.search = self.library.filter
         self.saved, self.artist, self.results, self.home = SavedPage(), ArtistPage(), SearchPage(), HomePage()
         self.albums = self.saved.views["albums"]
+        self.label, self.labels = LabelPage(), LabelFinder(lambda: self.finder.token, self)
         self.pages = QStackedWidget()
-        for page in (self.library, self.saved, self.artist, self.results, self.home, self.check, self.again, self.lost,
+        for page in (self.library, self.saved, self.artist, self.label, self.results, self.home, self.check, self.again, self.lost,
                      self.stats, self.smart, self.facts):
             self.pages.addWidget(page)
         rl.addWidget(self.pages, 1)
@@ -506,6 +508,7 @@ class MainWindow(QMainWindow):
         self.library.letters.jump.connect(self._jump_letter)
         self.library.heart.clicked.connect(self._love_shown)
         self.artist.heart.clicked.connect(self._love_shown)
+        self.label.heart.clicked.connect(self._love_shown)
         head = self.library.album
         head.heart.clicked.connect(self._love_shown)
         head.play.clicked.connect(self._play_shown_album)
@@ -525,6 +528,7 @@ class MainWindow(QMainWindow):
         self.model.track_edited.connect(lambda _track: self._update_mine())
         head.again.clicked.connect(lambda: self._again_entry(self._head)[1]())
         self.artist.folder.clicked.connect(lambda: self.goto_folder(self.artist.path))
+        self.label.folder.clicked.connect(lambda: self.goto_folder(self.label.path))
         self.now.clicked.connect(self.show_playing)
         self.lists.folded.connect(lambda closed: self.state.update(playlists_closed=closed))
         self.top.collect_btn.clicked.connect(lambda: self._set_collect(self.collect.isHidden()))
@@ -545,7 +549,17 @@ class MainWindow(QMainWindow):
         self.lost.toggled.connect(self._toggle_missing)
         self.lost.list.menu.connect(self._missing_menu)
         self.lost.list.refused.connect(lambda row: self._miss(row, missing.NO))
-        self.library.title.clicked.connect(lambda: self.show_artist(self._folder))
+        self.library.title.clicked.connect(
+            lambda: (self.show_label if self._is_label(self._folder) else self.show_artist)(self._folder))
+        self.label.go.clicked.connect(self.show_missing)
+        self.label.again.clicked.connect(lambda: self._search_label(force=True))
+        self.label.other.clicked.connect(self._name_label)
+        self.label.menu.connect(self._label_menu)
+        self.label.refused.connect(lambda r: self._miss(self._label_row(r), missing.NO))
+        self.label.changed.connect(self._label_covers)
+        self.labels.found.connect(self.label.show_found)
+        self.infos.cover.connect(self.label.set_cover)
+        self._label_asked = None                 # (Ordner, Sammlung, Künstler, online) der letzten Suche
         self.artist.missing.clicked.connect(self._missing_of_artist)
         self.artist.more.connect(self._more_of_artist)
         self.artist.menu.connect(self._missing_menu)
@@ -559,6 +573,9 @@ class MainWindow(QMainWindow):
         self._beside = None                      # Stand der Sammlung, zu dem die Seite neben dem Baum gehört
         self._beside_timer = QTimer(self, singleShot=True, interval=250)
         self._beside_timer.timeout.connect(self._fill_lost)
+        self._beside_timer.timeout.connect(self._search_label)
+        self.finder.changed.connect(self._hide_unwanted)
+        self.finder.changed.connect(self._search_label)
         self._prepare = QTimer(self, singleShot=True, interval=20000)   # Vorrat für die Lieblingskünstler
         self._prepare.timeout.connect(self._prepare_infos)
         self.finder.changed.connect(lambda: self._prepare.isActive() or self._prepare.start())
@@ -1544,15 +1561,15 @@ class MainWindow(QMainWindow):
         self.message({missing.NO: f"„{row.title}“ ist ausgeblendet", missing.HAVE: f"„{row.title}“ zählt als vorhanden"}.get(
             what, f"„{row.title}“ wird wieder angezeigt"))
 
-    def _missing_menu(self, row, pos):
+    def _missing_menu(self, row, pos, artist="", twin=""):
         m = QMenu(self)
         m.setAttribute(Qt.WA_DeleteOnClose)
         entry = self.finder.entries.get(row.key)
         hidden = self.lost.tab == "hidden" and self.pages.currentWidget() is self.lost
         if row.release:
-            query = quote_plus(f"{entry.artist.name if entry else ''} {row.title}".strip())
+            query = quote_plus(f"{entry.artist.name if entry else artist} {row.title}".strip())
             own = row.release.id.startswith("d:")
-            there = row.release.id if own else entry.twin.get(row.release.id) if entry else None
+            there = row.release.id if own else entry.twin.get(row.release.id) if entry else twin
             pages = [("Bei Bandcamp suchen", f"https://bandcamp.com/search?q={query}"),
                      ("Bei Discogs ansehen", discogs.link(there)) if there else
                      ("Bei Discogs suchen", f"https://www.discogs.com/search/?q={query}&type=all")]
@@ -2652,7 +2669,7 @@ class MainWindow(QMainWindow):
 
     # ---------- Herzen: Künstler und Alben am Server, andere Ordner nur hier ----------
     def _tile_views(self):
-        return [*self.saved.views.values(), self.artist.view, self.artist.others, *self.results.rows(), *self.home.rows()]
+        return [*self.saved.views.values(), self.artist.view, self.artist.others, self.label.view, *self.results.rows(), *self.home.rows()]
 
     def _pinned(self, path):
         return any(same_path(path, f) for f in self.favorites)
@@ -2730,7 +2747,7 @@ class MainWindow(QMainWindow):
 
     def _shown_path(self):
         """Wovon das Herz (und Strg+D) gerade handelt: Künstlerseite, Album im Kopf oder offener Ordner."""
-        return self.artist.path if self._artist_shown() else self._head or self._folder
+        return self.artist.path if self._artist_shown() else self.label.path if self._label_shown() else self._head or self._folder
 
     def _love_shown(self):
         if self._shown_path():
@@ -2743,6 +2760,7 @@ class MainWindow(QMainWindow):
         self.library.heart.set_loved(self.is_loved(self._folder), "Ordner")
         self.library.album.heart.set_loved(self.is_loved(self._head), "Album")
         self.artist.heart.set_loved(self.is_loved(path), "Künstler")
+        self.label.heart.set_loved(self.is_loved(path), "Label")
         for view in [self.tree, *self._tile_views()]:
             view.viewport().update()
 
@@ -2807,7 +2825,81 @@ class MainWindow(QMainWindow):
     def _artist_shown(self):
         """Ist die Künstlerseite zu sehen, für sich oder in der Bibliothek neben dem Baum?"""
         page = self.pages.currentWidget()
-        return page is self.artist or page is self.library and self.library.shown_artist is not None
+        return page is self.artist or page is self.library and self.library.shown_artist is self.artist
+
+    # ---------- Labels ----------
+    def _is_label(self, path):
+        """Ein Ordner in „#Label“ mit Alben darin."""
+        root = gonic.load_config().get("music_dir")
+        return bool(path and not self._playlist and not self._dj and root and same_path(labels.label_folder(path, root) or "", path)
+                    and any(a.path != os.path.normpath(path) for a in self.collection.index.albums_of(os.path.normpath(path))))
+
+    def _label_shown(self):
+        page = self.pages.currentWidget()
+        return page is self.label or page is self.library and self.library.shown_artist is self.label
+
+    def show_label(self, path):
+        """Seite des Labels für sich allein, auch wenn in seinem Ordner einzelne Titel liegen."""
+        path = os.path.normpath(path)
+        self.library.show_artist(None)
+        if self.pages.indexOf(self.label) < 0:
+            self.library.deck.removeWidget(self.label)
+            self.pages.addWidget(self.label)
+        self.label.folder.show()
+        self.pages.setCurrentWidget(self.label)
+        self.label.show_label(path, self.collection.index.albums_of(path), self.finder.online)
+        self._search_label()
+        self._mark_album()
+        self._update_view()
+
+    def _search_label(self, force=False):
+        """Vergleicht mit der ganzen Sammlung, deshalb erst, wenn die eingelesen ist."""
+        page = self.label
+        if not self._label_shown() or not page.path or self._beside_timer.isActive():
+            return
+        if page.online != self.finder.online:
+            page.online = self.finder.online
+            page.fill()
+        asked = page.path, self.collection.index, self.finder.artists, self.finder.online
+        if not self.collection.ready or not self.finder.ready or not force and self._label_asked == asked:
+            return
+        self._label_asked = asked
+        inside = {part for a in page.albums for part in os.path.relpath(a.path, page.path).split(os.sep) if part != "."}
+        self.labels.show(page.path, sorted(inside), self.finder.artists, [a.name for _n, _p, a in self.collection.index.albums],
+                         self.finder.online, force)
+
+    def _hide_unwanted(self):
+        """„Habe ich schon“ und „Will ich nicht“ gelten hier wie auf der Künstlerseite."""
+        if self.label.hidden != self.finder.choices.keys():
+            self.label.hidden = set(self.finder.choices)
+            if self._label_shown():
+                self.label.fill()
+
+    def _name_label(self):
+        page = self.label
+        name, ok = QInputDialog.getText(self, "Label online suchen", "Name des Labels bei MusicBrainz und Discogs\n(leer: wie der Ordner):",
+                                        text=labels.label_name(page.path))
+        if ok:
+            self.labels.rename(page.path, name.strip())
+            page.result = None
+            self._search_label(force=True)
+
+    def _label_covers(self):
+        page = self.label
+        if not self._label_shown():
+            return
+        self._update_foot()
+        wanted = page.covers_wanted()
+        job = InfoJob("", "", [(r.id, r.twin) for r in wanted], {k: r.image for r in wanted if r.image for k in (r.id, r.twin) if k})
+        if wanted and job != self._info_job:
+            self._info_job, self.infos.online = job, self.finder.online
+            self.infos.show(job)
+
+    def _label_row(self, record):
+        return Row("", record.title, "", "", record.release())
+
+    def _label_menu(self, record, pos):
+        self._missing_menu(self._label_row(record), pos, record.artist, record.twin)
 
     def _artist_beside(self):
         """Künstlerordner ohne eigene Titel: neben dem Baum seine Seite statt einer leeren Liste."""
@@ -2819,12 +2911,22 @@ class MainWindow(QMainWindow):
         if self._loader and self._fresh:
             return  # bis die Titel da sind, bleibt stehen, was da ist
         path = os.path.normpath(self._folder)
+        if not self._recursive and not self.model.rowCount() and not self._loader and self._is_label(path):
+            if self.library.shown_artist is self.label and same_path(self.label.path, path) and self._beside is self.collection.index:
+                return
+            self._beside = self.collection.index
+            self.label.show_label(path, self.collection.index.albums_of(path), self.finder.online)
+            self.label.folder.hide()
+            self.pages.removeWidget(self.label)
+            self.library.show_artist(self.label)
+            self._beside_timer.start()
+            return
         albums = [] if self._recursive or self.model.rowCount() or self._loader or not self._is_artist(path) else \
             self.collection.index.albums_of(path)
         if not albums:
             self.library.show_artist(None)
             return
-        if self.library.shown_artist and same_path(self.artist.path, path) and self._beside is self.collection.index:
+        if self.library.shown_artist is self.artist and same_path(self.artist.path, path) and self._beside is self.collection.index:
             return
         self._beside = self.collection.index
         self.artist.show_artist(path, albums, self.collection.ready)
@@ -2849,6 +2951,8 @@ class MainWindow(QMainWindow):
         self.home.set_collection([a.path for _n, _p, a in self.collection.index.albums], self.collection.index.newest)
         if self.pages.currentWidget() is self.artist:
             self.show_artist(self.artist.path)
+        elif self.pages.currentWidget() is self.label:
+            self.show_label(self.label.path)
         elif self.pages.currentWidget() is self.library:
             self._artist_beside()
         elif self.pages.currentWidget() is self.results:
@@ -2911,6 +3015,8 @@ class MainWindow(QMainWindow):
             return "saved", self.saved.tab
         if page is self.artist:
             return "artist", self.artist.path
+        if page is self.label:
+            return "label", self.label.path
         if page is self.results:
             return "search", self.find.text()
         if self._playlist:
@@ -2953,6 +3059,8 @@ class MainWindow(QMainWindow):
             self.show_saved()
         elif kind == "artist":
             self.show_artist(rest[0])
+        elif kind == "label":
+            self.show_label(rest[0])
         elif kind == "search":
             self.find.setText(rest[0])
             self._show_results()
@@ -3117,6 +3225,9 @@ class MainWindow(QMainWindow):
             if inside.startswith(os.path.normcase(artist.path) + os.sep):  # auch der Ordner mit seinen einzelnen Titeln
                 return artist.name, artist.path
         parent, root = os.path.dirname(path), gonic.load_config().get("music_dir")
+        label = labels.label_folder(parent, root)   # auch aus „#Label/Name/Albums“
+        if label:
+            return display_name(label), label
         if root and inside.startswith(os.path.normcase(os.path.normpath(root)).rstrip("\\/") + os.sep):
             top = os.path.relpath(path, root).split(os.sep)  # die Sammlung ist vielleicht noch nicht eingelesen
             if len(top) > 1 and not top[0].startswith("#"):
@@ -3183,7 +3294,9 @@ class MainWindow(QMainWindow):
 
     def _open_album_artist(self):
         path = self._album_artist(self._head)[1]
-        if self._is_artist(path):
+        if self._is_label(path):
+            self.goto_folder(path)
+        elif self._is_artist(path):
             self.show_artist(path)
         elif path:
             self.goto_folder(path)
@@ -3475,7 +3588,7 @@ class MainWindow(QMainWindow):
         page = self.pages.currentWidget()
         if page is self.library:
             if self.library.shown_artist:
-                self.artist.view.forget_covers()
+                self.library.shown_artist.view.forget_covers()
             self._reload()
             return
         for view in self._tile_views():
@@ -3808,7 +3921,7 @@ class MainWindow(QMainWindow):
         self._update_nav()
         self.library.title.setText(self._playlist.name if self._playlist else self._dj_name() if self._dj else
                                    display_name(self._folder) if self._folder else "")
-        self.library.title.set_link(self._is_artist(self._folder))
+        self.library.title.set_link(self._is_label(self._folder) or self._is_artist(self._folder))
         self._show_head()
         self._artist_beside()
         self._note_place()
@@ -3846,7 +3959,7 @@ class MainWindow(QMainWindow):
             return [("SePlayer", "")]
         page = self.pages.currentWidget()
         if page is not self.library:
-            return [(self.artist.name.text() if page is self.artist else
+            return [(page.name.text() if page in (self.artist, self.label) else
                      {self.home: "Start", self.saved: "Gemerkt", self.results: "Suche", self.check: "Prüfen",
                       self.again: "Neu bewerten", self.lost: "Fehlende Alben", self.stats: "Statistik",
                       self.smart: "Schlaue Listen", self.facts: "Jahre und Nummern"}[page], "")]
@@ -3896,10 +4009,10 @@ class MainWindow(QMainWindow):
         if page is not self.library:
             view = self.saved.views[self.saved.tab] if page is self.saved else self.artist.view if page is self.artist else None
             what = {"artists": "Künstler", "folders": "Ordner"}.get(self.saved.tab, "Alben") if page is self.saved else "Alben"
-            self.foot.setText(self.artist.count.text() if page is self.artist else f"{view.count()} {what}" if view else "")
+            self.foot.setText(page.count.text() if page in (self.artist, self.label) else f"{view.count()} {what}" if view else "")
             return
         if self.library.shown_artist:
-            self.foot.setText(self.artist.count.text())
+            self.foot.setText(self.library.shown_artist.count.text())
             return
         total, shown = self.model.rowCount(), self.proxy.rowCount()
         text = f"{shown} Titel" if shown == total else f"{shown} von {total} Titeln"
@@ -4235,6 +4348,7 @@ class MainWindow(QMainWindow):
         self.player.stop()
         self.player.leveler.close()
         self.finder.close()
+        self.labels.stop()
         self.history.close()
         if self.tray:
             self.tray.hide()  # kein Geister-Icon

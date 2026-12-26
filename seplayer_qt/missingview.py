@@ -133,6 +133,10 @@ class Finder(QObject):
         """Ist schon ausgerechnet, was von früheren Suchen bekannt ist?"""
         return bool(self._artists)
 
+    @property
+    def artists(self):
+        return self._artists
+
     def artist(self, key):
         return self._artists.get(key)
 
