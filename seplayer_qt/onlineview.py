@@ -146,14 +146,14 @@ class OnlineDialog(QDialog):
             item.setFirstColumnSpanned(True)
             item.setExpanded(True)
             return item
-        for title, rows in (("Fehlt bei dir", [c for c in changes if c.missing]),
+        for title, rows in (("Fehlt bei dir – nur anhaken, was auch für deine Fassung gilt" if match.other else "Fehlt bei dir", [c for c in changes if c.missing]),
                             ("Steht bei dir anders – nur anhaken, was wirklich falsch ist", [c for c in changes if not c.missing])):
             if rows:
                 top = head(title)
                 for c in rows:
                     item = QTreeWidgetItem(top, [c.name, c.mine, c.there])
                     item.setFlags(Qt.ItemIsEnabled | Qt.ItemIsUserCheckable)
-                    item.setCheckState(0, Qt.Checked if c.missing else Qt.Unchecked)
+                    item.setCheckState(0, Qt.Checked if c.missing and not match.other else Qt.Unchecked)
                     item.setData(0, CHANGE, c)
                     for n, text in enumerate((c.name, c.mine, c.there)):
                         item.setToolTip(n, text)
@@ -167,7 +167,10 @@ class OnlineDialog(QDialog):
         tree.expandAll()
         tree.blockSignals(False)
         text = f"Gefunden bei {match.edition.source}."
-        if not sure:
+        if match.other:
+            text = (f"Bei {match.edition.source} gibt es nur eine andere Fassung dieses Albums, die Titel sind dort anders lang. "
+                    "Deshalb ist nichts angehakt.")
+        elif not sure:
             text += (" Mehrere Ausgaben passen gleich gut. Wähle deine Ausgabe, dann kommt auch die "
                      "Katalognummer dazu.")
         if not changes and not notes:

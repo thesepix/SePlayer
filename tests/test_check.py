@@ -51,19 +51,22 @@ class TestRules(unittest.TestCase):
 
     def test_score(self):
         def points(files, others=(), cover=GOOD):
-            return check.score(check.findings(DIR, files, {DIR: list(others)}, {DIR: cover}), len(files))[0]
+            return check.score(check.findings(DIR, files, {DIR: list(others)}, {DIR: cover}, compared=True), len(files))[0]
         self.assertEqual(sum(check.POINTS.values()), 100)
         self.assertEqual(points(album()), 100)
         self.assertEqual(points(album(djtags="")), 100)          # nur ein Hinweis
         self.assertEqual(points(album(rating=0)), 80)
         self.assertEqual(points(self.change(0, rating=0)), 93)   # ein Titel von dreien
-        self.assertEqual(points(album(), cover=None), 90)
-        self.assertEqual(points(album(cover=""), cover=None), 80)
+        self.assertEqual(points(album(), cover=None), 92)
+        self.assertEqual(points(album(cover=""), cover=None), 85)
         self.assertEqual(points(album(genre="")), 90)
         self.assertLess(points(self.change(0, year="")), 100)
         self.assertGreater(points(album(year="")), points(album(year="", album="")))
+        found = check.findings(DIR, album(), {DIR: []}, {DIR: GOOD}, compared=False)
+        self.assertEqual(([f.kind for f in found], check.score(found, 3)[0]), (["online"], 90))
+        self.assertEqual(check.findings(DIR, album(), {}, {}, loose=True, compared=False), [])
         bad = album(rating=0, genre="", comment="www.x.com", track="", title="", artist="", album="", year="", cover="")
-        self.assertEqual(points({p.replace(" - ", "_"): f for p, f in bad.items()}, ["a.txt"], None), 0)
+        self.assertEqual(points({p.replace(" - ", "_"): f for p, f in bad.items()}, ["a.txt"], None), 10)
 
     def test_loose_tracks_need_less(self):
         files = album(track="", album="", year="", cover="")

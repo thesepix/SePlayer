@@ -108,6 +108,26 @@ class TestLookUp(unittest.TestCase):
         self.fake.details[7] = self.discogs_disc()
         self.assertEqual(self.look(more=True)[0][0].edition.id, "7")
 
+    def test_other_version_is_no_match(self):
+        """Gleiche Titel, aber neu aufgenommen: Label und Nummer der alten CD gehören nicht zu diesem Album."""
+        for f in self.files:
+            f["album"] = "Disc (Fall version)"
+        old = [(t, s + 20) for t, s in THREE]
+        self.fake.pressings["g"] = [pressing("r1", "g", "Disc", "The Band", old, "2005", "Warp", "W1")]
+        found, problem = self.look()
+        self.assertEqual((found[0].edition.id, found[0].other, problem), ("r1", True, ""))
+        self.assertNotIn("MusicBrainz-Kennung", self.changes(found))
+        self.fake.details[7] = {**self.discogs_disc(), "title": "Disc (Fall version)"}
+        found, _problem = self.look(more=True)                    # Discogs kennt die richtige
+        self.assertEqual((found[0].edition.id, found[0].other), ("7", False))
+        self.fake.details.clear()
+        self.assertEqual(self.look(more=True)[0][0].edition.id, "r1")
+        self.files[0]["duration"] += 20                           # nur ein Titel anders lang: dieselbe Ausgabe
+        for f in self.files:
+            f.update(album="Disc", duration=f["duration"] + 20)
+        self.files[0]["duration"] -= 60
+        self.assertFalse(self.look()[0][0].other)
+
     def test_wrong_album_name_is_found_by_the_titles(self):
         for f in self.files:
             f["album"] = "Ganz falsch"

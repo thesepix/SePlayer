@@ -890,13 +890,61 @@ class TestWindow(QtCase):
                 return 0
             with mock.patch.object(window.OnlineDialog, "exec", run):
                 QTest.mouseClick(pill, Qt.LeftButton)
+        bar = self.win.library.check
+        open_ = lambda: [f.kind for f in bar.result.findings if f.kind == "online"]
+        self.wait(lambda: bar.result, msg="auf die Prüfung")
         click(False)  # zugemacht, bevor etwas kam
         self.assertEqual(pill.text(), "Online vergleichen")
-        click(True)
+        self.settle(200)
+        before = bar.score.points
+        self.assertEqual(open_(), ["online"])
+        self.assertIn("noch&nbsp;nicht&nbsp;online&nbsp;verglichen", bar.text.text())
+
+        def run(dialog):
+            self.wait(lambda: dialog.answered, msg="auf die Antwort")
+            return 0
+        with mock.patch.object(window.OnlineDialog, "exec", run):
+            bar.text.linkActivated.emit(str(next(n for n, f in enumerate(bar.result.findings) if f.kind == "online")))
+        self.wait(lambda: not open_(), msg="auf die Punkte")
+        self.assertEqual(bar.score.points, before + 10)          # nachgesehen zählt, auch wenn es online nichts gibt
         self.assertEqual((pill.text(), pill.property("state")), ("Online nicht gefunden", "none"))
         fake.pressings["g"] = [pressing("r1", "g", "Album1", "The Band", [("Alpha", 30), ("Beta", 30)], "2001", "Warp", "W1")]
         click(True)  # nur angesehen, nichts übernommen
         self.assertEqual(pill.text(), "✓ Online verglichen")
+
+    def test_other_version_ticks_nothing(self):
+        fake = FakeMusicBrainz().start(self)
+        for name in ("01 - Alpha.wav", "02 - Beta.wav"):
+            taglib.write_metadata(self.path("Music", "Album1", name), {"album": "Album1"})
+        fake.pressings["g"] = [pressing("r1", "g", "Album1", "Band", [("Alpha", 300), ("Beta", 300)], "2001", "Warp", "W1")]
+        self.open("Music", "Album1")
+        seen = []
+
+        def run(dialog):
+            self.wait(lambda: dialog.answered, msg="auf die Antwort")
+            seen.extend((dialog.chosen(), dialog.ok.isEnabled(), dialog.status.text()))
+            return 0
+        with mock.patch.object(window.OnlineDialog, "exec", run):
+            QTest.mouseClick(self.win.library.album.online, Qt.LeftButton)
+        self.assertEqual(seen[:2], [{}, False])
+        self.assertIn("andere Fassung", seen[2])
+        self.assertEqual(self.win.library.album.online.text(), "Online nicht gefunden")
+
+    def test_old_index_is_shown_first_and_then_completed(self):
+        """Angaben aus der Zeit vor den Punkten für den Vergleich: gleich zeigen, danach ergänzen."""
+        self.open("Music", "Album1")
+        checks = self.win.checks
+        early = []
+        with mock.patch.object(self.win, "_check_root", return_value=self.base):
+            checks.refresh(self.base, True)
+            self.wait(lambda: checks.ready and not checks.scanning, msg="beim Durchsehen")
+            for path, (st, facts) in list(checks._known.items()):
+                checks._known[path] = (st, {k: v for k, v in facts.items() if k != "mb_group"})
+            checks.changed.connect(lambda: early.append(checks.scanning))
+            checks.refresh(self.base, True)
+            self.wait(lambda: early and not checks.scanning, msg="beim Ergänzen")
+        self.assertEqual(early, [True, False])
+        self.assertTrue(all("mb_group" in f for r in checks.results.values() for f in r.files.values()))
 
     def test_year_mismatch_offers_both_ways(self):
         old = self.path("Music", "[1998] Loada")

@@ -5,6 +5,8 @@ Commit `vX.Y.Z: …`, push `main`, dann `git tag vX.Y.Z && git push origin vX.Y.
 Tags nie löschen/re-pushen). Nie unfertiges auf `main` — WIP auf Branch `wip/<thema>`.
 
 ## Unveröffentlicht (Branch `wip/umbau`)
+- Albumpunkte: Der Online-Vergleich zählt 10 Punkte (Cover und Tags dafür je 15 statt 20). „Prüfen“ zeigt, wo er noch fehlt.
+- „Online vergleichen“ erkennt andere Fassungen an den Titellängen, hakt dann nichts an und fragt auch Discogs.
 - „Cover.jpg machen“: „Im Netz suchen“ holt Bilder von MusicBrainz und Discogs zur Auswahl (`coversearch.py`).
 - „Fehlende Alben“ zeigt Cover, geladen nur für die sichtbaren Zeilen.
 - Leiste unten: Klick auf den Interpreten öffnet seine Künstlerseite, Klick auf den Titel wie bisher das Album.

@@ -41,14 +41,24 @@ class Result:
         return check.score(self.findings, self.count, self.loose)
 
     def errors(self):
+        return [f for f in self.findings if f.kind not in check.HINTS | check.STEPS]
+
+    def todo(self):
+        """Fehler und was sonst noch zu einem fertigen Album gehört."""
         return [f for f in self.findings if f.kind not in check.HINTS]
 
 
-def _result(folder, files, others, verdict=("", ()), loose=lambda above: above, above=False):
+def _is_old(facts):
+    """Von einer früheren Version gelesen, die noch nicht nach dem Online-Vergleich sah."""
+    return "mb_group" not in facts
+
+
+def _result(folder, files, others, verdict=("", ()), loose=lambda above: above, above=False, seen=lambda folder, tracks: True):
     single = not loose(above) and loose(above or check.looks_loose(folder, files))
     loose = bool(files) and (single or loose(above))
     covers = {d: check.read_cover_file(d) for d in {folder, *(os.path.dirname(p) for p in files)}}
-    found = check.findings(folder, files, others, covers, verdict[0], loose, single)
+    found = check.findings(folder, files, others, covers, verdict[0], loose, single,
+                           loose or bool(seen(folder, list(files.values()))))
     default = not any(covers.values()) and not any(f["cover"] for f in files.values()) and any(map(check.default_cover, others.values()))
     return Result(folder, [f for f in found if f.kind not in verdict[1]], check.sign(files), len(files), files,
                   [f for f in found if f.kind in verdict[1]], loose, default, single)
@@ -68,7 +78,7 @@ def _albums_below(folder):
     return False
 
 
-def check_album(folder, known, verdict=("", ()), loose=lambda _folder, above: above):
+def check_album(folder, known, verdict=("", ()), loose=lambda _folder, above: above, seen=lambda folder, tracks: True):
     """Ein Album frisch von der Platte; `known`: {Pfad: ((Zeit, Größe), Angaben)} spart das Lesen."""
     files, others = {}, {}
     for d in [folder, *(s for s in subfolders(folder) if is_cd(s))]:
@@ -78,10 +88,10 @@ def check_album(folder, known, verdict=("", ()), loose=lambda _folder, above: ab
             continue
         for path in sorted(audio, key=str.casefold):
             old = known.get(path)
-            if not old or old[0] != audio[path]:
+            if not old or old[0] != audio[path] or _is_old(old[1]):
                 old = known[path] = (audio[path], check.read(path))
             files[path] = old[1]
-    return _result(folder, files, others, verdict, lambda above: loose(folder, above), _albums_below(folder))
+    return _result(folder, files, others, verdict, lambda above: loose(folder, above), _albums_below(folder), seen)
 
 
 def _connect():
@@ -96,19 +106,20 @@ def _connect():
 
 class _Signals(QObject):
     progress = Signal(int, int)
+    early = Signal(object)     # Ergebnisse, während ältere Angaben noch ergänzt werden
     done = Signal(object)
 
 
 class _Album(QRunnable):
-    def __init__(self, folder, known, verdict, loose):
+    def __init__(self, folder, known, verdict, loose, seen):
         super().__init__()
         self.setAutoDelete(False)
         self.folder, self.known, self.signals = folder, known, _Signals()
-        self.verdict, self.loose = verdict, loose
+        self.verdict, self.loose, self.seen = verdict, loose, seen
 
     def run(self):
         try:
-            result = check_album(self.folder, self.known, self.verdict, self.loose)
+            result = check_album(self.folder, self.known, self.verdict, self.loose, self.seen)
         except Exception:  # sonst wartete die Prüfung für immer auf dieses Album
             errorlog.write(traceback.format_exc())
             result = Result(self.folder, [], "", 0, {})
@@ -116,11 +127,11 @@ class _Album(QRunnable):
 
 
 class _Scan(QRunnable):
-    def __init__(self, root, known, saved, stored, verdict, loose):
+    def __init__(self, root, known, saved, stored, verdict, loose, seen):
         super().__init__()
         self.setAutoDelete(False)
         self.root, self.known, self.cancelled = os.path.normpath(root), known, False
-        self.verdict, self.loose = verdict, loose
+        self.verdict, self.loose, self.seen = verdict, loose, seen
         self.saved = saved     # {Pfad: (Zeit, Größe)}, wie es in der Datenbank steht
         self.stored = stored   # Datenbank noch laden?
         self.signals = _Signals()
@@ -173,37 +184,55 @@ class _Scan(QRunnable):
             self._store(db, "DELETE FROM files WHERE path=?", [(p,) for p in gone])
             self._save(db, [p for p, st in stats.items() if self.known.get(p, (None,))[0] == st != self.saved.get(p)])
             todo = [p for p, st in stats.items() if p not in self.known or self.known[p][0] != st]
-            with ThreadPoolExecutor(THREADS) as pool:
-                for at in range(0, len(todo), CHUNK):
-                    if self.cancelled:
-                        return None  # das bisher Gelesene steht schon in der Datenbank
-                    part = todo[at:at + CHUNK]
-                    read = list(zip(part, pool.map(check.read, part)))
-                    self.known.update((p, (stats[p], facts)) for p, facts in read)
-                    self._save(db, part)
-                    send(self.signals, "progress", min(at + CHUNK, len(todo)), len(todo))
-            albums = {}
-            for d, (audio, _others) in folders.items():
-                if audio:
-                    albums.setdefault(album_folder(d), []).append(d)
-            above = set()  # Ordner, unter denen Alben liegen
-            for folder in albums:
-                at = os.path.dirname(folder)
-                while at not in above and at != os.path.dirname(at):
-                    above.add(at)
-                    at = os.path.dirname(at)
-            out = {}
-            for folder, parts in albums.items():
-                if self.cancelled:
+            if not self._read(db, todo, stats):
+                return None
+            old = [p for p in stats if _is_old(self.known[p][1])]
+            if old:     # nach einer neuen Version: erst alles zeigen, dann in Ruhe ergänzen
+                out = self._judge(folders)
+                if out is None:
                     return None
-                files = {p: self.known[p][1] for d in sorted(parts, key=str.casefold)
-                         for p in sorted(folders[d][0], key=str.casefold)}
-                out[folder] = _result(folder, files, {d: folders[d][1] for d in {folder, *parts} if d in folders},
-                                      self.verdict(folder), lambda above, folder=folder: self.loose(folder, above), folder in above)
-            return out
+                send(self.signals, "early", out)
+                if not self._read(db, old, stats):
+                    return None
+            return self._judge(folders)
         finally:
             if db:
                 db.close()
+
+    def _read(self, db, todo, stats):
+        """False: abgebrochen; das bisher Gelesene steht schon in der Datenbank."""
+        with ThreadPoolExecutor(THREADS) as pool:
+            for at in range(0, len(todo), CHUNK):
+                if self.cancelled:
+                    return False
+                part = todo[at:at + CHUNK]
+                read = list(zip(part, pool.map(check.read, part)))
+                self.known.update((p, (stats[p], facts)) for p, facts in read)
+                self._save(db, part)
+                send(self.signals, "progress", min(at + CHUNK, len(todo)), len(todo))
+        return True
+
+    def _judge(self, folders):
+        """{Album: Result}; None: abgebrochen."""
+        albums = {}
+        for d, (audio, _others) in folders.items():
+            if audio:
+                albums.setdefault(album_folder(d), []).append(d)
+        above = set()  # Ordner, unter denen Alben liegen
+        for folder in albums:
+            at = os.path.dirname(folder)
+            while at not in above and at != os.path.dirname(at):
+                above.add(at)
+                at = os.path.dirname(at)
+        out = {}
+        for folder, parts in albums.items():
+            if self.cancelled:
+                return None
+            files = {p: self.known[p][1] for d in sorted(parts, key=str.casefold)
+                     for p in sorted(folders[d][0], key=str.casefold)}
+            out[folder] = _result(folder, files, {d: folders[d][1] for d in {folder, *parts} if d in folders}, self.verdict(folder),
+                                  lambda above, folder=folder: self.loose(folder, above), folder in above, self.seen)
+        return out
 
     def _save(self, db, paths):
         rows = [(p, self.known[p]) for p in paths]
@@ -232,6 +261,7 @@ class CheckIndex(QObject):
         self.results, self.ready, self.state = {}, False, (0, 0)
         self.verdict = lambda folder: ("", ())  # Marks.verdict; setzt das Fenster
         self.loose = lambda folder, above: above   # Marks.is_loose
+        self.seen = lambda folder, tracks: True    # Compared.get
         self._known, self._saved, self._root, self._read_at = {}, {}, None, 0.0
         self._scan, self._job, self._next = None, None, None
 
@@ -244,7 +274,7 @@ class CheckIndex(QObject):
         if self._job:
             self._next = folder
             return
-        self._job = _Album(folder, self._known, self.verdict(folder), self.loose)
+        self._job = _Album(folder, self._known, self.verdict(folder), self.loose, self.seen)
         self._job.signals.done.connect(self._on_album)
         QThreadPool.globalInstance().start(self._job)
 
@@ -278,7 +308,8 @@ class CheckIndex(QObject):
             return
         self.stop()
         self._root, self.state = root, (0, 0)
-        self._scan = _Scan(root, self._known, self._saved, not self.ready, self.verdict, self.loose)
+        self._scan = _Scan(root, self._known, self._saved, not self.ready, self.verdict, self.loose, self.seen)
+        self._scan.signals.early.connect(self._on_early)
         self._scan.signals.progress.connect(self._on_progress)
         self._scan.signals.done.connect(self._on_done)
         QThreadPool.globalInstance().start(self._scan)
@@ -286,6 +317,10 @@ class CheckIndex(QObject):
     def _on_progress(self, done, total):
         self.state = (done, total)
         self.progress.emit(done, total)
+
+    def _on_early(self, results):
+        self.ready, self.results = True, results
+        self.changed.emit()
 
     def _on_done(self, results):
         self._scan, self._read_at, self.ready, self.results = None, time.monotonic(), True, results

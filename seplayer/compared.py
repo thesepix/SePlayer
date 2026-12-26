@@ -31,7 +31,7 @@ class Compared:
 
     def put(self, folder, tracks, source):
         """`source`: „MusicBrainz“ oder „Discogs“, "" für: dort nicht zu finden."""
-        self._albums[_key(folder)] = {"day": date.today().isoformat(), "source": source, "sign": _sign(tracks)}
+        self._albums = {**self._albums, _key(folder): {"day": date.today().isoformat(), "source": source, "sign": _sign(tracks)}}   # neu statt geändert: die Prüfung liest nebenher
         with open(self._file() + ".tmp", "w", encoding="utf-8") as fh:
             json.dump(self._albums, fh, ensure_ascii=False, indent=0)
         os.replace(self._file() + ".tmp", self._file())

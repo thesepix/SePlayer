@@ -6,7 +6,7 @@ from dataclasses import dataclass, field
 
 from . import discogs, missing
 from .check import norm
-from .compare import _find, _number, _plain, _year
+from .compare import _find, _number, _plain, _words, _year
 from .missing import _BRACKETS, _KIND
 
 ENOUGH = 0.6      # so viele der Dateien müssen in einer Ausgabe vorkommen
@@ -15,6 +15,7 @@ ASKED = 3         # nach so vielen Titeln wird gesucht, wenn der Albumname nicht
 PRESSINGS = 4     # so viele Ausgaben bei Discogs, jede kostet eine Anfrage
 OFF_SECONDS = 7   # ab so viel Unterschied ist ein Titel wohl eine andere Fassung
 SAME_SECONDS = 3
+OTHER_SHARE = 0.4  # weichen so viele Titel ab, ist es eine andere Fassung des Albums
 WAITS = (1, 2, 3, 4, 6, 8)   # oft ist nur jede zweite Anfrage zu viel
 _VARIOUS = {"various", "variousartists", "va"}
 _COUNTRIES = {"GB": "Großbritannien", "UK": "Großbritannien", "US": "USA", "DE": "Deutschland", "JP": "Japan", "XW": "weltweit",
@@ -74,6 +75,7 @@ class Match:
     edition: Edition
     pairs: dict          # {Stelle in den Dateien: Stelle in der Ausgabe}
     rank: tuple
+    other: bool = False  # gleiche Titelnamen, aber andere Aufnahmen: neu eingespielt, „Fall version“ …
 
 
 def _text(value):
@@ -190,7 +192,7 @@ class Discogs(discogs.Discogs):
 
     def look(self, files, album, artist):
         """[Match]: erst über den Albumnamen, dann über die Titel."""
-        seen = set()
+        seen, second = set(), []
         asks = [{"release_title": name} for name in spellings(album)] + ([{"track": t} for t in telling(files)] if artist else [])
         for ask in asks:
             if self.stopped():
@@ -199,9 +201,10 @@ class Discogs(discogs.Discogs):
             new = [r["id"] for r in rows.get("results") or [] if r["id"] not in seen][:PRESSINGS]
             seen.update(new)
             found = matches(files, [from_discogs(self._get(f"releases/{i}")) for i in new])
-            if found:
+            if found and not found[0].other:
                 return found
-        return []
+            second = second or found
+        return second
 
 
 def look_up(files, folder_name, mb, more=None, tell=lambda who: None):
@@ -209,7 +212,7 @@ def look_up(files, folder_name, mb, more=None, tell=lambda who: None):
     album, artist = album_and_artist(files, folder_name)
     if not album:
         return [], "In den Dateien steht kein Albumname."
-    problem = ""
+    problem, second = "", []     # `second`: nur eine andere Fassung, vielleicht kommt noch die richtige
     try:
         known = most(files, "mb_group")
         titles, seen = telling(files), set()
@@ -218,8 +221,9 @@ def look_up(files, folder_name, mb, more=None, tell=lambda who: None):
             groups = [g for g in ask() if g not in seen]
             seen.update(groups)
             found = matches(files, [e for g in groups for e in mb.pressings(g)])
-            if found:
+            if found and not found[0].other:
                 return found, ""
+            second = second or found
             if mb.stopped():
                 return [], ""
     except (missing.Busy, missing.Offline) as exc:
@@ -227,10 +231,12 @@ def look_up(files, folder_name, mb, more=None, tell=lambda who: None):
     if more and not mb.stopped():
         tell("Discogs")
         try:
-            return more.look(files, album, artist), problem
+            found = more.look(files, album, artist)
+            if found and not found[0].other or not second:
+                return found, problem
         except (missing.Busy, missing.Offline) as exc:
             problem = f"{problem} {exc}.".strip()
-    return [], problem
+    return second, "" if second else problem
 
 
 # ---------- Zuordnen ----------
@@ -257,6 +263,14 @@ def pair(files, tracks):
     return pairs
 
 
+def _is_other(files, e, pairs):
+    """Heißt alles gleich, ist aber anders aufgenommen? Man sieht es an den Längen."""
+    gaps = [abs(files[i]["duration"] - e.tracks[n].seconds) > OFF_SECONDS for i, n in pairs.items()
+            if e.tracks[n].seconds and files[i]["duration"]]
+    named = _words(most(files, "album")) - _words(e.title)       # „(Fall version)“ steht nur bei dir
+    return sum(gaps) >= 2 and sum(gaps) >= OTHER_SHARE * len(gaps) or bool(named) and (any(gaps) or not gaps)
+
+
 def matches(files, editions):
     """Passende Ausgaben, beste zuerst. Gleicher `rank`: Sie lassen sich an den Dateien nicht unterscheiden."""
     out, mine = [], _year(most(files, "date"))
@@ -265,9 +279,10 @@ def matches(files, editions):
         if not pairs or len(pairs) < ENOUGH * len(files):
             continue
         gaps = [abs(files[i]["duration"] - e.tracks[n].seconds) for i, n in pairs.items() if e.tracks[n].seconds and files[i]["duration"]]
-        rank = ((len(files) - len(pairs)) * 3 + len(e.tracks) - len(pairs), round(sum(gaps) / len(gaps) / 2) if gaps else 1,
+        other = _is_other(files, e, pairs)
+        rank = (other, (len(files) - len(pairs)) * 3 + len(e.tracks) - len(pairs), round(sum(gaps) / len(gaps) / 2) if gaps else 1,
                 bool(mine and _year(e.day) != mine), not e.official, "Vinyl" in e.form or "Cassette" in e.form, not e.label)
-        out.append(Match(e, pairs, rank))
+        out.append(Match(e, pairs, rank, other))
     return sorted(out, key=lambda m: (m.rank, not m.edition.catalog, m.edition.day or "9"))
 
 
@@ -303,7 +318,7 @@ def changes(files, match, sure):
     elif mine and not day and (e.first or e.day):
         there = e.first or e.day
         out.append(Change("Jahr", mine, there, {f["path"]: {"year": there} for f, _t in both}, False))
-    if e.source == "MusicBrainz":
+    if e.source == "MusicBrainz" and not match.other:
         writes = {}
         for f, t in both:
             new = {"mb_track": t.recording, "mb_group": e.group, **({"mb_album": e.id} if sure else {})}

@@ -516,7 +516,7 @@ class MainWindow(QMainWindow):
         head.artist.clicked.connect(self._open_album_artist)
         head.folder.clicked.connect(self._show_library)
         head.badge.clicked.connect(lambda: self._make_cover())
-        head.online.clicked.connect(self._compare_online)
+        head.online.clicked.connect(lambda: self._compare_online())
         head.picture.clicked.connect(self._open_album_artist)
         head.more.head.clicked.connect(self._open_album_artist)
         head.more.strip.opened.connect(self._open_more)
@@ -593,6 +593,7 @@ class MainWindow(QMainWindow):
         self.tree.mark_clicked.connect(lambda path: self._mark(path, NEXT[self.marks.get(path)]))
         self.check.mark_of = self.marks.get
         self.checks.verdict, self.checks.loose = self.marks.verdict, self.marks.is_loose
+        self.checks.seen = lambda folder, tracks: self.compared.get(folder, tracks) is not None
         self.finder.loose = lambda folder: folder in self.checks.results and self.checks.results[folder].loose
         self.check.list.menu.connect(self._check_menu)
         self.padder = Padder(self, self.checks)
@@ -954,7 +955,7 @@ class MainWindow(QMainWindow):
         kind, result = finding.kind, self.library.check.result
         old_tags = any(not result.files[p]["djtags"] and djtags.effective("", result.files[p]["old_comment"])
                        for p in finding.paths if p in result.files)
-        dialog = {"cover": self._make_cover, "name": self._names_from_tags, "kommentar": self._clear_adverts,
+        dialog = {"cover": self._make_cover, "online": lambda: self._compare_online(result.path), "name": self._names_from_tags, "kommentar": self._clear_adverts,
                   "dateien": self._trash_others, "nummer": self._numbers_from_names if from_names(result) else None,
                   "dj": self._write_old_djtags if old_tags else None}.get(kind)
         if dialog:
@@ -2153,8 +2154,8 @@ class MainWindow(QMainWindow):
             self.now_stars.set_rating(self.model.shown_rating(self.player.current))
         self._update_again()
 
-    def _compare_online(self):
-        folder = self._head
+    def _compare_online(self, folder=None):
+        folder = folder or self._head
         if folder and self._is_loose(folder):
             self._look_up_songs(list(self.model.tracks))
             return
@@ -2165,12 +2166,13 @@ class MainWindow(QMainWindow):
             write = dialog.exec()
             if dialog.answered:
                 try:
-                    self.compared.put(folder, dialog.files, dialog.match.edition.source if dialog.found else "")
+                    self.compared.put(folder, dialog.files, dialog.match.edition.source if dialog.found and not dialog.match.other else "")
                 except OSError:
                     pass  # nur das Häkchen fehlt dann beim nächsten Start
             if write:
                 self._write_plan(dialog.chosen())
         self._update_compared()
+        self.checks.look(folder)    # dafür gibt es Punkte
 
     def _look_up_songs(self, tracks=None):
         """Einzelne Titel: Auf welcher Platte sind sie erschienen?"""

@@ -279,7 +279,7 @@ class _RowDelegate(QStyledItemDelegate):
         if above != ".":
             p.drawText(QRectF(x + used, box.y() + 5, w - used, 19), Qt.AlignVCenter,
                        fm.elidedText(above, Qt.ElideMiddle, int(w - used)))
-        errors = r.errors() if view.kind not in check.HINTS else [f for f in r.findings if f.kind == view.kind]
+        errors = r.todo() if view.kind not in check.HINTS else [f for f in r.findings if f.kind == view.kind]
         p.setPen(theme.color("warn" if errors else "good"))
         text = "  ·  ".join(f.text for f in errors) or "Keine Fehler gefunden"
         p.drawText(QRectF(x, box.y() + 24, w, 19), Qt.AlignVCenter, fm.elidedText(text, Qt.ElideRight, int(w)))
@@ -479,9 +479,9 @@ class CheckPage(QWidget):
         self.list.mark_of, self.list.kind = self.mark_of, self.kind
         shown = [r for r in self._results.values() if self._in_state(r)]
         count = Counter(k for r in shown for k in {f.kind for f in r.findings})
-        count[""] = sum(bool(r.errors()) for r in shown)
+        count[""] = sum(bool(r.todo()) for r in shown)
         for key, action in self.kinds.items():
-            name = check.KINDS.get(key, "Alle Fehler")
+            name = check.KINDS.get(key, "Alles Offene")
             action.setText(f"{name} ({count[key]:,})".replace(",", ".") if self._results else name)
             action.setChecked(key == self.kind)
         self.pick.setText(f"Zeigt: {self.kinds[self.kind].text()}")
@@ -490,7 +490,7 @@ class CheckPage(QWidget):
         if self.kind:
             shown = [r for r in shown if any(f.kind == self.kind for f in r.findings)]
         elif self.state in ("open", "loose"):
-            shown = [r for r in shown if r.errors()]
+            shown = [r for r in shown if r.todo()]
         current, scroll = self.list.currentIndex(), self.list.verticalScrollBar().value()
         path = current.data(RESULT).path if current.isValid() else None
         rows = sorted(shown, key=lambda r: r.path.casefold())

@@ -20,12 +20,13 @@ COVER_MAX_KB = 100
 
 KINDS = {"cover": "Cover", "nummer": "Nummern", "name": "Dateinamen", "tags": "Tags", "genre": "Genre", "kommentar": "Werbung",
          "sterne": "Sterne", "alt": "Alte Sterne", "dateien": "Andere Dateien", "dj": "Ohne DJ-Tag",
-         "bild": "Ohne Bild", "klein": "Klein geschrieben"}
+         "bild": "Ohne Bild", "klein": "Klein geschrieben", "online": "Online-Vergleich"}
 # nur Hinweise, keine Fehler: nicht jede Musik ist fürs Auflegen; wann alte Sterne vergeben wurden, weiß niemand mehr
 HINTS = {"dj", "alt", "datum", "bild", "klein"}  # alte Sterne kosten nichts: Der Nutzer will nur manche auffrischen
+STEPS = {"online"}   # kein Fehler, gehört aber zu einem fertigen Album und zählt deshalb
 STALE_YEARS = 2
 # So viel zählt jeder Bereich, zusammen 100. Betrifft ein Fehler nur einen Teil der Titel, kostet er nur diesen Teil.
-POINTS = {"cover": 20, "sterne": 20, "tags": 20, "nummer": 10, "name": 10, "genre": 10, "kommentar": 5, "dateien": 5}
+POINTS = {"cover": 15, "sterne": 20, "tags": 15, "online": 10, "nummer": 10, "name": 10, "genre": 10, "kommentar": 5, "dateien": 5}
 # Einzeltitel: Ordner, der kein Album ist. Cover, Nummern, Dateinamen, Album und Jahr sind dort egal.
 LOOSE_POINTS = {"sterne": 40, "tags": 30, "genre": 20, "kommentar": 10}
 _LOOSE_NAMES = {"intros"}
@@ -114,6 +115,7 @@ def read(path):
     if facts["title"] == os.path.splitext(facts["filename"])[0] and not taglib.has_title(path):
         out["title"] = ""  # war nur der Ersatz aus dem Dateinamen
     out["cover"] = hashlib.md5(data).hexdigest() if data else ""
+    out["mb_group"] = bool(facts["mb_group"] or facts["mb_album"])
     return out
 
 
@@ -315,10 +317,10 @@ def _small(files):
     return small if len(small) < len(files) else []
 
 
-def findings(folder, files, others, covers, confirmed="", loose=False, single=False):
+def findings(folder, files, others, covers, confirmed="", loose=False, single=False, compared=True):
     """`files`: {Pfad: read(Pfad)} des ganzen Albums, `others`: {Ordner: [Namen]}, `covers`: {Ordner: Cover.jpg};
     bei CD1/CD2 genügt eine Cover.jpg im Albumordner. `confirmed`: Tag, an dem der Nutzer das Album grün markiert hat.
-    `loose`: Einzeltitel, kein Album; `single`: das wurde am Inhalt erkannt (looks_loose)."""
+    `compared`: schon einmal online verglichen? `loose`: Einzeltitel, kein Album; `single`: das wurde am Inhalt erkannt (looks_loose)."""
     out = []
     default = {d for d, names in others.items() if default_cover(names) and not covers.get(d) and not covers.get(folder)}
     if any(f["cover"] for f in files.values()) and not loose:
@@ -332,6 +334,8 @@ def findings(folder, files, others, covers, confirmed="", loose=False, single=Fa
         bare = [p for p, f in files.items() if not f["cover"]]
         if bare:
             out.append(Finding("bild", _several(len(bare), "1 Titel ohne Bild", "{} Titel ohne Bild"), bare))
+    if not loose and not compared:
+        out.append(Finding("online", "noch nicht online verglichen"))
     small = _small(files)
     if small:
         out.append(Finding("klein", _several(len(small), "1 Titel klein geschrieben", "{} Titel klein geschrieben"), small))
@@ -380,7 +384,7 @@ def score(found, count, loose=False):
             share = share / 2 + (0.5 if any(not f.paths for f in mine) else 0)
         elif kind == "tags":  # mehrere Felder: fehlt nur das Jahr, sind die übrigen Tags noch etwas wert
             share = sum(len(f.paths) for f in mine) / max(count, 1) * 0.4
-        elif kind == "dateien":
+        elif kind in ("dateien", "online"):
             share = bool(mine)
         elif any(not f.paths for f in mine):  # Lücke in der Nummerierung
             share = max(share, 0.5)
