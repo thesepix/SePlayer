@@ -3,7 +3,7 @@ import html
 import sys
 
 from PySide6.QtCore import QRect, QRectF, QSize, Qt, Signal
-from PySide6.QtGui import QColor, QPainter, QPainterPath, QPixmap
+from PySide6.QtGui import QColor, QFontMetrics, QPainter, QPainterPath, QPixmap
 from PySide6.QtWidgets import (QAbstractButton, QFrame, QHBoxLayout, QLabel, QLineEdit, QMenu, QSizePolicy,
                                QPushButton, QSlider, QWidget)
 
@@ -153,46 +153,83 @@ class PlayBar(QFrame):
 
 
 class NowLabel(QWidget):
-    """„Titel  Interpret · Album“ in einer Zeile, rechts gekürzt."""
+    """„Titel  Interpret · Album“ in einer Zeile, rechts gekürzt. Der Interpret ist ein Link, wenn er eine Seite hat."""
     clicked = Signal()
+    artist_clicked = Signal()
+
+    def _on_artist(self, event):
+        return bool(self._artist) and self._parts()[1][1].contains(event.position().toPoint())
 
     def mousePressEvent(self, event):
         event.setAccepted(event.button() == Qt.LeftButton)
+        self._pressed = self._on_artist(event) and self.has_page()
 
     def mouseReleaseEvent(self, event):
         if event.button() == Qt.LeftButton and self.rect().contains(event.position().toPoint()):
-            self.clicked.emit()
+            on = self._on_artist(event)
+            if self._pressed and on:
+                self.artist_clicked.emit()
+            elif not self._pressed:
+                self.clicked.emit()
+
+    def mouseMoveEvent(self, event):
+        on = self._on_artist(event)
+        if on != self._over:
+            self._over = on
+            self._link = on and self.has_page()
+            self.setToolTip(f"Zur Künstlerseite: {self._artist}" if self._link else self._tip)
+            self.update()
+
+    def leaveEvent(self, _event):
+        self._over = self._link = False
+        self.setToolTip(self._tip)
+        self.update()
 
     def __init__(self, parent=None):
         super().__init__(parent)
-        self._title, self._rest = "", ""
+        self._title = self._artist = self._album = self._tip = ""
+        self._over = self._link = self._pressed = False
+        self.has_page = lambda: False    # hat der Interpret eine Künstlerseite?
+        self.setMouseTracking(True)
         self.setObjectName("now")  # größere Schrift aus theme.py
         self.setFixedHeight(24)
         self.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
 
-    def set_text(self, title, rest):
-        self._title, self._rest = title, rest
-        self.setToolTip(f"{title}\n{rest}".strip())
+    def set_text(self, title, artist, album):
+        self._title, self._artist, self._album = title, artist, album
+        self._over = self._link = False
+        rest = "  ·  ".join(filter(None, (artist, album)))
+        self._tip = f"{title}\n{rest}".strip()
+        self.setToolTip(self._tip)
         self.setAccessibleName(f"{title} {rest}".strip())
         self.update()
 
     def text(self):
-        return f"{self._title} {self._rest}".strip()
+        return f"{self._title} {'  ·  '.join(filter(None, (self._artist, self._album)))}".strip()
+
+    def _parts(self):
+        """[(Text, Rechteck)]: Titel, Interpret, Rest; so gekürzt, wie Platz ist."""
+        bold = self.font()
+        bold.setBold(True)
+        out, left = [], 7
+        album = ("  ·  " if self._artist else "") + self._album if self._album else ""
+        for text, fm, gap in ((self._title, QFontMetrics(bold, self), 9), (self._artist, self.fontMetrics(), 0), (album, self.fontMetrics(), 0)):
+            room = self.width() - left
+            text = fm.elidedText(text, Qt.ElideRight, room) if room > 30 or not out else ""
+            wide = fm.horizontalAdvance(text)
+            out.append((text, QRect(left, 0, wide, self.height())))
+            left += wide + gap
+        return out
 
     def paintEvent(self, _event):
         p = QPainter(self)
-        font = self.font()
-        font.setBold(True)
-        p.setFont(font)
-        p.setPen(theme.color("fg"))
-        fm, r = p.fontMetrics(), self.rect().adjusted(7, 0, 0, 0)
-        title = fm.elidedText(self._title, Qt.ElideRight, r.width())
-        p.drawText(r, Qt.AlignVCenter, title)
-        r.setLeft(r.left() + fm.horizontalAdvance(title) + 9)
-        if r.width() > 30:
-            p.setFont(self.font())
-            p.setPen(theme.color("dim"))
-            p.drawText(r, Qt.AlignVCenter, p.fontMetrics().elidedText(self._rest, Qt.ElideRight, r.width()))
+        for n, (text, r) in enumerate(self._parts()):
+            font = self.font()
+            font.setBold(n == 0)
+            font.setUnderline(n == 1 and self._link)
+            p.setFont(font)
+            p.setPen(theme.color("fg" if n == 0 or n == 1 and self._link else "dim"))
+            p.drawText(r, Qt.AlignVCenter | Qt.TextDontClip, text)
 
 
 class OfferBar(QFrame):

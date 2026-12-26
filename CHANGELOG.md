@@ -5,6 +5,9 @@ Commit `vX.Y.Z: …`, push `main`, dann `git tag vX.Y.Z && git push origin vX.Y.
 Tags nie löschen/re-pushen). Nie unfertiges auf `main` — WIP auf Branch `wip/<thema>`.
 
 ## Unveröffentlicht (Branch `wip/umbau`)
+- „Cover.jpg machen“: „Im Netz suchen“ holt Bilder von MusicBrainz und Discogs zur Auswahl (`coversearch.py`).
+- „Fehlende Alben“ zeigt Cover, geladen nur für die sichtbaren Zeilen.
+- Leiste unten: Klick auf den Interpreten öffnet seine Künstlerseite, Klick auf den Titel wie bisher das Album.
 - Ordnerbaum: Bei sehr tief liegenden Ordnern verlor der Baum mit den Pfeiltasten die Auswahl, Enter tat dann nichts. Behoben.
 - Umbenennen eines Titels, der gerade erst startet, scheiterte unter Windows an der eigenen Dateisperre. Behoben.
 - Die alte tkinter-Oberfläche samt pygame, Pillow und pystray ist entfernt; letzter Stand mit ihr: v1.4.0.

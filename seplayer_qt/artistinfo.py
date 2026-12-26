@@ -25,6 +25,7 @@ class InfoJob:
     id: str                                        # Nummer bei Discogs oder leer
     covers: list = field(default_factory=list)     # [(Kennung, dieselbe Platte bei Discogs oder leer)]
     urls: dict = field(default_factory=dict)       # {Kennung: Adresse des Covers}, soweit schon bekannt
+    only: tuple = None                             # nur diese Kennungen laden, sonst alle
 
 
 def shrink(data):
@@ -51,9 +52,9 @@ class ArtistInfos(QObject):
         self._first, self._rest, self._wake = None, deque(), threading.Event()
         self._thread, self._closed = None, False
 
-    def show(self, job):
+    def show(self, *jobs):
         """Für die offene Seite, sofort. Was schon gemerkt ist, kommt auch ohne Netz."""
-        self._first = job
+        self._first = jobs
         self._go()
 
     def prepare(self, jobs, online):
@@ -88,9 +89,12 @@ class ArtistInfos(QObject):
             cache = artistinfo.Cache()
             idle = START
             while not self._closed:
-                job, self._first = self._first, None
-                if job:
-                    self._do(cache, job, True)
+                jobs, self._first = self._first, None
+                if jobs:
+                    for job in jobs:
+                        if self._closed or self._first is not None:
+                            break
+                        self._do(cache, job, True)
                 elif self._wait(idle if self._rest else 5, False) and self._rest:
                     rest = self._rest
                     job = rest.popleft()
@@ -112,13 +116,15 @@ class ArtistInfos(QObject):
         if info and shown:
             self.info.emit(job.key, info)
         wanted = [d for which, twin in job.covers for d in (which, twin) if d and d.startswith("d:")]
+        covers = [c for c in job.covers if c[0] in job.only] if job.only is not None else job.covers
+        asks = job.only is None or any(which.startswith("d:") for which, _twin in covers)   # Adressen kennt nur Discogs
         try:
-            if self.online and token and job.id and (not info or info.id != job.id or info.is_due(wanted)):
+            if self.online and token and job.id and asks and (not info or info.id != job.id or info.is_due(wanted)):
                 info = artistinfo.Source(token, halted, lambda s: self._wait(s, shown)).fetch(job.id, wanted)
                 changed = True
                 cache.save_info(job.key, info)
                 self.info.emit(job.key, info)
-            for which, twin in job.covers if job.urls or shown else job.covers[:COVERS]:
+            for which, twin in covers if job.urls or shown else covers[:COVERS]:
                 if halted():
                     return None
                 data = cache.cover(which)

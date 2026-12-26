@@ -2149,6 +2149,33 @@ class TestMissing(QtCase):
         self.wait(lambda: {"r3", "d:master/3"} <= page.records.covers.keys() and page.styles.text(), msg="auf das Gemerkte")
         self.assertEqual(len(self.fake.discogs_calls), asked)
 
+    def test_covers_beside_the_missing_albums(self):
+        """Nur für die sichtbaren Zeilen; was nur Discogs kennt, kommt von dort."""
+        self.use_discogs()
+        raw = QBuffer()
+        raw.open(QIODevice.WriteOnly)
+        picture = QImage(300, 300, QImage.Format_RGB32)
+        picture.fill(Qt.red)
+        picture.save(raw, "PNG")
+        rare = "https://i.discogs.com/rare.jpg"
+        self.fake.images, self.fake.about = {rare: bytes(raw.data())}, {7: {"name": "Band (3)"}}
+        self.fake.found = [{"type": "master", "id": 3, "cover_image": rare}]
+        self.fake.fronts = {"r3": bytes(raw.data())}
+        self.fake.artists[0][2].extend((f"x{n}", f"Old {n}", "Album", [], str(1990 - n)) for n in range(40))
+        self.start(missing_on=True)
+        view = self.win.lost.list
+        self.wait(lambda: {"r3", "d:master/3"} <= view.covers.keys(), msg="auf die Cover")
+        row = view.model().index(self.titles().index("Fresh"), 0)
+        at = view.visualRect(row).topLeft() + QPoint(30 + 24, 5 + 24)
+        self.assertEqual(view.viewport().grab().toImage().pixelColor(at * view.devicePixelRatioF()).name(), "#ff0000")
+        self.settle(400)
+        self.assertNotIn("x39", self.fake.archive)
+        view.scrollToBottom()
+        self.wait(lambda: "x39" in self.fake.archive, msg="auf die unteren Zeilen")
+        with mock.patch.object(missingview, "KEEP", 5):
+            view.in_view()
+        self.assertNotIn("r3", view.covers)                      # weit weg: nicht mehr im Speicher
+
     def test_favourites_are_prepared(self):
         self.use_discogs()
         self.fake.about = {7: {"name": "Band"}}
@@ -2196,6 +2223,33 @@ class TestMissing(QtCase):
                 QTest.mouseClick(head.name, Qt.LeftButton, pos=QPoint(12, 15))
                 self.assertIs(win.pages.currentWidget(), win.artist)
         win.go_back()
+
+    def test_artist_in_the_bar_opens_his_page(self):
+        os.rename(os.path.join(self.base, "Music"), os.path.join(self.base, "Band"))
+        guest = os.path.join(self.base, "#Label", "Sampler")
+        os.makedirs(guest)
+        path = os.path.join(guest, "01 - Gast.wav")
+        shutil.copy(self.path("Band", "Album1", "01 - Alpha.wav"), path)
+        taglib.write_metadata(path, {"title": "Gast", "artist": "Unbekannt", "album": "Sampler"})
+        self.start(missing_on=True)
+        win, now = self.win, self.win.now
+        spot = lambda n: now._parts()[n][1].center()
+        win.goto_folder(self.path("Band", "Album1"))
+        self.loaded()
+        win.player.play_queue(list(win.model.tracks), 0, paused=True)
+        win.nav.buttons["missing"].click()
+        QTest.mouseMove(now, spot(0))
+        QTest.mouseMove(now, spot(1))
+        self.wait(lambda: "Künstlerseite" in now.toolTip(), msg="auf den Hinweis")
+        QTest.mouseClick(now, Qt.LeftButton, pos=spot(1))
+        self.assertIs(win.pages.currentWidget(), win.artist)
+        self.assertEqual(win.artist.name.text(), "Band")
+        QTest.mouseClick(now, Qt.LeftButton, pos=spot(0))        # auf den Titel: wie bisher das Album
+        self.assertIsNot(win.pages.currentWidget(), win.artist)
+        win.player.play_queue([taglib.read_metadata(path)], 0, paused=True)
+        self.assertIsNone(win._playing_artist())                 # keine eigene Seite: kein Link
+        QTest.mouseClick(now, Qt.LeftButton, pos=spot(1))
+        self.assertIsNot(win.pages.currentWidget(), win.artist)
 
     def test_artist_page_beside_the_tree(self):
         os.rename(os.path.join(self.base, "Music"), os.path.join(self.base, "Band"))
@@ -4046,6 +4100,47 @@ class TestCheck(QtCase):
             self.bar().text.linkActivated.emit(str(n))
         self.assertEqual(trashed, [os.path.join(self.album, "alt.jpg")])
         self.assertTrue(os.path.exists(os.path.join(self.album, "behalten.jpg")))
+
+    def test_cover_from_the_net(self):
+        def png(side):
+            raw = QBuffer()
+            raw.open(QIODevice.WriteOnly)
+            QImage(side, side, QImage.Format_RGB32).save(raw, "PNG")
+            return bytes(raw.data())
+        fake = FakeMusicBrainz().start(self)
+        web = "https://i.discogs.com/"
+        fake.pressings = {"g1": [pressing("p1", "g1", "Album1", "Band", [("Alpha", 1)])]}
+        fake.fronts, fake.images = {"g1": png(1200)}, {web + "a.jpg": png(600), web + "b.jpg": png(500)}
+        row = lambda i, title, url, kind="release", **more: {"id": i, "type": kind, "title": title, "cover_image": web + url, "year": "1999", **more}
+        fake.found = [row(1, "Band - Album1", "a.jpg", "master", master_id=1), row(2, "Band - Album1", "b.jpg", master_id=1),
+                      row(3, "Band - Ganz anders", "b.jpg")]
+        self.image("Cover.jpg", 300, 300)
+        files = [os.path.join(self.album, n) for n in ("01 - Alpha.wav", "02 - Beta.wav")]
+        for f in files:
+            taglib.write_metadata(f, {"album": "Album1"})
+        dialog = covermaker.CoverDialog(None, self.album, files, contextlib.nullcontext, "Album1", "abc")
+        self.addCleanup(dialog.deleteLater)
+        self.assertEqual((fake.calls, fake.discogs_calls), ([], []))   # erst auf Klick
+        dialog.show()
+        QTest.mouseClick(dialog.search, Qt.LeftButton)
+        self.wait(lambda: "gefunden" in dialog.hint.text(), msg="auf die Bilder")
+        self.assertEqual([dialog.list.item(n).text().split("\n")[0] for n in range(dialog.list.count())],
+                         ["MusicBrainz", "Discogs · 1999", "Cover.jpg"])
+        self.assertEqual((dialog.list.currentRow(), dialog.hint.text()[:18]), (0, "2 Bilder gefunden,"))
+        dialog.trash.setChecked(False)
+        with mock.patch.object(covermaker.QFile, "moveToTrash", side_effect=lambda p: (os.remove(p), True)[-1]):
+            dialog.make()
+        self.assertEqual(check.read_cover_file(self.album)["side"], (500, 500))
+        fake.pressings, fake.found = {}, []
+        again = covermaker.CoverDialog(None, self.album, files, contextlib.nullcontext, "Album1")
+        self.addCleanup(again.deleteLater)
+        again.search.click()
+        self.wait(lambda: "Kein Bild" in again.hint.text(), msg="auf nichts")
+        self.assertTrue(again.search.isEnabled())
+        fake.busy = 99
+        with mock.patch.object(covermaker.online.MusicBrainz, "waits", (0,)):
+            again.search.click()
+            self.wait(lambda: "Kein Bild gefunden. MusicBrainz" in again.hint.text(), msg="auf die Störung")
 
     def test_shrink_keeps_wide_covers_and_size_limit(self):
         import random

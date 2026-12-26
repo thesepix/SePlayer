@@ -530,6 +530,8 @@ class MainWindow(QMainWindow):
         self.artist.folder.clicked.connect(lambda: self.goto_folder(self.artist.path))
         self.label.folder.clicked.connect(lambda: self.goto_folder(self.label.path))
         self.now.clicked.connect(self.show_playing)
+        self.now.has_page = lambda: bool(self._playing_artist())
+        self.now.artist_clicked.connect(lambda: self.show_artist(self._playing_artist()))
         self.lists.folded.connect(lambda closed: self.state.update(playlists_closed=closed))
         self.top.collect_btn.clicked.connect(lambda: self._set_collect(self.collect.isHidden()))
         self.collect.closed.connect(lambda: self._set_collect(False))
@@ -547,6 +549,8 @@ class MainWindow(QMainWindow):
         self.nav.again.connect(self.show_again)
         self.nav.missing.connect(self.show_missing)
         self.lost.toggled.connect(self._toggle_missing)
+        self.lost.looked.connect(self._lost_covers)
+        self.infos.cover.connect(self.lost.list.set_cover)
         self.lost.list.menu.connect(self._missing_menu)
         self.lost.list.refused.connect(lambda row: self._miss(row, missing.NO))
         self.library.title.clicked.connect(
@@ -1261,7 +1265,8 @@ class MainWindow(QMainWindow):
             result = check_album(folder, {})
         if not result:
             return False
-        with shown(CoverDialog(self, result.path, list(result.files), self.player.release_file)) as dialog:
+        with shown(CoverDialog(self, result.path, list(result.files), self.player.release_file,
+                               split_name(os.path.basename(result.path))[0], self.finder.token)) as dialog:
             done = bool(dialog.exec())
             if done:
                 for path in result.files:
@@ -1485,8 +1490,23 @@ class MainWindow(QMainWindow):
     def _toggle_missing(self):
         self.state["missing_on"] = on = not self.finder.online
         self.finder.set_online(on)
+        self._info_job = None      # auch schon gefragte Cover noch einmal
         self.lost.fill()
         self.facts.fill()
+
+    def _lost_covers(self):
+        """Cover für die Zeilen, die auf „Fehlende Alben“ zu sehen sind."""
+        if self.pages.currentWidget() is not self.lost:
+            return
+        jobs, entries = [], self.finder.entries
+        for key, ids in self.lost.list.in_view().items():
+            if key in entries:
+                job = self._job(key, entries[key], entries[key].lost)
+                job.only = ids
+                jobs.append(job)
+        if jobs and jobs != self._info_job:
+            self._info_job, self.infos.online = jobs, self.finder.online
+            self.infos.show(*jobs)
 
     def _missing_of_artist(self):
         name = os.path.basename(self.artist.path)
@@ -3292,6 +3312,19 @@ class MainWindow(QMainWindow):
         return bool(path and not self._playlist and not self._dj and (
             any(same_path(path, a.path) for _n, a in self.collection.index.artists) or self.finder.key_of(display_name(path))))
 
+    def _playing_artist(self):
+        """Ordner des Künstlers, der gerade läuft, oder None. Bei einem Sampler zählt der Interpret des Titels."""
+        track = self.player.current
+        key = missing.norm(track.get("artist")) if track else ""
+        if not key:
+            return None
+        found = next((a.path for _n, a in self.collection.index.artists if missing.norm(a.name) == key), None)
+        if found:
+            return found
+        name, path = self._album_artist(os.path.dirname(track["path"]))
+        known = path and (any(same_path(path, a.path) for _n, a in self.collection.index.artists) or self.finder.key_of(name))
+        return path if known and artistpic.is_artist(name, [track]) else None
+
     def _open_album_artist(self):
         path = self._album_artist(self._head)[1]
         if self._is_label(path):
@@ -4056,8 +4089,7 @@ class MainWindow(QMainWindow):
     # ---------- Player ----------
     def _show_current(self, track):
         title = track.get("title") or track.get("filename") or ""
-        rest = "  ·  ".join(x for x in (track.get("artist"), track.get("album")) if x)
-        self.now.set_text(title, rest)
+        self.now.set_text(title, track.get("artist") or "", track.get("album") or "")
         self.now_stars.setEnabled(True)
         self.now_stars.set_rating(self.model.shown_rating(track))
         self._update_dj_button()

@@ -6,8 +6,8 @@ import time
 from collections import deque, namedtuple
 from dataclasses import dataclass
 
-from PySide6.QtCore import QAbstractListModel, QModelIndex, QObject, QRectF, QSize, Qt, QTimer, Signal
-from PySide6.QtGui import QFont, QPainter
+from PySide6.QtCore import QAbstractListModel, QModelIndex, QObject, QPoint, QRectF, QSize, Qt, QTimer, Signal
+from PySide6.QtGui import QFont, QPainter, QPainterPath
 from PySide6.QtWidgets import (QButtonGroup, QFrame, QHBoxLayout, QLabel, QLineEdit, QListView, QPushButton, QStyledItemDelegate,
                                QVBoxLayout, QWidget)
 
@@ -19,7 +19,8 @@ MB, DISCOGS = "MusicBrainz", "Discogs"
 PAUSE_AFTER = 3          # so viele Künstler hintereinander ohne Antwort: später weiter
 LATER_MS = 20 * 60000
 ROW = Qt.UserRole + 1
-ROW_H = 48
+ROW_H, THUMB = 58, 48
+AHEAD, KEEP = 6, 400      # Cover: so viele Zeilen im Voraus, so viele im Speicher
 Row = namedtuple("Row", "key title sub right release")  # release None = Überschrift (Künstler)
 TABS = (("new", "Neu erschienen"), ("artists", "Nach Künstler"), ("hidden", "Ausgeblendet"))
 
@@ -451,16 +452,19 @@ class _Paint(QStyledItemDelegate):
             p.setBrush(theme.color("sel" if selected else "hover"))
             p.drawRoundedRect(box.adjusted(6, 1, -6, -1), 5, 5)
         right = 190 if r.right else 60
-        x, w = box.x() + (30 if r.release else 18), box.width() - 40 - right
+        x = box.x() + (30 + THUMB + 12 if r.release else 18)
+        w = box.right() - right - 10 - x
+        if r.release:
+            self._cover(p, QRectF(box.x() + 30, box.y() + (ROW_H - THUMB) / 2, THUMB, THUMB), view.covers.get(r.release.id), selected)
         cut = lambda t: p.fontMetrics().elidedText(t, Qt.ElideRight, int(w))
         dim = theme.color("sel_dim" if selected and r.release else "dim")
         p.setFont(bold)
         p.setPen(theme.color("fg"))
         if r.release:
-            p.drawText(QRectF(x, box.y() + 5, w, 19), Qt.AlignVCenter, cut(r.title))
+            p.drawText(QRectF(x, box.y() + 10, w, 19), Qt.AlignVCenter, cut(r.title))
             p.setFont(option.font)
             p.setPen(dim)
-            p.drawText(QRectF(x, box.y() + 24, w, 19), Qt.AlignVCenter, cut(r.sub))
+            p.drawText(QRectF(x, box.y() + 29, w, 19), Qt.AlignVCenter, cut(r.sub))
         else:
             p.drawText(box.adjusted(18, 10, -right, 0), Qt.AlignVCenter, cut(r.title))
             p.setFont(option.font)
@@ -471,6 +475,24 @@ class _Paint(QStyledItemDelegate):
             theme.draw_icon(p, "win_close", cross_rect(box), theme.colors["fg"])
         p.restore()
 
+    def _cover(self, p, box, image, selected):
+        if image is None:
+            p.setPen(Qt.NoPen)
+            p.setBrush(theme.color("line" if selected else "hover"))
+            p.drawRoundedRect(box, 4, 4)
+            theme.draw_icon(p, "note", box.adjusted(14, 14, -14, -14), theme.colors["off"])
+            return
+        scale = THUMB / max(image.width(), image.height())
+        w, h = image.width() * scale, image.height() * scale
+        target = QRectF(box.center().x() - w / 2, box.center().y() - h / 2, w, h)
+        clip = QPainterPath()
+        clip.addRoundedRect(target, 4, 4)
+        p.save()
+        p.setRenderHint(QPainter.SmoothPixmapTransform)
+        p.setClipPath(clip)
+        p.drawImage(target, image)
+        p.restore()
+
 
 class _List(QListView):
     menu = Signal(object, object)   # Row, Stelle am Bildschirm
@@ -479,6 +501,7 @@ class _List(QListView):
     def __init__(self):
         super().__init__()
         self.hover, self.can_hide = -1, True
+        self.covers, self.asked = {}, {}     # {Kennung: kleines Bild}; gefragte Kennungen der Reihe nach
         self.setObjectName("checklist")
         self.setModel(_Rows(self))
         self.setItemDelegate(_Paint(self))
@@ -489,6 +512,33 @@ class _List(QListView):
         self.setAccessibleName("Fehlende Alben")
         self.setSelectionMode(QListView.SingleSelection)
         self.customContextMenuRequested.connect(lambda pos: self._ask(self.indexAt(pos), pos))
+
+    def in_view(self):
+        """{Künstler: (Kennungen)} der Platten, die gerade zu sehen sind, und der nächsten paar."""
+        model, height, out = self.model(), self.viewport().height(), {}
+        first = self.indexAt(QPoint(50, 2))
+        beyond = 0
+        for n in range(first.row() if first.isValid() else 0, model.rowCount()):
+            beyond += self.visualRect(model.index(n, 0)).top() > height
+            if beyond > AHEAD:
+                break
+            row = model.rows[n]
+            if row.release:
+                out.setdefault(row.key, []).append(row.release.id)
+        ids = [i for found in out.values() for i in found]
+        for i in ids:
+            self.asked.pop(i, None)
+            self.asked[i] = True
+        for i in list(self.asked)[:-KEEP]:
+            del self.asked[i]
+            self.covers.pop(i, None)
+        return {key: tuple(found) for key, found in out.items()}
+
+    def set_cover(self, which, image):
+        if which in self.asked and not image.isNull():
+            side = round(THUMB * self.devicePixelRatioF())
+            self.covers[which] = image.scaled(side, side, Qt.KeepAspectRatio, Qt.SmoothTransformation)
+            self.viewport().update()
 
     def _ask(self, index, pos):
         if index.isValid():
@@ -532,6 +582,7 @@ class _List(QListView):
 
 class MissingPage(QWidget):
     toggled = Signal()   # Suche einschalten oder anhalten
+    looked = Signal()    # andere Zeilen zu sehen: Cover holen
 
     def __init__(self, finder):
         super().__init__()
@@ -609,6 +660,10 @@ class MissingPage(QWidget):
         lay.addSpacing(16)
         lay.addWidget(self.go, 0, Qt.AlignHCenter)
         lay.addStretch(1)
+        self._look = QTimer(self, singleShot=True, interval=250)   # nicht für alles, was beim Blättern vorbeifliegt
+        self._look.timeout.connect(self.looked)
+        self.list.verticalScrollBar().valueChanged.connect(lambda _v: self._look.start())
+        self.list.verticalScrollBar().rangeChanged.connect(lambda *_: self._look.start())
         finder.changed.connect(lambda: self.isVisible() and self.fill())
         self.tabs[self.tab].setChecked(True)
 
@@ -649,6 +704,7 @@ class MissingPage(QWidget):
         if 0 <= at < len(rows):
             self.list.setCurrentIndex(self.list.model().index(at, 0))
         self.list.verticalScrollBar().setValue(scroll)
+        self._look.isActive() or self._look.start()
         self.list.setVisible(bool(rows))
         self.empty.setVisible(not rows)
         self.more.setVisible(self.tab != "hidden")

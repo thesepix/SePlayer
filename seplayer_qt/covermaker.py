@@ -1,15 +1,19 @@
 """Cover.jpg nach Wunsch des Nutzers: 500×500, klein wie „Für Web speichern“, daneben abgelegt und in jede Datei
 eingebettet. Ersetzte Bilder kommen in den Papierkorb, nie endgültig weg."""
 import os
+import threading
+import time
 
 from PySide6.QtCore import QBuffer, QFile, QIODevice, Qt, Signal
 from PySide6.QtGui import QColor, QImage, QImageReader, QImageWriter, QPainter
 from PySide6.QtWidgets import (QApplication, QCheckBox, QDialog, QFileDialog, QHBoxLayout, QLabel, QListWidget,
                                QListWidgetItem, QMessageBox, QProgressDialog, QPushButton, QVBoxLayout)
 
+from seplayer import artistinfo, coversearch, online
 from seplayer import tags as taglib
 from seplayer.check import COVER_NAME, COVER_SIDE, default_cover
 
+from .jobs import send
 from .widgets import CoverView
 
 PICTURES = (".jpg", ".jpeg", ".png", ".webp", ".bmp", ".gif", ".tif", ".tiff")
@@ -137,10 +141,13 @@ class CoverDialog(QDialog):
     """Links die gefundenen Bilder, rechts das fertige Cover. Eigene Bilder: hineinziehen, einfügen oder wählen."""
 
     done_files = Signal(list)
+    _found = Signal(str, object)     # Beschriftung, QImage aus dem Netz
+    _searched = Signal(str)          # fertig; Problem oder „“
 
-    def __init__(self, parent, folder, files, guard):
+    def __init__(self, parent, folder, files, guard, name="", token=""):
         super().__init__(parent)
         self.folder, self.files, self.guard, self.data, self.failed = folder, list(files), guard, b"", []
+        self.name, self.token, self._stopped, self._online = name or os.path.basename(folder), token, False, 0
         self.setWindowTitle("Cover.jpg machen")
         self.setAcceptDrops(True)
         self.resize(720, 470)
@@ -152,13 +159,21 @@ class CoverDialog(QDialog):
         paste = QPushButton("Einfügen")
         paste.setToolTip("Bild aus der Zwischenablage (Strg+V)")
         paste.clicked.connect(self.paste)
-        hint = QLabel("Du kannst ein Bild auch aus dem Browser oder Explorer hier hineinziehen.")
+        self.search = QPushButton("Im Netz suchen")
+        self.search.setToolTip("Fragt MusicBrainz" + (" und Discogs" if token else "") + ". Gesendet werden nur Albumname und Künstler.")
+        self.search.setEnabled(bool(self.files))
+        self.search.clicked.connect(self.look_online)
+        self._found.connect(self._on_found)
+        self._searched.connect(self._on_searched)
+        self.finished.connect(self._stop)
+        self.hint = hint = QLabel("Du kannst ein Bild auch aus dem Browser oder Explorer hier hineinziehen.")
         hint.setObjectName("hint")
         hint.setWordWrap(True)
         left = QVBoxLayout()
         left.addWidget(QLabel("Woraus?"))
         left.addWidget(self.list, 1)
         row = QHBoxLayout()
+        row.addWidget(self.search)
         row.addWidget(pick)
         row.addWidget(paste)
         row.addStretch(1)
@@ -212,6 +227,65 @@ class CoverDialog(QDialog):
         if first:
             self.list.setCurrentRow(0)
             self._show(0)
+
+    # ---------- aus dem Netz ----------
+    def look_online(self):
+        self.search.setEnabled(False)
+        self._online = 0
+        self.hint.setText("Sucht bei MusicBrainz" + (" und Discogs" if self.token else "") + " …")
+        stopped = lambda: self._stopped
+
+        def sleep(seconds):
+            end = time.monotonic() + seconds
+            while time.monotonic() < end and not self._stopped:
+                time.sleep(0.05)
+
+        def work():
+            problem, seen = "", set()
+            try:
+                files = [taglib.read_metadata(path) for path in self.files]
+                more = online.Discogs(self.token, stopped, sleep) if self.token else None
+                for label, urls in coversearch.look_up(files, self.name, online.MusicBrainz(stopped, sleep), more):
+                    if self._stopped:
+                        return
+                    if label is None:
+                        problem = urls
+                        continue
+                    try:
+                        data = next(filter(None, map(artistinfo.load, urls)), None)
+                    except artistinfo.Offline as exc:
+                        problem = f"{exc}."
+                        continue
+                    image = QImage.fromData(data) if data and data not in seen else QImage()
+                    seen.add(data)
+                    if not image.isNull():
+                        send(self, "_found", label, image)
+            except Exception as exc:  # unerwartete Antwort
+                problem = f"Unerwartete Antwort ({type(exc).__name__}: {exc})."
+            send(self, "_searched", problem)
+        threading.Thread(target=work, name="coversearch", daemon=True).start()
+
+    def _stop(self):
+        self._stopped = True
+
+    def _on_found(self, label, image):
+        """Kommt oben dazu. Ausgewählt wird nur das erste, und nur, wenn es größer ist als das bisherige."""
+        side, row, at = lambda i: min(i.width(), i.height()), self.list.currentRow(), self._online
+        now = self._images[row][1] if 0 <= row < len(self._images) else None
+        self._images.insert(at, (None, image))
+        self.list.insertItem(at, QListWidgetItem(f"{label}\n{image.width()} × {image.height()} Pixel"))
+        self._online += 1
+        if now is None or at == 0 and side(image) > side(now):
+            self.list.setCurrentRow(at)
+        self._show(self.list.currentRow())
+        self.list.scrollToTop()
+
+    def _on_searched(self, problem):
+        n = self._online
+        self.hint.setText(" ".join(filter(None, (
+            f"{n} {'Bild' if n == 1 else 'Bilder'} gefunden, schau, ob es das richtige Album ist." if n else "Kein Bild gefunden.", problem,
+            "" if n else "Ein eigenes kannst du aus dem Browser hier hineinziehen."))))
+        self.search.setEnabled(not n)
 
     def _show(self, row):
         _path, image = self._images[row] if 0 <= row < len(self._images) else (None, None)
